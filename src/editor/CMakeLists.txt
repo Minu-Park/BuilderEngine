@@ -22,7 +22,8 @@ qt_add_qml_module(BuilderEngineEditor
         CodePalette.h CodePalette.cpp
         CodeDecorations.h CodeDecorations.cpp
         LanguageClient.h LanguageClient.cpp
-        WorkerRetirement.h WorkerRetirement.cpp)
+        WorkerRetirement.h WorkerRetirement.cpp
+        BuildClient.h BuildClient.cpp)
 target_include_directories(BuilderEngineEditor PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>)
 target_link_libraries(BuilderEngineEditor
