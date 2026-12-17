@@ -34,6 +34,32 @@ bool matchesBinding(QKeySequence::StandardKey standard, const QKeySequence& pres
                        [&](const QKeySequence& binding) { return binding == pressed; });
 }
 
+// Converts engine diagnostics (source byte ranges) to UTF-16 presentations
+// through `document`, clamping ranges to the document.
+std::vector<CodeDocumentBridge::DiagnosticPresentation> toPresentations(
+    const builder::engine::Document& document,
+    const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+    const size_t byteLength = document.byteLength();
+    std::vector<CodeDocumentBridge::DiagnosticPresentation> result;
+    result.reserve(diagnostics.size());
+    for (const auto& diagnostic : diagnostics) {
+        const size_t startByte = std::min(diagnostic.range.start, byteLength);
+        const size_t endByte = std::clamp(diagnostic.range.end, startByte, byteLength);
+        CodeDocumentBridge::DiagnosticPresentation presentation;
+        presentation.utf16Start = document.byteToUtf16(startByte);
+        presentation.utf16End = document.byteToUtf16(endByte);
+        presentation.severity = static_cast<int>(diagnostic.severity);
+        presentation.message = QString::fromUtf8(diagnostic.message.data(),
+                                                   static_cast<qsizetype>(diagnostic.message.size()));
+        presentation.code = QString::fromUtf8(diagnostic.code.data(),
+                                                static_cast<qsizetype>(diagnostic.code.size()));
+        presentation.source = QString::fromUtf8(diagnostic.source.data(),
+                                                  static_cast<qsizetype>(diagnostic.source.size()));
+        result.push_back(std::move(presentation));
+    }
+    return result;
+}
+
 } // namespace
 
 CodeDocumentBridge::CodeDocumentBridge(QObject* parent)
@@ -107,8 +133,195 @@ void CodeDocumentBridge::notifyLanguageClient() {
     }
 }
 
-Document& CodeDocumentBridge::doc() { return *workspace_.findDocument(slots_[current_].id); }
-const Document& CodeDocumentBridge::doc() const { return *workspace_.findDocument(slots_[current_].id); }
+Document& CodeDocumentBridge::doc() {
+    return attached_ ? *attached_ : *workspace_.findDocument(slots_[current_].id);
+}
+const Document& CodeDocumentBridge::doc() const {
+    return attached_ ? *attached_ : *workspace_.findDocument(slots_[current_].id);
+}
+
+void CodeDocumentBridge::noteProjectedRevision() { projectedRevision_ = doc().revision(); }
+
+Utf16Selection CodeDocumentBridge::currentViewSelection() const {
+    Utf16Selection result{};
+    QObject* item = quickDocument_ ? quickDocument_->parent() : nullptr;
+    if (!item) {
+        return result;
+    }
+    const int cursor = item->property("cursorPosition").toInt();
+    if (cursor < 0) {
+        return result;
+    }
+    int selectionStart = item->property("selectionStart").toInt();
+    int selectionEnd = item->property("selectionEnd").toInt();
+    if (selectionStart < 0) {
+        selectionStart = cursor;
+    }
+    if (selectionEnd < 0) {
+        selectionEnd = cursor;
+    }
+    result.anchor = static_cast<size_t>(cursor == selectionStart ? selectionEnd : selectionStart);
+    result.cursor = static_cast<size_t>(cursor);
+    return result;
+}
+
+void CodeDocumentBridge::refreshDiagnosticsPresentation(bool pushToHighlighter) {
+    const Document& document = doc();
+    const std::uint64_t id = document.id().value;
+    const size_t utf16Length = document.utf16Length();
+    diagnostics_.clear();
+    // Stored ranges of a document the host edited outside the bridge may
+    // have gone stale; drop or clamp them instead of showing them.
+    const auto appendStored = [utf16Length, this](const std::vector<DiagnosticPresentation>& stored) {
+        for (const DiagnosticPresentation& diagnostic : stored) {
+            if (diagnostic.utf16Start > utf16Length) {
+                continue;
+            }
+            DiagnosticPresentation copy = diagnostic;
+            copy.utf16End = std::min(copy.utf16End, utf16Length);
+            if (copy.utf16End < copy.utf16Start) {
+                copy.utf16End = copy.utf16Start;
+            }
+            diagnostics_.push_back(std::move(copy));
+        }
+    };
+    if (const auto it = diagnosticsByDocument_.find(id); it != diagnosticsByDocument_.end()) {
+        appendStored(it->second);
+    }
+    if (const auto it = buildDiagnosticsByDocument_.find(id); it != buildDiagnosticsByDocument_.end()) {
+        appendStored(it->second);
+    }
+    if (pushToHighlighter) {
+        flushDiagnosticsToHighlighter();
+    }
+    emit diagnosticsChanged();
+}
+
+bool CodeDocumentBridge::clearBuildDiagnosticsForCurrent() {
+    const std::uint64_t id = doc().id().value;
+    const auto it = buildDiagnosticsByDocument_.find(id);
+    if (it == buildDiagnosticsByDocument_.end() || it->second.empty()) {
+        return false;
+    }
+    buildDiagnosticsByDocument_.erase(it);
+    refreshDiagnosticsPresentation(true);
+    return true;
+}
+
+void CodeDocumentBridge::attachDocument(Document* document) {
+    if (attached_ == document) {
+        return;
+    }
+    if (document == nullptr) {
+        detachDocument();
+        return;
+    }
+    clearPendingExpansion();
+    const DocumentId outgoingId = doc().id();
+    const Utf16Selection outgoingSelection = currentViewSelection();
+    if (attached_) {
+        attachedSelections_[outgoingId.value] = outgoingSelection;
+    } else {
+        slots_[current_].selection = outgoingSelection;
+    }
+    attached_ = document;
+    document->setDialect(dialect_);
+    // The bridge's slots and a host workspace number their documents
+    // independently, so the incoming document can share the outgoing one's
+    // id value. The stored presentations would then belong to the wrong
+    // document: drop them (diagnostics are recomputed) rather than show them.
+    if (document->id() == outgoingId) {
+        diagnosticsByDocument_.erase(document->id().value);
+        buildDiagnosticsByDocument_.erase(document->id().value);
+    }
+    resetPresentationForCurrentSlot();
+    projectFull();
+    emit currentDocumentChanged();
+    Utf16Selection restored{};
+    if (const auto it = attachedSelections_.find(document->id().value); it != attachedSelections_.end()) {
+        restored = it->second;
+    }
+    const size_t length = document->utf16Length();
+    emit selectionRequested(static_cast<int>(std::min(restored.anchor, length)),
+                            static_cast<int>(std::min(restored.cursor, length)));
+}
+
+void CodeDocumentBridge::detachDocument() {
+    if (!attached_) {
+        return;
+    }
+    clearPendingExpansion();
+    const DocumentId outgoingId = attached_->id();
+    attachedSelections_[outgoingId.value] = currentViewSelection();
+    attached_ = nullptr;
+    if (slots_[current_].id == outgoingId) {
+        diagnosticsByDocument_.erase(outgoingId.value);
+        buildDiagnosticsByDocument_.erase(outgoingId.value);
+    }
+    resetPresentationForCurrentSlot();
+    projectFull();
+    emit currentDocumentChanged();
+    const Utf16Selection restored = slots_[current_].selection;
+    const size_t length = doc().utf16Length();
+    emit selectionRequested(static_cast<int>(std::min(restored.anchor, length)),
+                            static_cast<int>(std::min(restored.cursor, length)));
+}
+
+void CodeDocumentBridge::syncAttachedDocument() {
+    if (!attached_) {
+        return;
+    }
+    if (projectedRevision_ && *projectedRevision_ == attached_->revision()) {
+        return;
+    }
+    // The host changed the text outside the bridge: stored diagnostic
+    // ranges of this document are stale, and the language client recomputes
+    // its presentation for the projected text.
+    buildDiagnosticsByDocument_.erase(attached_->id().value);
+    diagnosticsByDocument_.erase(attached_->id().value);
+    resetPresentationForCurrentSlot();
+    projectFull();
+}
+
+void CodeDocumentBridge::forgetDocument(DocumentId id) {
+    attachedSelections_.erase(id.value);
+    diagnosticsByDocument_.erase(id.value);
+    buildDiagnosticsByDocument_.erase(id.value);
+}
+
+void CodeDocumentBridge::revealLine(int line) {
+    const Document& document = doc();
+    int last = static_cast<int>(document.lineCount()) - 1;
+    if (last < 0) {
+        last = 0;
+    }
+    const int clamped = std::clamp(line, 0, last);
+    const size_t offset = document.lineInfo(static_cast<size_t>(clamped)).utf16Start;
+    emit selectionRequested(static_cast<int>(offset), static_cast<int>(offset));
+}
+
+void CodeDocumentBridge::applyBuildDiagnostics(const Document& document, std::uint64_t revision,
+                                               const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+    if (document.revision() != revision) {
+        return;
+    }
+    std::vector<DiagnosticPresentation> presentations = toPresentations(document, diagnostics);
+    const std::uint64_t id = document.id().value;
+    if (presentations.empty()) {
+        buildDiagnosticsByDocument_.erase(id);
+    } else {
+        buildDiagnosticsByDocument_[id] = std::move(presentations);
+    }
+    if (&document == &doc()) {
+        refreshDiagnosticsPresentation(true);
+    }
+}
+
+void CodeDocumentBridge::clearBuildDiagnostics(DocumentId id) {
+    if (buildDiagnosticsByDocument_.erase(id.value) > 0 && id == doc().id()) {
+        refreshDiagnosticsPresentation(true);
+    }
+}
 
 DocumentId CodeDocumentBridge::createCoreDocument(const QString& text) {
     const DocumentId id = workspace_.createDocument(text.toStdString());
@@ -256,10 +469,16 @@ void CodeDocumentBridge::applyOutcome(const EditOutcome& outcome, bool moveSelec
         updateIndent(dirtyFrom, dirtyTo);
         cursor.endEditBlock();
         applying_ = false;
+        clearBuildDiagnosticsForCurrent();
+        noteProjectedRevision();
         emit revisionChanged();
         notifyLanguageClient();
+        emit coreEdited();
     } else if (outcome.changed) {
+        clearBuildDiagnosticsForCurrent();
+        noteProjectedRevision();
         notifyLanguageClient();
+        emit coreEdited();
     }
     if (moveSelection) {
         emit selectionRequested(static_cast<int>(outcome.utf16SelectionAfter.anchor),
@@ -367,6 +586,8 @@ void CodeDocumentBridge::onContentsChange(int position, int charsRemoved, int ch
         return;
     }
     markIndentDirty(editStart, editStart + static_cast<int>(inserted.size()));
+    clearBuildDiagnosticsForCurrent();
+    noteProjectedRevision();
     emit revisionChanged();
     emit statsChanged();
     // Ordinary typed text: queued once after the key (legacy keyPressEvent
@@ -380,6 +601,7 @@ void CodeDocumentBridge::onContentsChange(int position, int charsRemoved, int ch
         }, Qt::QueuedConnection);
     }
     notifyLanguageClient();
+    emit coreEdited();
 }
 
 void CodeDocumentBridge::maybeMoveDirective() {
@@ -403,7 +625,10 @@ void CodeDocumentBridge::resyncFromView() {
     edit.range = ByteRange{0, d.byteLength()};
     edit.replacementUtf8 = view_->toPlainText().toStdString();
     if (d.edit(edit).isOk()) {
+        clearBuildDiagnosticsForCurrent();
+        noteProjectedRevision();
         notifyLanguageClient();
+        emit coreEdited();
     }
     ++resyncCount_;
     emit revisionChanged();
@@ -425,6 +650,7 @@ void CodeDocumentBridge::projectFull() {
     }
     applying_ = false;
     updateAllIndents();
+    noteProjectedRevision();
     ++fullLoadCount_;
     emit revisionChanged();
     emit statsChanged();
@@ -432,28 +658,24 @@ void CodeDocumentBridge::projectFull() {
 }
 
 void CodeDocumentBridge::resetPresentationForCurrentSlot() {
-    diagnostics_ = diagnosticsBySlot_[current_];
     semanticTokens_.clear();
+    refreshDiagnosticsPresentation(true);
     if (highlighter_) {
-        std::vector<CodeHighlighter::Range> ranges;
-        ranges.reserve(diagnostics_.size());
-        for (const DiagnosticPresentation& diagnostic : diagnostics_) {
-            ranges.push_back(CodeHighlighter::Range{static_cast<int>(diagnostic.utf16Start),
-                                                    static_cast<int>(diagnostic.utf16End)});
-        }
-        highlighter_->setDiagnostics(std::move(ranges));
         highlighter_->clearSemanticTokens();
     }
-    emit diagnosticsChanged();
     emit semanticTokensChanged();
 }
 
 void CodeDocumentBridge::loadText(const QString& text) {
+    if (attached_) {
+        return;
+    }
     clearPendingExpansion();
     const DocumentId old = slots_[current_].id;
     slots_[current_] = Slot{createCoreDocument(text), {}};
     workspace_.removeDocument(old);
-    diagnosticsBySlot_.erase(current_);
+    diagnosticsByDocument_.erase(old.value);
+    buildDiagnosticsByDocument_.erase(old.value);
     resetPresentationForCurrentSlot();
     projectFull();
     notifyLanguageClient();
@@ -461,12 +683,15 @@ void CodeDocumentBridge::loadText(const QString& text) {
 }
 
 int CodeDocumentBridge::addDocument(const QString& text) {
+    if (attached_) {
+        return -1;
+    }
     slots_.push_back(Slot{createCoreDocument(text), {}});
     return static_cast<int>(slots_.size()) - 1;
 }
 
 void CodeDocumentBridge::switchToDocument(int slot, int selectionStart, int selectionEnd, int cursorPosition) {
-    if (slot < 0 || slot >= static_cast<int>(slots_.size()) || slot == current_) {
+    if (attached_ || slot < 0 || slot >= static_cast<int>(slots_.size()) || slot == current_) {
         return;
     }
     clearPendingExpansion();
@@ -477,6 +702,7 @@ void CodeDocumentBridge::switchToDocument(int slot, int selectionStart, int sele
     projectFull();
     notifyLanguageClient();
     emit currentSlotChanged();
+    emit currentDocumentChanged();
     emit selectionRequested(static_cast<int>(slots_[current_].selection.anchor),
                             static_cast<int>(slots_[current_].selection.cursor));
 }
@@ -666,37 +892,27 @@ QVariantList CodeDocumentBridge::semanticTokens() const {
 
 void CodeDocumentBridge::applyDiagnostics(const std::vector<builder::contracts::Diagnostic>& diagnostics) {
     const Document& document = doc();
-    const size_t byteLength = document.byteLength();
-    diagnostics_.clear();
-    diagnostics_.reserve(diagnostics.size());
-    for (const auto& diagnostic : diagnostics) {
-        const size_t startByte = std::min(diagnostic.range.start, byteLength);
-        const size_t endByte = std::clamp(diagnostic.range.end, startByte, byteLength);
-        DiagnosticPresentation presentation;
-        presentation.utf16Start = document.byteToUtf16(startByte);
-        presentation.utf16End = document.byteToUtf16(endByte);
-        presentation.severity = static_cast<int>(diagnostic.severity);
-        presentation.message = QString::fromUtf8(diagnostic.message.data(),
-                                                   static_cast<qsizetype>(diagnostic.message.size()));
-        presentation.code = QString::fromUtf8(diagnostic.code.data(),
-                                                static_cast<qsizetype>(diagnostic.code.size()));
-        presentation.source = QString::fromUtf8(diagnostic.source.data(),
-                                                  static_cast<qsizetype>(diagnostic.source.size()));
-        diagnostics_.push_back(std::move(presentation));
+    std::vector<DiagnosticPresentation> presentations = toPresentations(document, diagnostics);
+    const std::uint64_t id = document.id().value;
+    if (presentations.empty()) {
+        diagnosticsByDocument_.erase(id);
+    } else {
+        diagnosticsByDocument_[id] = std::move(presentations);
     }
-    diagnosticsBySlot_[current_] = diagnostics_;
-    emit diagnosticsChanged();
+    // The highlighter flush stays with the client's render debounce; the
+    // merged presentation (language plus build) is what it will push.
+    refreshDiagnosticsPresentation(false);
 }
 
 void CodeDocumentBridge::clearDiagnostics() {
-    diagnostics_.clear();
-    diagnosticsBySlot_.erase(current_);
+    diagnosticsByDocument_.erase(doc().id().value);
     semanticTokens_.clear();
+    // Build diagnostics are a separate set and survive a language
+    // invalidation; the refresh re-presents them without the language ones.
+    refreshDiagnosticsPresentation(true);
     if (highlighter_) {
-        highlighter_->clearDiagnostics();
         highlighter_->clearSemanticTokens();
     }
-    emit diagnosticsChanged();
     emit semanticTokensChanged();
 }
 

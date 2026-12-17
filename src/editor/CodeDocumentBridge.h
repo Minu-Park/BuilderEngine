@@ -320,6 +320,17 @@ private:
     qreal spaceAdvance() const;
     void notifyLanguageClient();
     void resetPresentationForCurrentSlot();
+    // Rebuilds the live presentation (diagnostics_) as the language and
+    // build diagnostics of the current document together, optionally
+    // pushing the wave underlines to the highlighter.
+    void refreshDiagnosticsPresentation(bool pushToHighlighter);
+    // Drops the current document's build diagnostics after a text change
+    // (their ranges are stale); returns whether any were cleared.
+    bool clearBuildDiagnosticsForCurrent();
+    // The view selection as the bridge last knows it (TextEdit properties).
+    builder::engine::Utf16Selection currentViewSelection() const;
+    // Records the current document revision as the one the view projects.
+    void noteProjectedRevision();
     void maybeMoveDirective();
     void onPaletteChanged();
 
@@ -335,6 +346,9 @@ private:
     std::vector<Slot> slots_;
     builder::engine::Document* attached_ = nullptr;
     std::unordered_map<std::uint64_t, builder::engine::Utf16Selection> attachedSelections_;
+    // Native revision of the current document last projected into the view;
+    // syncAttachedDocument re-projects only when it differs.
+    std::optional<std::uint64_t> projectedRevision_;
     // Keyed by DocumentId value (own slots and attached documents alike).
     std::unordered_map<std::uint64_t, std::vector<DiagnosticPresentation>> diagnosticsByDocument_;
     std::unordered_map<std::uint64_t, std::vector<DiagnosticPresentation>> buildDiagnosticsByDocument_;
