@@ -14,6 +14,8 @@
 #include "builder/engine/toolchain.hpp"
 #include "builder/script/language.hpp"
 
+#include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -101,6 +103,32 @@ std::vector<std::optional<int>> columnOffsets(const std::vector<engine::SourceMa
 
 // 1-based script line referenced by a mapped console line, or 0.
 int referencedScriptLine(std::string_view mappedLine, std::string_view sourceFileName);
+
+// --- Build -------------------------------------------------------------------------
+
+struct ScriptBuildRequest {
+    contracts::BuildId id;
+    contracts::DocumentVersion document;  // the revision `source` belongs to
+    std::string source;                   // script text of that revision
+    std::string scratchDir;               // per build; created if missing
+    std::chrono::milliseconds timeout{0}; // 0 = none
+    std::size_t maxLogBytes = 1u << 20;
+};
+
+// Plans, writes and compiles one script on the calling worker thread and
+// returns exactly one BuildResult carrying the request's id and document
+// version and `configurationId(environment)`. Status: Succeeded (exit 0,
+// artifact exists), Failed (compiler errors or crash; diagnostics mapped to
+// script bytes), Cancelled, TimedOut, ToolchainUnavailable (environment
+// validation or planning failed, or the compiler did not start; the reason is
+// in logUtf8). Diagnostics are contracts::Diagnostic in script coordinates:
+// `range` starts at the reported line/column and covers the identifier there
+// (or one character); a location without a column covers the whole line;
+// source "compiler". logUtf8 holds the mapped console lines, bounded by
+// maxLogBytes (logTruncated set when cut).
+contracts::BuildResult buildScript(const ScriptEnvironment& environment,
+                                   const ScriptBuildRequest& request,
+                                   const engine::CancelToken& cancel = engine::CancelToken());
 
 // --- clangd analysis -------------------------------------------------------------
 

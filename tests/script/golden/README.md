@@ -24,6 +24,14 @@ On machines where Qt 6 is found without help, drop `-DCMAKE_PREFIX_PATH`.
 The generator overwrites the `.txt` goldens; this README is not touched.
 Only regenerate when the PG sources at the recorded commit change.
 
+## Intentional differences checked by the test
+
+- `#line` directives around generated `@interactive` parameter declarations
+  are a BuilderEngine fix (parameter-line compiler errors map to the script
+  line). `script_tests` verifies each directive's number, removes exactly
+  those lines and shifts the source map back before comparing with the
+  `.gen.txt` goldens, which stay the unmodified Playground output.
+
 ## Formats
 
 - `<fixture>.<combo>.gen.txt` — `generateUnifiedSource` output per
