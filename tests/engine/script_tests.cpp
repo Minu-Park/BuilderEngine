@@ -10,6 +10,8 @@
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <optional>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -276,6 +278,80 @@ void* lookupSymbol(const LibraryHandle& library, const char* name) {
 
 } // namespace
 
+
+// BuilderEngine adds `#line` directives around generated @interactive
+// parameter declarations (Playground reported their errors with physical line
+// numbers that overlap the remapped script range). This removes exactly those
+// directives, checking each one's number, and shifts the source map back, so
+// the rest of the output is still compared byte for byte with the Playground
+// goldens.
+GeneratedSource withoutParameterLineDirectives(const GeneratedSource& generated,
+                                               const std::vector<Parameter>& parameters) {
+    std::vector<std::string> lines;
+    for (std::size_t start = 0; start < generated.text.size();) {
+        const std::size_t end = generated.text.find('\n', start);
+        lines.push_back(generated.text.substr(start, end == std::string::npos ? std::string::npos : end - start));
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    const auto lineDirective = [](const std::string& line) -> std::optional<int> {
+        const std::string prefix = "#line ";
+        const std::string suffix = " \"dynamic_filter.cpp\"";
+        if (line.rfind(prefix, 0) != 0 || line.size() <= prefix.size() + suffix.size()
+            || line.compare(line.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            return std::nullopt;
+        }
+        return std::atoi(line.c_str() + prefix.size());
+    };
+    const auto declaredParameter = [&parameters](const std::string& line) -> const Parameter* {
+        const std::size_t first = line.find_first_not_of(' ');
+        if (first == std::string::npos) return nullptr;
+        for (const Parameter& parameter : parameters) {
+            for (const char* type : {"int ", "double ", "bool "}) {
+                if (line.compare(first, std::strlen(type) + parameter.varName.size() + 3,
+                                 std::string(type) + parameter.varName + " = ") == 0) {
+                    return &parameter;
+                }
+            }
+        }
+        return nullptr;
+    };
+
+    std::vector<bool> removed(lines.size(), false);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::optional<int> number = lineDirective(lines[i]);
+        if (!number) continue;
+        const Parameter* next = i + 1 < lines.size() ? declaredParameter(lines[i + 1]) : nullptr;
+        const Parameter* previous = i > 0 ? declaredParameter(lines[i - 1]) : nullptr;
+        if (next) {
+            // Points the declaration at its script line in the remapped range.
+            CHECK(*number == generated.userScriptStartLine + next->sourceLine + 1);
+            removed[i] = true;
+        } else if (previous) {
+            // Restores physical numbering for the following line.
+            CHECK(*number == static_cast<int>(i) + 2);
+            removed[i] = true;
+        }
+    }
+
+    GeneratedSource stripped = generated;
+    stripped.text.clear();
+    std::vector<int> removedBefore(lines.size() + 1, 0);
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        removedBefore[i + 1] = removedBefore[i] + (removed[i] ? 1 : 0);
+        if (removed[i]) continue;
+        stripped.text += lines[i];
+        if (i + 1 < lines.size() || (!generated.text.empty() && generated.text.back() == '\n')) stripped.text += '\n';
+    }
+    for (auto& entry : stripped.sourceMap) {
+        if (entry.isValid() && entry.wrapperLine < static_cast<int>(lines.size())) {
+            CHECK(!removed[static_cast<std::size_t>(entry.wrapperLine)]);
+            entry.wrapperLine -= removedBefore[static_cast<std::size_t>(entry.wrapperLine)];
+        }
+    }
+    return stripped;
+}
+
 void generatedSourceGoldens() {
     for (const char* name : fixtureNames()) {
         const std::string text = fixture(name);
@@ -284,7 +360,7 @@ void generatedSourceGoldens() {
             const GeneratedSource generated = generateUnifiedSource(combo.capabilities, text, parameters);
             checkBytesEqual(std::string(name) + "." + combo.name + ".gen",
                             golden(std::string(name) + "." + combo.name + ".gen.txt"),
-                            serializeGenerated(generated));
+                            serializeGenerated(withoutParameterLineDirectives(generated, parameters)));
         }
         std::string paramsOut;
         for (const Parameter& parameter : parameters) {
@@ -906,13 +982,13 @@ void buildScriptFailedMapping() {
     request.document = contracts::DocumentVersion{contracts::DocumentId{8}, 5};
     // Korean text and an emoji in a string literal precede the undefined
     // identifier on the same line (byte columns must survive the mapping).
-    // Errors in @interactive parameter declarations are not checked here:
-    // the generated declarations precede the #line directive, so their
-    // reported line numbers overlap the remapped script range (a Playground
-    // limitation kept for parity; see docs/architecture.md, "Script build").
+    // Line 3 redeclares the line-1 parameter: the generated declarations sit
+    // before the user lines, and their own #line directives must bring the
+    // redefinition error back to the variable name on line 3.
     std::string source =
         "int gain = 1; // @interactive\n"
         "const char* koreanLabel = \"\xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xf0\x9f\x98\x80\"; auto koreanValue = undefinedAfterKorean;\n"
+        "double gain = 2.5; // @interactive\n"
         "auto img = get().image();\n"
         "if (img.isValid()) {\n"
         "    show(img);\n"
@@ -925,13 +1001,17 @@ void buildScriptFailedMapping() {
     const contracts::BuildResult result = buildScript(environment, request);
     const bool koreanOk = hasExactDiagnostic(result, request.source, "undefinedAfterKorean",
                                              contracts::Severity::Error, request.document);
-    if (!koreanOk) {
+    const std::size_t secondParam = request.source.find("double gain");
+    const bool parameterOk = hasExactDiagnostic(result, request.source, "gain", contracts::Severity::Error,
+                                                request.document, secondParam);
+    if (!koreanOk || !parameterOk) {
         dumpBuildResult("buildScriptFailedMapping", result, request.source);
     }
     CHECK(result.status == contracts::BuildStatus::Failed);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
     CHECK(koreanOk);
+    CHECK(parameterOk);
     CHECK(!result.logUtf8.empty());
     CHECK(result.logUtf8.find("dynamic_filter.cpp") != std::string::npos);
     fs::remove_all(dir);

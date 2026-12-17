@@ -378,6 +378,13 @@ GeneratedSource generateUnifiedSource(
     playground::script::codegen::emitGeometryTypes(source, capabilities.hasPcl);
     playground::script::codegen::emitFrameAndOutputs(source, capabilities.hasOpenCv, capabilities.hasPcl);
 
+    // `#line` for the next line's own physical (1-based) number.
+    const auto restorePhysicalLines = [](std::string& out) {
+        out += "#line ";
+        out += std::to_string(countNewlines(out) + 2);
+        out += " \"dynamic_filter.cpp\"\n";
+    };
+
     const int userScriptBaseLine = countNewlines(source);
     result.userScriptStartLine = userScriptBaseLine;
 
@@ -417,7 +424,15 @@ GeneratedSource generateUnifiedSource(
         }
     };
 
+    // Parameter declarations are generated before the user lines' #line
+    // directive. Unlike Playground, each declaration with a script line gets
+    // its own `#line <script line>` so compiler errors in it are reported in
+    // the remapped script range; numbering is restored to the physical line
+    // after the block. (Playground reported them with physical numbers, which
+    // overlap the remapped range.) Positions for clangd are unaffected: LSP
+    // uses physical lines, and the source map records physical lines.
     const auto emitParameterDeclarations = [&](const std::string& indent, const bool initialValues) {
+        bool remapped = false;
         for (std::size_t i = 0; i < parameters.size(); ++i) {
             const Parameter& parameter = parameters[i];
             const std::string defaultText = formatScriptDouble(parameter.defaultValue);
@@ -442,6 +457,16 @@ GeneratedSource generateUnifiedSource(
             }
 
             if (parameter.sourceLine >= 0
+                && parameter.sourceLine < static_cast<int>(result.sourceMap.size())) {
+                source += "#line ";
+                source += std::to_string(userScriptBaseLine + parameter.sourceLine + 1);
+                source += " \"dynamic_filter.cpp\"\n";
+                remapped = true;
+            } else if (remapped) {
+                restorePhysicalLines(source);
+                remapped = false;
+            }
+            if (parameter.sourceLine >= 0
                 && parameter.sourceLine < static_cast<int>(result.sourceMap.size())
                 && parameter.variableColumn >= 0) {
                 const int wrapperVariableColumn = static_cast<int>(indent.size())
@@ -455,6 +480,9 @@ GeneratedSource generateUnifiedSource(
             source += indent;
             source += declaration;
             source += "\n";
+        }
+        if (remapped) {
+            restorePhysicalLines(source);
         }
     };
 

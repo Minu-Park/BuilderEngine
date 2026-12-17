@@ -159,13 +159,16 @@ whole line, locations outside the script are dropped, severity Note maps
 to Information, and `source` is `"compiler"`. `logUtf8` holds the mapped
 console lines bounded by `maxLogBytes` (`logTruncated` when cut).
 
-Known limitation (kept for Playground parity): the generated `@interactive`
-parameter declarations sit before the wrapper's `#line` directive, so the
-compiler reports their errors with physical line numbers, which overlap the
-remapped script range. Such errors can land on a wrong script line or be
-dropped. A fix needs `#line` directives around the parameter declarations in
-the generated source; that changes the codegen output and the Playground
-goldens, so it waits for an owner decision.
+Parameter-line errors (a deliberate change from Playground): the generated
+`@interactive` parameter declarations sit before the user lines' `#line`
+directive. Playground let the compiler report them with physical line
+numbers, which overlap the remapped script range, so their errors landed on
+a wrong script line or were dropped. BuilderEngine emits `#line <script
+line>` before each such declaration and restores physical numbering after
+the block, so these errors map to the parameter's variable name. clangd is
+unaffected because LSP positions and the source map use physical lines. The
+golden comparison removes exactly these directives, checking each number,
+before comparing with the Playground output.
 
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
