@@ -10,8 +10,9 @@ import Playground.UI 1.0 as Ui
 // file-open and Load/Unload/Limits surface as model requests, and save/open
 // failures surface as errorOccurred for the host to present. Every color
 // comes from Ui.Theme (the code surface derives its palette the same way).
-Rectangle {
+FocusScope {
     id: root
+    focus: true
 
     signal errorOccurred(string title, string message)
 
@@ -36,7 +37,11 @@ Rectangle {
 
     implicitWidth: 640
     implicitHeight: 560
-    color: Ui.Theme.colors.surface
+
+    Rectangle {
+        anchors.fill: parent
+        color: Ui.Theme.colors.surface
+    }
 
     ScriptEditorModel {
         id: ownedModel
@@ -383,6 +388,7 @@ Rectangle {
                                         CodeEditorView {
                                             id: editorView
                                             objectName: "ProcessingCodeEditor"
+                                            focus: true
                                             Layout.fillWidth: true
                                             Layout.fillHeight: true
                                             Layout.minimumHeight: 0
