@@ -296,6 +296,16 @@ void CodeDocumentBridge::revealLine(int line) {
     emit selectionRequested(static_cast<int>(offset), static_cast<int>(offset));
 }
 
+QVariantMap CodeDocumentBridge::lineColumnAt(int utf16Position) const {
+    const Document& document = doc();
+    const size_t position = std::min(static_cast<size_t>(std::max(utf16Position, 0)), document.utf16Length());
+    const size_t line = document.lineForUtf16Offset(position);
+    const LineInfo info = document.lineInfo(line);
+    const size_t column = position > info.utf16Start ? std::min(position, info.utf16End) - info.utf16Start : 0;
+    return QVariantMap{{QStringLiteral("line"), static_cast<int>(line) + 1},
+                       {QStringLiteral("column"), static_cast<int>(column) + 1}};
+}
+
 void CodeDocumentBridge::applyBuildDiagnostics(const Document& document, std::uint64_t revision,
                                                const std::vector<builder::contracts::Diagnostic>& diagnostics) {
     if (document.revision() != revision) {

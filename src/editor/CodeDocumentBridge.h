@@ -153,6 +153,10 @@ public:
     // Moves the caret to the start of a 0-based logical line of the current
     // document (clamped) through selectionRequested.
     Q_INVOKABLE void revealLine(int line);
+    // 1-based {line, column} of a UTF-16 position in the current document
+    // (clamped; column in UTF-16 units within the logical line, as legacy
+    // QTextCursor::columnNumber). O(log lines): no text copy.
+    Q_INVOKABLE QVariantMap lineColumnAt(int utf16Position) const;
 
     // Build diagnostics (source "compiler") for `document`, kept apart from
     // the language client's diagnostics and presented together with them

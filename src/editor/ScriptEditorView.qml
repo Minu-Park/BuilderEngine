@@ -143,14 +143,16 @@ Rectangle {
         return places === 0 ? String(Math.round(Number(bound))) : Number(bound).toFixed(places)
     }
 
-    // "Ln N, Col M" of the caret, as legacy (logical lines, 1-based).
+    // "Ln N, Col M" of the caret, as legacy (logical lines, 1-based), from
+    // the native document's line index: never a copy of the text.
     readonly property string caretStatus: {
         var edit = editorView.textEdit
-        if (!edit)
+        var bridge = editorView.bridge
+        if (!edit || !bridge)
             return "Ln 1, Col 1"
-        var text = String(edit.text || "").replace(/\r\n|\r/g, "\n").replace(/\u2029/g, "\n")
-        var lines = text.substring(0, Math.max(0, edit.cursorPosition)).split("\n")
-        return "Ln " + lines.length + ", Col " + (lines[lines.length - 1].length + 1)
+        var revision = bridge.revision // re-evaluate on edits as well as moves
+        var position = bridge.lineColumnAt(edit.cursorPosition)
+        return "Ln " + position.line + ", Col " + position.column
     }
 
     Connections {
