@@ -1,0 +1,203 @@
+#pragma once
+
+#include "builder/contracts/build.hpp"
+#include "builder/script/build.hpp"
+#include "builder/script/workspace.hpp"
+
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QtQml/qqmlregistration.h>
+
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <string>
+#include <vector>
+
+class BuildClient;
+class CodeDocumentBridge;
+
+// Script editor state for ScriptEditorView (Minu-Park/Playground#1053 P4c2):
+// the script workspace, the build and the console, presented to QML.
+// Port of the Playground ScriptEditorWidget/ScriptController authoring
+// paths (42edb722); execution (Load/Unload, Limits, runtime parameters)
+// stays with the host in Stage 1 and is surfaced as request signals.
+//
+// Ownership: the model owns one builder::script::ScriptWorkspace (the
+// document and text authority) and one BuildClient. The QML view sets
+// `bridge`; the model attaches the workspace's current document to it, so
+// the editor edits the workspace documents directly and every bridge edit
+// reaches ScriptWorkspace::documentEdited. Host code reaches the same
+// documents through workspace() (for example replaceText from an API or
+// agent); the model owns the workspace's change handler, re-syncs the
+// bridge from it (CodeDocumentBridge::syncAttachedDocument, no work when
+// the projected revision is current) and re-emits it as documentsChanged.
+//
+// Lifetime: the bridge never sees a destroyed document. removeCurrent
+// attaches the neighbor the workspace will select before removing, then
+// calls forgetDocument for the removed id; host code must remove documents
+// through removeCurrent or select another document first.
+//
+// GUI thread only. Starts with one untitled document holding
+// script::document::defaultTemplate().
+class ScriptEditorModel : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    Q_PROPERTY(CodeDocumentBridge* bridge READ bridge WRITE setBridge NOTIFY bridgeChanged)
+    // [{id, title, modified, filePath}] in tab order. title: the file's
+    // display base name, else "Untitled" (first) / "Untitled N" (N = index
+    // + 1); modified adds no marker (the view decorates).
+    Q_PROPERTY(QVariantList documents READ documents NOTIFY documentsChanged)
+    Q_PROPERTY(int currentIndex READ currentIndex NOTIFY documentsChanged)
+    Q_PROPERTY(bool canRemove READ canRemove NOTIFY documentsChanged)
+    // "Modified" when the current text differs from its save baseline,
+    // else "Saved" for a document with a file path, else "".
+    Q_PROPERTY(QString saveStatus READ saveStatus NOTIFY documentsChanged)
+    Q_PROPERTY(bool building READ building NOTIFY buildStateChanged)
+    // The current document is dirty since its last successful build, no
+    // build is running and an environment is set.
+    Q_PROPERTY(bool canBuild READ canBuild NOTIFY buildStateChanged)
+    Q_PROPERTY(bool environmentAvailable READ environmentAvailable NOTIFY buildStateChanged)
+    // Host-owned execution state (Stage 1: the host sets it).
+    Q_PROPERTY(bool loaded READ loaded WRITE setLoaded NOTIFY loadedChanged)
+    // Parameters of the current document's last successful build:
+    // [{name, displayName, isBool, minimum, maximum, decimals, value}];
+    // empty before one. Values start at the defaults; setParameterValue
+    // changes them.
+    Q_PROPERTY(QVariantList parameters READ parameters NOTIFY parametersChanged)
+    // [{text, style, line}] oldest first, at most kConsoleLimit entries
+    // (oldest dropped). style: "normal", "success", "warning", "error",
+    // "command"; line: referenced 1-based script line, or 0.
+    Q_PROPERTY(QVariantList consoleLines READ consoleLines NOTIFY consoleChanged)
+
+public:
+    static constexpr int kConsoleLimit = 2000;
+
+    explicit ScriptEditorModel(QObject* parent = nullptr);
+    ~ScriptEditorModel() override;
+
+    CodeDocumentBridge* bridge() const { return bridge_.data(); }
+    // Detaches from the previous bridge, attaches the current document to
+    // the new one and passes it the environment's capabilities.
+    void setBridge(CodeDocumentBridge* bridge);
+
+    // Host C++ API ----------------------------------------------------------
+    builder::script::ScriptWorkspace& workspace() { return workspace_; }
+    BuildClient& buildClient() { return *buildClient_; }
+    // Build environment (nullopt: none detected) and its capabilities for
+    // the bridge's catalog and help.
+    void setEnvironment(std::optional<builder::script::ScriptEnvironment> environment);
+    // Root of per-build scratch directories (<root>/<build id>); defaults
+    // to a directory under the system temporary directory.
+    void setScratchRoot(std::string root);
+
+    QVariantList documents() const;
+    int currentIndex() const;
+    bool canRemove() const;
+    QString saveStatus() const;
+    bool building() const;
+    bool canBuild() const;
+    bool environmentAvailable() const;
+    bool loaded() const { return loaded_; }
+    void setLoaded(bool loaded);
+    QVariantList parameters() const { return parameters_; }
+    QVariantList consoleLines() const;
+
+    // QML commands ----------------------------------------------------------
+    // Adds a document with script::document::newScriptTemplate() and selects it.
+    Q_INVOKABLE void newScript();
+    Q_INVOKABLE void select(int index);
+    // Removes the current document (refused for the final one).
+    Q_INVOKABLE void removeCurrent();
+    // Imports a file; {ok, message}. Paths come from host dialogs.
+    Q_INVOKABLE QVariantMap openFile(const QString& path);
+    // Saves the current document to its path (`path` empty) or to `path`
+    // (default extension ensured), overwriting; {ok, message}. An untitled
+    // document with an empty `path` emits saveAsRequested() instead and
+    // returns {ok: false, message: ""}.
+    Q_INVOKABLE QVariantMap saveCurrent(const QString& path = QString());
+    // Builds the current document at its current revision (see build flow
+    // below). No-op unless canBuild.
+    Q_INVOKABLE void build();
+    Q_INVOKABLE void cancelBuild();
+    // Click-to-source: when console line `index` references a script line
+    // of the build's document and that document still exists, selects it
+    // and reveals the line (CodeDocumentBridge::revealLine). Returns
+    // whether a line was revealed.
+    Q_INVOKABLE bool revealConsoleLine(int index);
+    Q_INVOKABLE void clearConsole();
+    // Changes a parameter's presented value (clamped to its range, bools
+    // to 0/1) and emits parameterValueRequested; the host applies it to
+    // the runtime in Stage 2.
+    Q_INVOKABLE void setParameterValue(int index, double value);
+    // Host requests (dialogs and execution belong to the host).
+    Q_INVOKABLE void requestOpen() { emit openRequested(); }
+    Q_INVOKABLE void requestLoadToggle() { emit loadToggleRequested(!loaded_); }
+    Q_INVOKABLE void requestLimits() { emit limitsRequested(); }
+
+    // Build flow: build() captures {current id, native DocumentVersion,
+    // store revision}, clears that document's build diagnostics, appends
+    // the "command" line "Building <title>...", and starts BuildClient
+    // with a fresh BuildId and <scratch root>/<build id>. On finished:
+    // - console: the mapped log lines (style by severity), then
+    //   "Compilation finished." (success) or the failure reason (error);
+    //   a Cancelled build logs "Build cancelled." (warning).
+    // - Succeeded: markBuildSucceeded(id, captured store revision) (the
+    //   workspace refuses a stale revision); parameters from
+    //   parseParameters of the built source when the document is current.
+    // - Failed/TimedOut/ToolchainUnavailable: requireBuild(id).
+    // - diagnostics: bridge->applyBuildDiagnostics for the built document
+    //   at the built native revision (ignored there when stale).
+    // - buildFinished(result) is emitted last.
+    // A document removed meanwhile only gets the console lines.
+
+signals:
+    void bridgeChanged();
+    void documentsChanged();
+    void buildStateChanged();
+    void loadedChanged();
+    void parametersChanged();
+    void consoleChanged();
+    void buildFinished(const builder::contracts::BuildResult& result);
+    void openRequested();
+    void saveAsRequested(const QString& suggestedName);
+    void loadToggleRequested(bool load);
+    void limitsRequested();
+    void parameterValueRequested(int index, double value);
+
+private:
+    struct ConsoleLine {
+        QString text;
+        QString style;
+        int line = 0;
+        std::string documentId;  // the build's document, for click-to-source
+    };
+    struct PendingBuild {
+        builder::contracts::BuildId id;
+        std::string documentId;
+        builder::contracts::DocumentVersion version;
+        std::uint64_t storeRevision = 0;
+        std::string source;
+    };
+
+    void attachCurrent();
+    void onWorkspaceChanged();
+    void onBridgeEdited();
+    void onBuildFinished(const builder::contracts::BuildResult& result);
+    void appendConsole(QString text, QString style, int line = 0, std::string documentId = {});
+
+    builder::script::ScriptWorkspace workspace_;
+    BuildClient* buildClient_ = nullptr;  // child QObject
+    QPointer<CodeDocumentBridge> bridge_;
+    QMetaObject::Connection bridgeEditedConnection_;
+    std::string attachedId_;
+    std::optional<PendingBuild> pending_;
+    std::string scratchRoot_;
+    std::uint64_t nextBuildId_ = 1;
+    bool loaded_ = false;
+    QVariantList parameters_;
+    std::deque<ConsoleLine> console_;
+};
