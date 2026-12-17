@@ -226,14 +226,6 @@ void CodeDocumentBridge::attachDocument(Document* document) {
     }
     attached_ = document;
     document->setDialect(dialect_);
-    // The bridge's slots and a host workspace number their documents
-    // independently, so the incoming document can share the outgoing one's
-    // id value. The stored presentations would then belong to the wrong
-    // document: drop them (diagnostics are recomputed) rather than show them.
-    if (document->id() == outgoingId) {
-        diagnosticsByDocument_.erase(document->id().value);
-        buildDiagnosticsByDocument_.erase(document->id().value);
-    }
     resetPresentationForCurrentSlot();
     projectFull();
     emit currentDocumentChanged();
@@ -254,10 +246,6 @@ void CodeDocumentBridge::detachDocument() {
     const DocumentId outgoingId = attached_->id();
     attachedSelections_[outgoingId.value] = currentViewSelection();
     attached_ = nullptr;
-    if (slots_[current_].id == outgoingId) {
-        diagnosticsByDocument_.erase(outgoingId.value);
-        buildDiagnosticsByDocument_.erase(outgoingId.value);
-    }
     resetPresentationForCurrentSlot();
     projectFull();
     emit currentDocumentChanged();

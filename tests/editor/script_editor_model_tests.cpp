@@ -194,6 +194,21 @@ private slots:
         QCOMPARE(documentAt(v.model.get(), 0).value(QStringLiteral("modified")).toBool(), true);
     }
 
+    void documentsChangedOnlyWhenTheListChanges() {
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QSignalSpy spy(v.model.get(), &ScriptEditorModel::documentsChanged);
+        v.setCursor(0);
+        v.type(QStringLiteral("x")); // becomes modified: the list changes
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        v.type(QStringLiteral("yz")); // still modified: no list change
+        QCoreApplication::processEvents();
+        QCOMPARE(spy.count(), 1);
+        v.model->newScript();
+        QCOMPARE(spy.count(), 2);
+    }
+
     void undoThroughBridgeReachesWorkspace() {
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");
@@ -370,9 +385,16 @@ private slots:
         QVERIFY(v.model->canBuild());
         BuildWatcher watcher;
         watcher.watch(v.model.get());
+        QSignalSpy inserted(v.model->console(), &QAbstractItemModel::rowsInserted);
+        QSignalSpy reset(v.model->console(), &QAbstractItemModel::modelReset);
         v.model->build();
         QVERIFY2(watcher.wait(), "build did not finish");
         QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        // "Building ..." and then the whole result as one insertion; trimming
+        // removes rows instead of resetting the model.
+        QCOMPARE(inserted.count(), 2);
+        QCOMPARE(reset.count(), 0);
+        QCOMPARE(v.model->console()->count(), ScriptEditorModel::kConsoleLimit);
         const QVariantList lines = v.model->consoleLines();
         QCOMPARE(lines.size(), ScriptEditorModel::kConsoleLimit);
         QVERIFY(!lines.first().toMap().value(QStringLiteral("text")).toString().startsWith(

@@ -58,7 +58,8 @@ QString logLineStyle(const std::string& line) {
 
 ScriptEditorModel::ScriptEditorModel(QObject* parent)
     : QObject(parent)
-    , buildClient_(new BuildClient(this)) {
+    , buildClient_(new BuildClient(this))
+    , console_(new ScriptConsoleModel(kConsoleLimit, this)) {
     connect(buildClient_, &BuildClient::finished, this, &ScriptEditorModel::onBuildFinished);
     workspace_.setChangeHandler([this] { onWorkspaceChanged(); });
     scratchRoot_ =
@@ -172,11 +173,12 @@ void ScriptEditorModel::setLoaded(bool loaded) {
 
 QVariantList ScriptEditorModel::consoleLines() const {
     QVariantList result;
-    result.reserve(static_cast<qsizetype>(console_.size()));
-    for (const ConsoleLine& line : console_) {
-        result.push_back(QVariantMap{{QStringLiteral("text"), line.text},
-                                     {QStringLiteral("style"), line.style},
-                                     {QStringLiteral("line"), line.line}});
+    result.reserve(console_->count());
+    for (int row = 0; row < console_->count(); ++row) {
+        const ScriptConsoleModel::Line* line = console_->at(row);
+        result.push_back(QVariantMap{{QStringLiteral("text"), line->text},
+                                     {QStringLiteral("style"), line->style},
+                                     {QStringLiteral("line"), line->line}});
     }
     return result;
 }
@@ -323,30 +325,26 @@ void ScriptEditorModel::build() {
 void ScriptEditorModel::cancelBuild() { buildClient_->cancel(); }
 
 bool ScriptEditorModel::revealConsoleLine(int index) {
-    if (index < 0 || index >= static_cast<int>(console_.size())) {
+    const ScriptConsoleModel::Line* line = console_->at(index);
+    if (!line || line->line <= 0 || line->documentId.empty()) {
         return false;
     }
-    const ConsoleLine& line = console_[static_cast<size_t>(index)];
-    if (line.line <= 0 || line.documentId.empty()) {
+    const std::string documentId = line->documentId;
+    const int scriptLine = line->line;
+    if (workspace_.describe(documentId).isErr()) {
         return false;
     }
-    if (workspace_.describe(line.documentId).isErr()) {
-        return false;
-    }
-    if (workspace_.currentId() != line.documentId) {
-        workspace_.select(line.documentId);
+    if (workspace_.currentId() != documentId) {
+        workspace_.select(documentId);
     }
     if (!bridge_) {
         return false;
     }
-    bridge_->revealLine(line.line - 1);
+    bridge_->revealLine(scriptLine - 1);
     return true;
 }
 
-void ScriptEditorModel::clearConsole() {
-    console_.clear();
-    emit consoleChanged();
-}
+void ScriptEditorModel::clearConsole() { console_->clear(); }
 
 void ScriptEditorModel::setParameterValue(int index, double value) {
     if (index < 0 || index >= parameters_.size()) {
@@ -393,8 +391,21 @@ void ScriptEditorModel::onWorkspaceChanged() {
     } else if (bridge_) {
         bridge_->syncAttachedDocument();
     }
-    emit documentsChanged();
+    publishDocumentsIfChanged();
     emit buildStateChanged();
+}
+
+void ScriptEditorModel::publishDocumentsIfChanged() {
+    QVariantList projection = documents();
+    const int index = currentIndex();
+    const QString status = saveStatus();
+    if (projection == publishedDocuments_ && index == publishedIndex_ && status == publishedSaveStatus_) {
+        return;
+    }
+    publishedDocuments_ = std::move(projection);
+    publishedIndex_ = index;
+    publishedSaveStatus_ = status;
+    emit documentsChanged();
 }
 
 void ScriptEditorModel::onBridgeEdited() {
@@ -412,27 +423,32 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
     const std::string documentId = matches ? pending->documentId : std::string{};
     const bool exists = !documentId.empty() && workspace_.describe(documentId).isOk();
 
+    std::vector<ScriptConsoleModel::Line> lines;
     for (const std::string& text : splitLines(result.logUtf8)) {
         const int line = builder::script::referencedScriptLine(text, builder::script::kUnifiedSourceFileName);
-        appendConsole(QString::fromUtf8(text), logLineStyle(text), line, documentId);
+        lines.push_back({QString::fromUtf8(text), logLineStyle(text), line, documentId});
     }
+    const auto summary = [&](const char* text, const char* style) {
+        lines.push_back({QString::fromLatin1(text), QString::fromLatin1(style), 0, documentId});
+    };
     switch (result.status) {
     case builder::contracts::BuildStatus::Succeeded:
-        appendConsole(QStringLiteral("Compilation finished."), QStringLiteral("success"), 0, documentId);
+        summary("Compilation finished.", "success");
         break;
     case builder::contracts::BuildStatus::Cancelled:
-        appendConsole(QStringLiteral("Build cancelled."), QStringLiteral("warning"), 0, documentId);
+        summary("Build cancelled.", "warning");
         break;
     case builder::contracts::BuildStatus::Failed:
-        appendConsole(QStringLiteral("Compilation failed."), QStringLiteral("error"), 0, documentId);
+        summary("Compilation failed.", "error");
         break;
     case builder::contracts::BuildStatus::TimedOut:
-        appendConsole(QStringLiteral("Build timed out."), QStringLiteral("error"), 0, documentId);
+        summary("Build timed out.", "error");
         break;
     case builder::contracts::BuildStatus::ToolchainUnavailable:
-        appendConsole(QStringLiteral("Toolchain unavailable."), QStringLiteral("error"), 0, documentId);
+        summary("Toolchain unavailable.", "error");
         break;
     }
+    console_->append(std::move(lines));
 
     if (matches && exists) {
         if (result.status == builder::contracts::BuildStatus::Succeeded) {
@@ -472,9 +488,7 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
 }
 
 void ScriptEditorModel::appendConsole(QString text, QString style, int line, std::string documentId) {
-    console_.push_back(ConsoleLine{std::move(text), std::move(style), line, std::move(documentId)});
-    while (static_cast<int>(console_.size()) > kConsoleLimit) {
-        console_.pop_front();
-    }
-    emit consoleChanged();
+    std::vector<ScriptConsoleModel::Line> lines;
+    lines.push_back({std::move(text), std::move(style), line, std::move(documentId)});
+    console_->append(std::move(lines));
 }

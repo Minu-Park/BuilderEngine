@@ -2,7 +2,9 @@
 
 #include "WorkerRetirement.h"
 
+#include <atomic>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 struct BuildClient::Core {
@@ -74,38 +76,31 @@ bool BuildClient::start(builder::script::ScriptBuildRequest request) {
     const builder::contracts::BuildId buildId = request.id;
     active_ = buildId;
 
-    const std::weak_ptr<Core> weakCore(core_);
+    // The worker holds the core until it ends, so the retire probe reports
+    // finished only once the compile has returned (never a running one).
+    const std::shared_ptr<Core> core = core_;
     const builder::engine::CancelToken cancel = core_->cancel;
     builder::script::ScriptEnvironment environment = *environment_;
     core_->thread = std::thread(
-        [weakCore, buildId, request = std::move(request), environment = std::move(environment), cancel] {
+        [core, buildId, request = std::move(request), environment = std::move(environment), cancel] {
             builder::contracts::BuildResult result =
                 builder::script::buildScript(environment, request, cancel);
-            {
-                const std::shared_ptr<Core> core = weakCore.lock();
-                if (!core) {
-                    return;
-                }
-                std::lock_guard<std::mutex> lock(core->mutex);
-                core->workerDone = true;
-            }
             // Marshal to the GUI thread with the LanguageClient discipline:
             // the post happens under postMutex while the owner is alive, so
             // finished() is emitted exactly once and never after destruction.
-            const std::shared_ptr<Core> core = weakCore.lock();
-            if (!core) {
-                return;
+            {
+                std::lock_guard<std::mutex> lock(core->postMutex);
+                BuildClient* owner = core->owner;
+                if (!core->closed.load() && owner != nullptr) {
+                    const std::uint64_t id = buildId.value;
+                    QMetaObject::invokeMethod(
+                        owner,
+                        [owner, id, result = std::move(result)]() mutable { owner->deliver(id, std::move(result)); },
+                        Qt::QueuedConnection);
+                }
             }
-            std::lock_guard<std::mutex> lock(core->postMutex);
-            BuildClient* owner = core->owner;
-            if (core->closed.load() || owner == nullptr) {
-                return;
-            }
-            const std::uint64_t id = buildId.value;
-            QMetaObject::invokeMethod(
-                owner,
-                [owner, id, result = std::move(result)]() mutable { owner->deliver(id, std::move(result)); },
-                Qt::QueuedConnection);
+            std::lock_guard<std::mutex> lock(core->mutex);
+            core->workerDone = true;
         });
     emit buildingChanged();
     return true;

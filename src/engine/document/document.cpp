@@ -3,6 +3,7 @@
 #include "case_mapping.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <utility>
 
@@ -1543,7 +1544,8 @@ Result<EditOutcome> Document::redo(DocumentVersion expected) {
 }
 
 DocumentId Workspace::createDocument(std::string initialUtf8) {
-    const DocumentId id{nextId_++};
+    static std::atomic<uint64_t> nextId{1};
+    const DocumentId id{nextId.fetch_add(1, std::memory_order_relaxed)};
     documents_.emplace(id, std::make_unique<Document>(id, std::move(initialUtf8)));
     return id;
 }

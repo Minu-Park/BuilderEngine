@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ScriptConsoleModel.h"
 #include "builder/contracts/build.hpp"
 #include "builder/script/build.hpp"
 #include "builder/script/workspace.hpp"
@@ -12,7 +13,6 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
-#include <deque>
 #include <optional>
 #include <string>
 #include <vector>
@@ -47,7 +47,9 @@ class ScriptEditorModel : public QObject {
     Q_OBJECT
     QML_ELEMENT
     Q_PROPERTY(CodeDocumentBridge* bridge READ bridge WRITE setBridge NOTIFY bridgeChanged)
-    // [{id, title, modified, filePath}] in tab order. title: the file's
+    // [{id, title, modified, filePath}] in tab order; documentsChanged is
+    // emitted only when this list, currentIndex, canRemove or saveStatus
+    // changes (not on every keystroke). title: the file's
     // display base name, else "Untitled" (first) / "Untitled N" (N = index
     // + 1); modified adds no marker (the view decorates).
     Q_PROPERTY(QVariantList documents READ documents NOTIFY documentsChanged)
@@ -68,10 +70,9 @@ class ScriptEditorModel : public QObject {
     // empty before one. Values start at the defaults; setParameterValue
     // changes them.
     Q_PROPERTY(QVariantList parameters READ parameters NOTIFY parametersChanged)
-    // [{text, style, line}] oldest first, at most kConsoleLimit entries
-    // (oldest dropped). style: "normal", "success", "warning", "error",
-    // "command"; line: referenced 1-based script line, or 0.
-    Q_PROPERTY(QVariantList consoleLines READ consoleLines NOTIFY consoleChanged)
+    // Console lines oldest first, at most kConsoleLimit (oldest dropped);
+    // see ScriptConsoleModel for the roles.
+    Q_PROPERTY(ScriptConsoleModel* console READ console CONSTANT)
 
 public:
     static constexpr int kConsoleLimit = 2000;
@@ -104,6 +105,8 @@ public:
     bool loaded() const { return loaded_; }
     void setLoaded(bool loaded);
     QVariantList parameters() const { return parameters_; }
+    ScriptConsoleModel* console() const { return console_; }
+    // Snapshot [{text, style, line}] of the console (host and tests).
     QVariantList consoleLines() const;
 
     // QML commands ----------------------------------------------------------
@@ -160,7 +163,6 @@ signals:
     void buildStateChanged();
     void loadedChanged();
     void parametersChanged();
-    void consoleChanged();
     void buildFinished(const builder::contracts::BuildResult& result);
     void openRequested();
     void saveAsRequested(const QString& suggestedName);
@@ -169,12 +171,6 @@ signals:
     void parameterValueRequested(int index, double value);
 
 private:
-    struct ConsoleLine {
-        QString text;
-        QString style;
-        int line = 0;
-        std::string documentId;  // the build's document, for click-to-source
-    };
     struct PendingBuild {
         builder::contracts::BuildId id;
         std::string documentId;
@@ -188,6 +184,7 @@ private:
     void onBridgeEdited();
     void onBuildFinished(const builder::contracts::BuildResult& result);
     void appendConsole(QString text, QString style, int line = 0, std::string documentId = {});
+    void publishDocumentsIfChanged();
 
     builder::script::ScriptWorkspace workspace_;
     BuildClient* buildClient_ = nullptr;  // child QObject
@@ -199,5 +196,9 @@ private:
     std::uint64_t nextBuildId_ = 1;
     bool loaded_ = false;
     QVariantList parameters_;
-    std::deque<ConsoleLine> console_;
+    ScriptConsoleModel* console_ = nullptr;  // child QObject
+    // Last published documents projection, for change detection.
+    QVariantList publishedDocuments_;
+    int publishedIndex_ = -1;
+    QString publishedSaveStatus_;
 };

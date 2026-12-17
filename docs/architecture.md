@@ -250,7 +250,7 @@ static `Playground.UI` plugin and theme authority.
 | `language_presentation_tests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
 | `assist_presentation_tests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `bridge_attached_tests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
-| `script_editor_model_tests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console, click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
+| `script_editor_model_tests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `build_client_tests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
@@ -513,7 +513,8 @@ example a `builder::script::ScriptWorkspace` document) instead of its own
 slots: `attachDocument` makes it the authority for every API, the slot APIs
 are ignored while attached, and `detachDocument` returns to the current
 slot. Selections and diagnostics are remembered per `DocumentId` across
-switches, `coreEdited` is emitted once after every change made through the
+switches (`engine::Workspace` ids are unique per process, so the bridge's own
+documents and host-owned ones never share an id), `coreEdited` is emitted once after every change made through the
 bridge (never for projection-only work), and `currentDocumentChanged` on
 attach, detach and slot switch. `syncAttachedDocument` re-projects only
 when the host changed the text outside the bridge (the native revision
@@ -536,11 +537,15 @@ workspace changes. Removing the current document attaches the neighbor the
 workspace will select before the removal (and then `forgetDocument`s the
 removed id), so the bridge never sees a destroyed document. Builds capture
 {document, native version, store revision, source}, log the mapped compiler
-lines plus a status line into the bounded console (`kConsoleLimit`),
+lines plus a status line into the bounded console (`ScriptConsoleModel`, a
+list model with `kConsoleLimit` rows: one row insertion per build result and
+row removals for trimming, never a reset per line),
 confirm success through the revision-checked `markBuildSucceeded`, require
 a rebuild after failures, apply build diagnostics at the built revision,
 and fill `parameters` from the built source; console lines reference their
-build's document for click-to-source (`revealConsoleLine`).
+build's document for click-to-source (`revealConsoleLine`). `documentsChanged`
+is emitted only when the document list projection, the current index or the
+save status changes, not on every keystroke.
 
 ## Platform notes
 
