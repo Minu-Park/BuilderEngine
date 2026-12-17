@@ -78,6 +78,10 @@ const Document& CodeDocumentBridge::coreDocument() const { return doc(); }
 
 LanguageClient* CodeDocumentBridge::languageClient() const { return languageClient_.data(); }
 
+QString CodeDocumentBridge::languageState() const {
+    return languageClient_ ? languageClient_->stateName() : QString();
+}
+
 void CodeDocumentBridge::setPalette(CodePalette* palette) {
     if (palette_ == palette) {
         return;
@@ -110,6 +114,7 @@ void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
     disconnect(clientCompletionConnection_);
     disconnect(clientSignatureConnection_);
     disconnect(clientHoverConnection_);
+    disconnect(clientStateConnection_);
     languageClient_ = client;
     if (client) {
         clientCompletionConnection_ =
@@ -118,9 +123,12 @@ void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
             connect(client, &LanguageClient::signatureHelpReady, this, &CodeDocumentBridge::signatureHelpReady);
         clientHoverConnection_ =
             connect(client, &LanguageClient::hoverReady, this, &CodeDocumentBridge::hoverReady);
+        clientStateConnection_ =
+            connect(client, &LanguageClient::stateChanged, this, &CodeDocumentBridge::languageStateChanged);
         notifyLanguageClient();
     }
     emit languageClientChanged();
+    emit languageStateChanged();
 }
 
 void CodeDocumentBridge::setMemberAccessResolver(builder::engine::MemberAccessResolver resolver) {

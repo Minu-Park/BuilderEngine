@@ -136,6 +136,9 @@ public:
     // to 0/1) and emits parameterValueRequested; the host applies it to
     // the runtime in Stage 2.
     Q_INVOKABLE void setParameterValue(int index, double value);
+    // Copies script::aiPromptText for the current environment's
+    // capabilities (none when no environment is set) to the clipboard.
+    Q_INVOKABLE void copyAiPrompt();
     // Host requests (dialogs and execution belong to the host).
     Q_INVOKABLE void requestOpen() { emit openRequested(); }
     Q_INVOKABLE void requestLoadToggle() { emit loadToggleRequested(!loaded_); }

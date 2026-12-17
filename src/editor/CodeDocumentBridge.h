@@ -56,6 +56,9 @@ class CodeDocumentBridge : public QObject {
     Q_PROPERTY(int diagnosticCount READ diagnosticCount NOTIFY diagnosticsChanged)
     Q_PROPERTY(qint64 assistRowsExamined READ assistRowsExamined NOTIFY statsChanged)
     Q_PROPERTY(bool hasPendingExpansion READ hasPendingExpansion NOTIFY pendingExpansionChanged)
+    // Language-client state name ("Offline"/"Starting"/"Ready"/"Failed"),
+    // or empty when no client is attached (host status-bar presentation).
+    Q_PROPERTY(QString languageState READ languageState NOTIFY languageStateChanged)
 
 public:
     struct DiagnosticPresentation {
@@ -112,6 +115,7 @@ public:
     // with no client attached.
     void setLanguageClient(LanguageClient* client);
     LanguageClient* languageClient() const;
+    QString languageState() const;
 
     // Member-access ('.' / '->') resolver for cmdMemberAccess; defaults to
     // the script dialect resolver, like the editing dialect.
@@ -284,6 +288,7 @@ signals:
     // The presented document changed (attach, detach, slot switch).
     void currentDocumentChanged();
     void languageClientChanged();
+    void languageStateChanged();
     void pendingExpansionChanged();
     void completionReady(const QVariantMap& result);
     void signatureHelpReady(const QVariantMap& result);
@@ -376,4 +381,5 @@ private:
     QMetaObject::Connection clientCompletionConnection_;
     QMetaObject::Connection clientSignatureConnection_;
     QMetaObject::Connection clientHoverConnection_;
+    QMetaObject::Connection clientStateConnection_;
 };
