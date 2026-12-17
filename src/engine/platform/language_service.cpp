@@ -506,8 +506,10 @@ QString macResourceDir() {
 
 // Flags for the compiler family in `environment`: the legacy set
 // (-std=c++20, one -I per include dir, plus the macOS SDK block) for
-// GCC-style drivers, and the MSVC dialect (/std:c++20, /I, -imsvc system
-// dirs) for MSVC/clang-cl.
+// GCC-style drivers, and the MSVC dialect (/std:c++20, /EHsc, /utf-8, /I,
+// -imsvc system dirs) for MSVC/clang-cl. /EHsc and /utf-8 match the real
+// compile plan: without /EHsc the cl driver mode disables exceptions and
+// clangd stops at the wrapper's try/throw well before the user code.
 std::vector<std::string> buildCompileFlags(const LanguageService::Options& options) {
     QStringList includeDirs;
     const auto addDirs = [&includeDirs](const std::vector<std::string>& dirs) {
@@ -532,6 +534,8 @@ std::vector<std::string> buildCompileFlags(const LanguageService::Options& optio
         // below as a GNU driver and rejects -imsvc as an unknown argument.
         append(QStringLiteral("--driver-mode=cl"));
         append(QStringLiteral("/std:c++20"));
+        append(QStringLiteral("/EHsc"));
+        append(QStringLiteral("/utf-8"));
         for (const QString& dir : includeDirs) {
             append(QStringLiteral("/I") + dir);
         }
