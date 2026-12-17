@@ -135,12 +135,26 @@ std::string clangdOnPathForTest() {
     return {};
 }
 
+// clangd processes started by this test process only: ctest runs other
+// suites' language servers in parallel, which must not be frozen or killed.
 std::vector<long long> clangdPids() {
 #if defined(_WIN32)
-    return processIdsByExeName("clangd.exe");
+    const std::vector<long long> named = processIdsByExeName("clangd.exe");
+    const std::vector<long long> children = childProcessIdsOf(static_cast<long long>(GetCurrentProcessId()));
+    std::vector<long long> pids;
+    for (long long pid : named) {
+        for (long long child : children) {
+            if (pid == child) {
+                pids.push_back(pid);
+                break;
+            }
+        }
+    }
+    return pids;
 #else
     std::vector<long long> pids;
-    FILE* pipe = popen("pgrep -x clangd 2>/dev/null", "r");
+    const std::string command = "pgrep -x -P " + std::to_string(static_cast<long long>(getpid())) + " clangd 2>/dev/null";
+    FILE* pipe = popen(command.c_str(), "r");
     if (!pipe) return pids;
     char buffer[128];
     while (std::fgets(buffer, sizeof(buffer), pipe)) {
