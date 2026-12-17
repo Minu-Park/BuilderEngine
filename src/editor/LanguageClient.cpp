@@ -1,6 +1,7 @@
 #include "LanguageClient.h"
 
 #include "CodeDocumentBridge.h"
+#include "WorkerRetirement.h"
 
 #include <QCoreApplication>
 #include <QVariantList>
@@ -66,63 +67,19 @@ struct LanguageClient::Core {
 
 namespace {
 
-// Workers whose client is gone but which may still be shutting clangd down.
-// The client never waits for them (no GUI-thread wait); they are reaped when
-// another client retires and joined once at QCoreApplication teardown, so no
-// worker outlives Qt.
-struct RetiredWorker {
-    std::shared_ptr<LanguageClient::Core> core;
-    std::thread thread;
-};
-
-struct RetiredWorkers {
-    std::mutex mutex;
-    std::vector<RetiredWorker> workers;
-};
-
-RetiredWorkers& retiredWorkers() {
-    static RetiredWorkers* instance = new RetiredWorkers();
-    return *instance;
-}
-
-bool workerFinished(const LanguageClient::Core& core) {
-    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(core.mutex));
-    return core.workerDone;
-}
-
-void joinRetiredWorkers() {
-    std::vector<RetiredWorker> workers;
-    {
-        std::lock_guard<std::mutex> lock(retiredWorkers().mutex);
-        workers.swap(retiredWorkers().workers);
-    }
-    for (RetiredWorker& worker : workers) {
-        if (worker.thread.joinable()) {
-            worker.thread.join();
-        }
-    }
-}
-
+// Retiring a worker whose client is gone is shared with BuildClient
+// (WorkerRetirement.h): the client never waits, finished workers are reaped
+// when another retires, and the rest are joined at QCoreApplication teardown.
 void retireWorker(std::shared_ptr<LanguageClient::Core> core, std::thread thread) {
-    static std::once_flag registered;
-    std::call_once(registered, [] { qAddPostRoutine(joinRetiredWorkers); });
-    std::vector<RetiredWorker> finished;
-    {
-        std::lock_guard<std::mutex> lock(retiredWorkers().mutex);
-        auto& workers = retiredWorkers().workers;
-        for (auto it = workers.begin(); it != workers.end();) {
-            if (workerFinished(*it->core)) {
-                finished.push_back(std::move(*it));
-                it = workers.erase(it);
-            } else {
-                ++it;
-            }
+    const std::weak_ptr<LanguageClient::Core> weakCore(core);
+    editor_detail::retireWorkerThread(std::move(thread), [weakCore] {
+        const std::shared_ptr<LanguageClient::Core> locked = weakCore.lock();
+        if (!locked) {
+            return true;
         }
-        workers.push_back(RetiredWorker{std::move(core), std::move(thread)});
-    }
-    for (RetiredWorker& worker : finished) {
-        worker.thread.join(); // its work is done; join returns promptly
-    }
+        std::lock_guard<std::mutex> lock(locked->mutex);
+        return locked->workerDone;
+    });
 }
 
 } // namespace
