@@ -200,7 +200,7 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
 struct CompileOutcome {
     ProcessStatus status = ProcessStatus::FailedToStart;
     int exitCode = -1;
-    std::string log;  // merged stdout + stderr, bounded
+    std::string log;  // stdout, then stderr; maxLogBytes in total
     bool logTruncated = false;
     std::string libraryPath;  // plan.outputPath when the compile succeeded
     std::string error;        // start failure detail

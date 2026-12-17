@@ -292,7 +292,7 @@ LibraryValidation validateRuntimeLibraries(const Library& library) {
 }
 
 LibraryValidation validateLibrary(const Library& library) {
-    for (const auto* validator : {&validateLibraryPaths, &validateLinkLibraries, &validateRuntimeLibraries}) {
+    for (auto validator : {&validateLibraryPaths, &validateLinkLibraries, &validateRuntimeLibraries}) {
         const LibraryValidation result = validator(library);
         if (!result.ok) {
             return result;
