@@ -385,6 +385,81 @@ void testTypingCoalescing() {
 
 } // namespace
 
+
+void testMemberAccessCorrection() {
+    using namespace builder::engine;
+    // Stub resolver: "p" is a pointer, "v" a value, anything else unknown.
+    int calls = 0;
+    MemberAccessResolver resolve = [&calls](std::string_view, std::string_view name, size_t) {
+        ++calls;
+        if (name == "p") return MemberAccessKind::Pointer;
+        if (name == "v") return MemberAccessKind::Value;
+        return MemberAccessKind::Unknown;
+    };
+    auto typeAt = [&](Document& doc, size_t pos, char c, bool* corrected) {
+        return doc.cmdMemberAccess(doc.version(), Selection{pos, pos}, c, resolve, corrected);
+    };
+
+    // '.' after a pointer becomes "->", one undo step, caret after "->".
+    Document a(DocumentId{20}, "x = p");
+    bool corrected = false;
+    auto r = typeAt(a, 5, '.', &corrected);
+    EXPECT(r.isOk() && corrected);
+    EXPECT(a.textView() == "x = p->");
+    EXPECT(r.value().selectionAfter == (Selection{7, 7}));
+    EXPECT(a.undo(a.version()).isOk());
+    EXPECT(a.textView() == "x = p");
+
+    // "->" after a value becomes '.', replacing the typed '-'.
+    Document b(DocumentId{21}, "v-");
+    r = typeAt(b, 2, '>', &corrected);
+    EXPECT(r.isOk() && corrected);
+    EXPECT(b.textView() == "v.");
+    EXPECT(r.value().selectionAfter == (Selection{2, 2}));
+
+    // Already right: '.' after a value, '->' after a pointer.
+    Document c(DocumentId{22}, "v");
+    EXPECT(typeAt(c, 1, '.', &corrected).isOk() && !corrected);
+    EXPECT(c.textView() == "v.");
+    Document d(DocumentId{23}, "p-");
+    EXPECT(typeAt(d, 2, '>', &corrected).isOk() && !corrected);
+    EXPECT(d.textView() == "p->");
+
+    // Unknown kinds, member chains, qualified names, decrement and digits
+    // are never corrected (and member chains never reach the resolver).
+    Document e(DocumentId{24}, "q");
+    EXPECT(typeAt(e, 1, '.', &corrected).isOk() && !corrected && e.textView() == "q.");
+    const int before = calls;
+    Document f(DocumentId{25}, "a.p");
+    EXPECT(typeAt(f, 3, '.', &corrected).isOk() && !corrected && f.textView() == "a.p.");
+    Document g(DocumentId{26}, "a->p");
+    EXPECT(typeAt(g, 4, '.', &corrected).isOk() && !corrected && g.textView() == "a->p.");
+    Document h(DocumentId{27}, "ns::p");
+    EXPECT(typeAt(h, 5, '.', &corrected).isOk() && !corrected && h.textView() == "ns::p.");
+    EXPECT(calls == before);
+    Document i(DocumentId{28}, "v--");
+    EXPECT(typeAt(i, 3, '>', &corrected).isOk() && !corrected && i.textView() == "v-->");
+    Document j(DocumentId{29}, "3");
+    EXPECT(typeAt(j, 1, '.', &corrected).isOk() && !corrected && j.textView() == "3.");
+
+    // A selection is replaced by the typed character without correction.
+    Document k(DocumentId{30}, "p xx");
+    r = k.cmdMemberAccess(k.version(), Selection{2, 4}, '.', resolve, &corrected);
+    EXPECT(r.isOk() && !corrected && k.textView() == "p .");
+
+    // Uncorrected characters coalesce with ordinary typing.
+    Document m(DocumentId{31}, "q");
+    Edit typed{m.version(), {1, 1}, "x", std::nullopt, std::nullopt};
+    typed.coalesce = true;
+    EXPECT(m.edit(typed).isOk());
+    EXPECT(typeAt(m, 2, '.', &corrected).isOk() && !corrected);
+    EXPECT(m.textView() == "qx." && m.undoDepth() == 1);
+
+    // A stale revision is rejected.
+    Document n(DocumentId{32}, "p");
+    EXPECT(n.cmdMemberAccess(DocumentVersion{n.version().id, n.version().revision + 1}, Selection{1, 1}, '.', resolve).isErr());
+}
+
 int main() {
     testTypingCoalescing();
     testUtfConversions();
@@ -394,6 +469,7 @@ int main() {
     testLifecycleMarkerExpansion();
     testTokenizerAndStaleSpans();
     testWorkspaceMultiDocumentIsolation();
+    testMemberAccessCorrection();
 
     if (g_failures == 0) {
         std::cout << "core_tests: ALL PASSED\n";

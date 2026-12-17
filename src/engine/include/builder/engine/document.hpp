@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -42,6 +43,15 @@ struct LineInfo {
     size_t utf16Start = 0;
     size_t utf16End = 0;       // Exclusive end of line content in UTF-16 units
 };
+
+// Declared kind of an identifier for member-access correction.
+enum class MemberAccessKind : uint8_t { Unknown, Value, Pointer };
+
+// Resolves `identifier` in `text` as seen at byte `offset` (where the access
+// operator is typed). Unknown disables correction. Language knowledge (which
+// types qualify, how declarations look) lives in the resolver, not here.
+using MemberAccessResolver =
+    std::function<MemberAccessKind(std::string_view text, std::string_view identifier, size_t offset)>;
 
 class Document {
 public:
@@ -80,6 +90,16 @@ public:
     // If cursor is at end of an indentation-only line with removable indent,
     // dedents one level and inserts '}' in one undo step; otherwise inserts '}'.
     Result<EditOutcome> cmdClosingBrace(DocumentVersion expected, Selection selection, bool* didDedent = nullptr);
+    // Types '.' or '>' with member-access correction (#1059). For a caret
+    // right after a plain identifier (not itself after '.', '->' or '::'):
+    //   '.' when the resolver says Pointer inserts "->";
+    //   '>' completing "->" when the resolver says Value replaces the '-'
+    //   with '.'.
+    // Every other case (selection, Unknown, member chains, other characters)
+    // inserts `typed` as ordinary coalescible typing. A correction is its own
+    // undo step. `corrected` reports whether a correction happened.
+    Result<EditOutcome> cmdMemberAccess(DocumentVersion expected, Selection selection, char typed,
+                                        const MemberAccessResolver& resolve, bool* corrected = nullptr);
     // Replaces [replaceRange) with completion text as one undo step.
     Result<EditOutcome> cmdCommitCompletion(DocumentVersion expected,
                                             ByteRange replaceRange,

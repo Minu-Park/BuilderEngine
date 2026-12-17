@@ -801,8 +801,70 @@ void numbersIgnoreCLocale() {
     std::setlocale(LC_NUMERIC, "C");
 }
 
+
+// #1059 acceptance: '.' -> '->' and '->' -> '.' for a declared cv::Mat and
+// cv::Mat*, no correction when the kind is unknown.
+void memberAccessCorrection() {
+    using builder::engine::MemberAccessKind;
+    auto kindAt = [](const std::string& text, const char* name) {
+        return memberAccessKind(text, name, text.size());
+    };
+    // Declaration forms.
+    CHECK(kindAt("cv::Mat img;\n", "img") == MemberAccessKind::Value);
+    CHECK(kindAt("cv::Mat img = imread(path);\n", "img") == MemberAccessKind::Value);
+    CHECK(kindAt("const cv::Mat& ref = img;\n", "ref") == MemberAccessKind::Value);
+    CHECK(kindAt("cv::Mat* ptr = &img;\n", "ptr") == MemberAccessKind::Pointer);
+    CHECK(kindAt("cv::Mat *ptr2;\n", "ptr2") == MemberAccessKind::Pointer);
+    CHECK(kindAt("const cv::Mat* cptr = nullptr;\n", "cptr") == MemberAccessKind::Pointer);
+    CHECK(kindAt("void f(cv::Mat* out, cv::Mat in) {\n", "out") == MemberAccessKind::Pointer);
+    CHECK(kindAt("void f(cv::Mat* out, cv::Mat in) {\n", "in") == MemberAccessKind::Value);
+    // The last declaration wins.
+    CHECK(kindAt("cv::Mat m;\n{ cv::Mat* m = nullptr;\n", "m") == MemberAccessKind::Pointer);
+    // Unknown: undeclared, other types, ambiguous declarators, look-alike types.
+    CHECK(kindAt("auto img = get().image();\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("Image img;\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Mat* a, b;\n", "b") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Mat* a, b;\n", "a") == MemberAccessKind::Unknown);
+    CHECK(kindAt("mycv::Mat img;\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Matrix img;\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Mat imgs;\n", "img") == MemberAccessKind::Unknown);
+    // Declarations in comments or strings do not count; typing inside them
+    // never corrects; declarations after the caret are not seen.
+    CHECK(kindAt("// cv::Mat* img;\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("/* cv::Mat* img; */\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("auto s = \"cv::Mat* img;\";\n", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Mat* img;\n// img", "img") == MemberAccessKind::Unknown);
+    CHECK(kindAt("cv::Mat* img;\nauto s = \"img", "img") == MemberAccessKind::Unknown);
+    {
+        const std::string text = "x = img\ncv::Mat* img;\n";
+        CHECK(memberAccessKind(text, "img", text.find("\n")) == MemberAccessKind::Unknown);
+    }
+    // Korean/emoji before the declaration do not matter.
+    CHECK(kindAt("// \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80\ncv::Mat* ptr;\n", "ptr") == MemberAccessKind::Pointer);
+    CHECK(dialect().memberAccessTypes == std::vector<std::string>{"cv::Mat"});
+
+    // End to end through the native document command.
+    const auto resolver = memberAccessResolver();
+    auto typeAtEnd = [&](const std::string& text, char typed, bool* corrected) {
+        builder::engine::Document doc(builder::engine::DocumentId{1}, text);
+        const std::size_t end = text.size();
+        const auto r = doc.cmdMemberAccess(doc.version(), builder::engine::Selection{end, end}, typed, resolver, corrected);
+        CHECK(r.isOk());
+        return std::string(doc.textView());
+    };
+    bool corrected = false;
+    const std::string decl = "cv::Mat img;\ncv::Mat* ptr = &img;\n";
+    CHECK(typeAtEnd(decl + "ptr", '.', &corrected) == decl + "ptr->" && corrected);
+    CHECK(typeAtEnd(decl + "img-", '>', &corrected) == decl + "img." && corrected);
+    CHECK(typeAtEnd(decl + "img", '.', &corrected) == decl + "img." && !corrected);
+    CHECK(typeAtEnd(decl + "ptr-", '>', &corrected) == decl + "ptr->" && !corrected);
+    CHECK(typeAtEnd(decl + "other", '.', &corrected) == decl + "other." && !corrected);
+    CHECK(typeAtEnd(decl + "other-", '>', &corrected) == decl + "other->" && !corrected);
+}
+
 int main() {
     numbersIgnoreCLocale();
+    memberAccessCorrection();
     generatedSourceGoldens();
     catalogGoldens();
     generatedSymbolGoldens();

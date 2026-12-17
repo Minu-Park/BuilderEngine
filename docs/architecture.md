@@ -160,6 +160,20 @@ by goldens recorded from the original PG code:
   shared library in a Unicode scratch directory, checking the exported
   ABI v7 symbols.
 
+## Member-access correction
+
+`Document::cmdMemberAccess` types `.` or `>` with the `.`/`->` correction
+(Minu-Park/Playground#1059). For a caret right after a plain identifier, `.`
+becomes `->` when the resolver reports a pointer, and a `->` being completed
+becomes `.` when it reports a value; anything else is ordinary coalescible
+typing, and a correction is its own undo step. The document core holds no
+language knowledge: `builder::script::memberAccessResolver()` supplies it from
+the dialect's `memberAccessTypes` (`cv::Mat`). It scans the text before the
+caret once, without copying, skipping comments and literals, and takes the
+last `T name`, `const T& name` (value) or `T* name` (pointer) declaration.
+Anything it cannot classify, such as `T* a, b`, qualified or member names,
+and typing inside comments or strings, is left uncorrected.
+
 ## Platform notes
 
 - macOS: `QProcess` passes argv in NFD. Tests assert the NFD bytes.
