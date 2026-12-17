@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.21)
+project(BuilderEngineConsumer LANGUAGES CXX)
+find_package(BuilderEngine 0.1 CONFIG REQUIRED)
+add_executable(builder_engine_consumer main.cpp)
+target_link_libraries(builder_engine_consumer PRIVATE BuilderEngine::Engine)
+# The consumer compile must see no Qt include directory.
+get_target_property(_inc BuilderEngine::Engine INTERFACE_INCLUDE_DIRECTORIES)
+if(_inc MATCHES "[Qq]t6")
+    message(FATAL_ERROR "BuilderEngine::Engine exposes a Qt include directory: ${_inc}")
+endif()

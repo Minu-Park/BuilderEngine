@@ -1,0 +1,103 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(BuilderEngine
+    VERSION 0.1.0
+    DESCRIPTION "Native authoring engine and Qt Quick editor for Playground processing scripts"
+    LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
+option(BUILDER_ENGINE_BUILD_LEGACY
+    "Build the imported legacy CodeEditor widget (reference only; not installed)" ${PROJECT_IS_TOP_LEVEL})
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+include(cmake/BuilderEngineDependencyPolicy.cmake)
+
+# Engine dependency boundary (Minu-Park/Playground#1053): Qt Core only, and
+# only inside the private platform layer. No Qt GUI/Widgets/Quick/QML.
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
+find_package(Threads REQUIRED)
+
+# --- BuilderEngine::Contracts: std-only public value types -----------------
+add_library(BuilderEngineContracts INTERFACE)
+add_library(BuilderEngine::Contracts ALIAS BuilderEngineContracts)
+set_target_properties(BuilderEngineContracts PROPERTIES EXPORT_NAME Contracts)
+target_compile_features(BuilderEngineContracts INTERFACE cxx_std_17)
+target_include_directories(BuilderEngineContracts INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/contracts/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+
+# --- Document/language core: Qt-free (no Qt include path, no Qt link) ------
+add_library(builder_engine_document OBJECT
+    src/engine/document/utf.cpp
+    src/engine/document/document.cpp
+    src/engine/document/tokenizer.cpp)
+target_include_directories(builder_engine_document PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>)
+target_link_libraries(builder_engine_document PUBLIC BuilderEngineContracts)
+
+# --- Private platform layer: Qt Core behind std-only internal headers -------
+add_library(builder_engine_platform OBJECT
+    src/engine/platform/process.cpp
+    src/engine/platform/lsp.cpp)
+target_include_directories(builder_engine_platform PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine>)
+target_link_libraries(builder_engine_platform PRIVATE Qt6::Core PUBLIC Threads::Threads)
+
+# --- BuilderEngine::Engine: aggregate native consumer target ----------------
+add_library(BuilderEngineEngine STATIC
+    $<TARGET_OBJECTS:builder_engine_document>
+    $<TARGET_OBJECTS:builder_engine_platform>)
+add_library(BuilderEngine::Engine ALIAS BuilderEngineEngine)
+set_target_properties(BuilderEngineEngine PROPERTIES EXPORT_NAME Engine OUTPUT_NAME BuilderEngine)
+target_include_directories(BuilderEngineEngine PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+# Qt Core is a link-only dependency of the static archive; it never appears
+# in the public include path.
+target_link_libraries(BuilderEngineEngine
+    PUBLIC BuilderEngineContracts
+    PRIVATE Qt6::Core Threads::Threads)
+
+builder_engine_forbid(BuilderEngineContracts ALL)
+builder_engine_forbid(builder_engine_document ALL)
+builder_engine_forbid(BuilderEngineEngine GUI)
+
+# --- Install / export (relocatable) -----------------------------------------
+install(TARGETS BuilderEngineContracts BuilderEngineEngine
+    EXPORT BuilderEngineTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(DIRECTORY src/contracts/include/builder src/engine/include/builder
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(EXPORT BuilderEngineTargets
+    NAMESPACE BuilderEngine::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
+configure_package_config_file(cmake/BuilderEngineConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/BuilderEngineConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
+write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/BuilderEngineConfigVersion.cmake
+    COMPATIBILITY SameMinorVersion)
+install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/BuilderEngineConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/BuilderEngineConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
+
+if(BUILDER_ENGINE_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
+
+# Legacy CodeEditor, imported verbatim (docs/provenance.md). It stays a
+# separate Qt Widgets target outside the Engine boundary and is never
+# installed; the dependency policy forbids the Engine from linking it.
+if(BUILDER_ENGINE_BUILD_LEGACY)
+    set(CODEEDITOR_BUILD_TESTS ${BUILDER_ENGINE_BUILD_TESTS} CACHE BOOL "" FORCE)
+    add_subdirectory(legacy/CodeEditor)
+endif()
