@@ -4,6 +4,7 @@
 // of Qt behaviour the Playground sources relied on (QString trimming,
 // QString::toDouble and QTextStream double output) with std types only.
 
+#include <clocale>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -138,6 +139,14 @@ inline void replaceAll(std::string& text, std::string_view from, std::string_vie
     }
 }
 
+// The C library's number conversions follow LC_NUMERIC, and Qt applications
+// set it from the environment (QCoreApplication calls setlocale on Unix).
+// QString/QTextStream are locale-free, so translate the decimal point.
+inline std::string cDecimalPoint() {
+    const std::lconv* conv = std::localeconv();
+    return conv && conv->decimal_point && conv->decimal_point[0] ? conv->decimal_point : ".";
+}
+
 // QString::toDouble() without the ok flag: a strict whole-string decimal
 // (optional sign, `inf`/`nan` words case-insensitively), 0.0 when invalid,
 // infinity on overflow.
@@ -199,7 +208,8 @@ inline double parseScriptDouble(std::string_view text) {
     if (i != trimmed.size()) {
         return 0.0;
     }
-    const std::string copy(trimmed);
+    std::string copy(trimmed);
+    replaceAll(copy, ".", cDecimalPoint());
     return std::strtod(copy.c_str(), nullptr);
 }
 
@@ -217,7 +227,9 @@ inline std::string formatScriptDouble(double value) {
     }
     char buffer[64];
     std::snprintf(buffer, sizeof(buffer), "%g", value);
-    return buffer;
+    std::string text(buffer);
+    replaceAll(text, cDecimalPoint(), ".");
+    return text;
 }
 
 } // namespace builder::script::detail

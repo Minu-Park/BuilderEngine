@@ -7,6 +7,7 @@
 #include "test_support.hpp"
 
 #include <algorithm>
+#include <clocale>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -747,7 +748,35 @@ void realCompiles() {
 #endif
 }
 
+
+// Parsing and code generation must not follow LC_NUMERIC (Qt hosts set it
+// from the environment). Uses a decimal-comma locale when one is installed.
+void numbersIgnoreCLocale() {
+    const std::string source = "double gain = 0.5; // @interactive-range(0.25, 1.5)\n";
+    const auto expectedParams = parseParameters(source);
+    const std::string expectedText = generateUnifiedSource(Capabilities{}, source, expectedParams).text;
+    const char* candidates[] = {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "German_Germany.1252", "de-DE"};
+    const char* active = nullptr;
+    for (const char* name : candidates) {
+        if (std::setlocale(LC_NUMERIC, name)) { active = name; break; }
+    }
+    if (!active) {
+        std::cerr << "numbersIgnoreCLocale: no decimal-comma locale installed; checked C locale only\n";
+        return;
+    }
+    const auto params = parseParameters(source);
+    CHECK(params.size() == 1);
+    if (params.size() == 1) {
+        CHECK(params[0].defaultValue == 0.5);
+        CHECK(params[0].minValue == 0.25);
+        CHECK(params[0].maxValue == 1.5);
+    }
+    CHECK(generateUnifiedSource(Capabilities{}, source, params).text == expectedText);
+    std::setlocale(LC_NUMERIC, "C");
+}
+
 int main() {
+    numbersIgnoreCLocale();
     generatedSourceGoldens();
     catalogGoldens();
     generatedSymbolGoldens();
