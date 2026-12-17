@@ -245,9 +245,10 @@ static `Playground.UI` plugin and theme authority.
 | Test | Checks |
 | --- | --- |
 | `bridge_tests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
-| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
+| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `theme_authority_tests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
 | `language_presentation_tests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
+| `assist_presentation_tests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
 ### Language presentation
@@ -269,7 +270,8 @@ after a 150 ms render debounce (the legacy cadence), rehighlighting only
 blocks whose ranges changed. Completion, signature-help and hover
 requests are exposed as C++ APIs whose results arrive through GUI-thread
 signals (`completionReady`, `signatureHelpReady`, `hoverReady` as
-variant maps); the popup/signature/hover UI itself is the next stage.
+variant maps); the bridge re-emits them for the QML presentation
+described under [Completion, signature help and hover](#completion-signature-help-and-hover).
 
 Threading: a dedicated worker thread owns the service — `start()` (which
 blocks on clangd `initialize`), every `setDocument` (so the document
@@ -315,12 +317,95 @@ Semantic tokens use the marker semantic anchors noted below.
 | Semantic class/type/namespace/enum | `#115E59`, bold; lightened on dark |
 | Semantic function/method | `#2B5B84`, bold (emphasized calls use the emphasized color); lightened on dark |
 | Semantic enumConstant/macro | `#9F1239`, bold; lightened on dark |
+| Completion function/method/constructor | `#2B5B84`; lightened on dark |
+| Completion class/struct | `#115E59`; lightened on dark |
+| Completion variable/field/property | `#334155`; lightened on dark |
+| Completion constant/enum | `#9F1239`; lightened on dark |
+| Completion keyword | `#1E3A8A`; lightened on dark |
+| Completion annotation | `disabledText` (muted base role; the legacy delegate's `#94A3B8` anchor) |
 | Current line | `surface` tinted 55% toward `hover` (fallback `itemHover`) |
 | Word occurrence | `selection` at 35% alpha |
 | Error line background | `surface` tinted 16% toward `error` |
 | Error underline, gutter error number | `error` |
 | Gutter current number | `selectionAccent`, bold |
 | Gutter continuation `\|` | `disabledText` |
+
+### Completion, signature help and hover
+
+The QML view presents the three assistance surfaces; every decision is the
+engine's. `CodeDocumentBridge` exposes the Qt-free helpers from
+`builder/engine/completion.hpp` (`classifyKeystroke`, `explicitCompletion`,
+`filterCompletions`, `commonCompletionPrefix`, `completionStillApplies`,
+`completionFilterPrefix`, `functionNameBeforeCaret`, `activeParameter`,
+`isAtSignatureCommaBoundary`, `signatureMatches`, `splitSignature`,
+`isFunctionCallNameAt`, `isFunctionHoverDocumentation`, `wordAt`), the local
+catalog, built-in help, commits and the pending Tab expansion, and re-emits
+the language client's result signals. QML routes keys and draws; it does not
+re-implement these rules. Positions cross the bridge in UTF-16 units.
+
+Completion popup: a local list below the cursor (cursor rectangle + 4 px,
+flipped above when it would overflow), width from the row contents clamped
+to 180..280 px, rows showing the insert text (bold for
+function/method/constructor kinds, `()` endings and `'@'` names; colored by
+kind from the completion palette roles, with emphasized calls and block
+markers in their dialect colors) and the right-aligned muted annotation at
+0.85 font size. Up/Down/PageUp/PageDown navigate (first row selected on
+every new result set), Enter/Return/Tab commit, Esc hides, Backtab hides and
+then outdents, a mouse click commits the hovered row, and losing focus hides
+it. Ordinary keystrokes are classified after the `TextEdit` applies them:
+`'('` requests argument completion, member access (`.`/`->` suffix) requests
+immediately (the client has no debounce, so the engine's immediate action is
+a direct request after a document-sync flush), other triggers request the
+language client, and a result is shown only while the editor has focus and
+`completionStillApplies` holds for its request offset. The filter prefix is
+the text under the caret when the caret moved past the request offset, else
+`completionFilterPrefix` of the stored request prefix. `'@'` prefixes show
+the local catalog (`mergeCompletions(cppKeywordCompletions(),
+script::completions())`, cached in the bridge) only when the language client
+is absent or ready (`canShowFallbackCompletions`); without any client,
+Ctrl+Space/Alt+Space shows the catalog, with a ready client it requests, and
+otherwise it hides. (Deliberate deviation: the legacy Ctrl+Space `'@'`
+branch bypassed the initialized check; here the gate above applies to every
+`'@'` trigger, per the P4b3 contract.) Tab on an open popup first grows the
+common prefix (`commonCompletionPrefix`, at least two visible rows) and only
+then commits. Committing runs `Document::cmdCommitCompletion` with the
+current filter prefix as the typed prefix; a `requestSignatureHelp` commit
+clears the signature cache and requests signature help, and an armed
+directive expansion is stored in the bridge and applied by the next Tab at
+the unchanged anchor (`cmdApplyExpansion`); any non-Tab key clears it (the
+explicit-completion shortcut returns before that clearing, as in the legacy
+editor). Per-keystroke work stays bounded: filtering runs over the candidate
+list only (`assistRowsExamined` counts those rows; zero with the popup
+closed, the constant catalog size per catalog keystroke, independent of
+document size).
+
+Signature help: a viewport-width label at the viewport's left edge directly
+above the cursor line. It shows only while inside parentheses with a cached
+label that `signatureMatches` the `functionNameBeforeCaret`, with the active
+parameter bold from `splitSignature` (`activeParameter` commas at depth 1).
+Typing `'('` clears the cache and requests, `','` inside parentheses
+re-shows and requests, `')'` hides and clears, and the caret paths mirror
+the legacy cursor handler (leaving parentheses hides; a comma boundary
+re-shows and requests; a word under the caret hides). The popup does not
+hide the label: the legacy editor kept the completer popup and the signature
+label independent (below vs above the cursor line), and so does this
+presentation.
+
+Hover: a local tooltip surface (60 s maximum, hidden on typing, caret moves
+and focus loss). Cursor hover fires after 500 ms of caret idle (and never
+while the completion popup is open): a diagnostic at the caret first
+(`Error: <message>` in the error-underline color), then the signature comma
+boundary, then built-in help from `script::helpHtml` for the word token
+(including a preceding `'@'`), then the language-client hover with the
+legacy suppression rules (mouse requests are dropped inside the 2 s
+keyboard lockout; function names inside call parentheses and function
+documentation inside parentheses yield to signature help). Mouse hover over
+text follows the same probe after 500 ms of mouse stillness (the legacy
+editor relied on Qt's ToolTip event timing; the delay is local here) and is
+suppressed by the same lockout. Built-in help HTML and diagnostics render as
+rich text; clangd hover text (markdown or plain from the engine) renders
+through a documented minimal subset — code fences dropped, inline ``code``
+spans as `<tt>`, line breaks preserved, everything else escaped plain text.
 
 ## Member-access correction
 
@@ -411,8 +496,13 @@ The BuilderEditor bridge installs `builder::script::dialect().editing` on
 every document it creates, so the editor's lifecycle expansion behaves as
 before, and `CodeHighlighter` passes that dialect to the tokenizer, coloring
 `BlockMarker` spans by marker index (legacy colors for indices 0 and 1) and
-`EmphasizedCall` spans with the emphasized-call color. Completion popups are
-not yet presented by the editor in this stage.
+`EmphasizedCall` spans with the emphasized-call color. The completion popup,
+signature help and hover tooltips are presented as described under
+[Completion, signature help and hover](#completion-signature-help-and-hover);
+the local catalog and built-in help there use the default (empty)
+`script::Capabilities`, because the bridge holds no host environment
+snapshot, so optional OpenCV/PCL catalog entries are absent until a host
+supplies capabilities.
 
 ## Platform notes
 
