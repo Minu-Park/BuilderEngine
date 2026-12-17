@@ -15,6 +15,8 @@ option(BUILDER_ENGINE_BUILD_EDITOR
     "Build the BuilderEditor Qt Quick module (needs Qt Gui/Qml/Quick; its tests also need the PlaygroundUI SDK)" OFF)
 option(BUILDER_ENGINE_BUILD_LEGACY
     "Build the imported legacy CodeEditor widget (reference only; not installed)" ${PROJECT_IS_TOP_LEVEL})
+option(BUILDER_ENGINE_BUILD_EXAMPLES
+    "Build the script editor host example (needs BUILDER_ENGINE_BUILD_EDITOR; not installed)" OFF)
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -139,6 +141,17 @@ install(FILES
 if(BUILDER_ENGINE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+# --- Script editor host example (opt-in, not installed) ---------------------
+if(BUILDER_ENGINE_BUILD_EXAMPLES AND NOT BUILDER_ENGINE_BUILD_EDITOR)
+    message(FATAL_ERROR
+        "BUILDER_ENGINE_BUILD_EXAMPLES requires BUILDER_ENGINE_BUILD_EDITOR=ON "
+        "(the example mounts the Builder.Editor QML module)")
+endif()
+if(BUILDER_ENGINE_BUILD_EXAMPLES)
+    enable_testing()
+    add_subdirectory(examples/script-editor-host)
 endif()
 
 # Legacy CodeEditor, imported verbatim (docs/provenance.md). It stays a

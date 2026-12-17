@@ -21,6 +21,7 @@ that the build enforces today.
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
 | `BuilderEngine::Editor` | Static library `libBuilderEditor.a` and the `Builder.Editor 1.0` static QML module (BuilderEditor); built only with `BUILDER_ENGINE_BUILD_EDITOR=ON` | Qt Gui, Qml, Quick | Not yet |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
+| `script-editor-host` | Opt-in Widgets host example mounting `ScriptEditorView` (MDI, dialogs, background toolchain/clangd); built only with `BUILDER_ENGINE_BUILD_EDITOR` + `BUILDER_ENGINE_BUILD_EXAMPLES` | Qt Widgets, QuickWidgets | No |
 
 Public headers (`builder/contracts/*`, `builder/engine/*`) include no Qt
 header. Consumers compile against them without a Qt include directory. The
@@ -235,7 +236,10 @@ The code surface is a QML `TextEdit` that projects one native
   same edit block as the text patch. `CodeGutter` paints the line numbers and
   a `|` on each wrapped continuation row.
 - The host mount gives Tab and Backtab to the QML focus item first
-  (`QQuickWidget`, editor-first Tab routing).
+  (`QQuickWidget`, editor-first Tab routing): because `QQuickWidget`
+  consumes Tab/Backtab in `QWidget::event` for focus traversal instead of
+  delivering the key, the host forwards them to the QQuick window while
+  the code surface has active focus (see [Host mounting](#host-mounting-qquickwidget)).
 
 The editor imports `Playground.UI 1.0` and takes colors and fonts from
 `Ui.Theme`, but it never links the SDK. The host composition (Playground, the
@@ -253,6 +257,8 @@ static `Playground.UI` plugin and theme authority.
 | `script_editor_model_tests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `build_client_tests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
 | `script_editor_view_tests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests, AI-prompt clipboard copy), the document combo (`*` marker, activation switching, delete enablement), page tabs, the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
+| `mount_tests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
+| `mount_tests_hidpi` | The same binary's HiDPI slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): `grabFramebuffer` is non-empty at the doubled pixel size and logical geometry is unchanged. The slot skips at DPR < 2 in the plain entry |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
 ### Language presentation
@@ -575,6 +581,59 @@ an empty build shows a `secondaryText` hint instead. Save and open failures
 are reported through the view's `errorOccurred(title, message)` signal for the
 host to present; dialogs themselves stay with the host (`requestOpen`,
 `saveAsRequested`).
+
+### Host mounting (QQuickWidget)
+
+A Widgets host mounts `ScriptEditorView` as a `QQuickWidget` in
+`SizeRootObjectToView` mode (one per MDI subwindow is the reference
+composition proven by `mount_tests`; the runnable miniature is
+`examples/script-editor-host`). The host installs the design system and
+links `Playground::UIQml` once, then owns the model, the dialogs and
+execution requests. Three focus/keyboard facts are part of the mount
+contract, all verified by `mount_tests` offscreen:
+
+- **Initial focus delegates to the code surface.** `ScriptEditorView` is
+  a `FocusScope` with `focus: true` chaining to the embedded
+  `CodeEditorView` (`focus: true`) and its `TextEdit` (`focus: true`,
+  `activeFocusOnTab: true`), so showing/focusing the `QQuickWidget`
+  activates the editor; clicking the surface and returning from a sibling
+  widget restore it with caret and selection preserved
+  (`persistentSelection`).
+- **Tab needs one host forwarding rule.** `QQuickWidget` handles
+  Tab/Backtab in `QWidget::event` as focus traversal
+  (`focusNextPrevChild` walks the QML tab chain) and never delivers the
+  key to the `TextEdit`, whose `Keys` handler indents/outdents. The host
+  therefore forwards Tab/Backtab to the QQuick window while the code
+  surface is the active focus item (a 15-line `event()` override in both
+  `mount_tests` and the example). Outside the code surface the widget's
+  traversal runs: Tab walks the QML controls (AI prompt, load toggle,
+  limits, page tabs, document combo, new/load/save, splitter) and ends
+  at the editor. From inside, Tab/Backtab stay indent/outdent by owner
+  decision (editor-first), so keyboard focus does not leave the
+  `QQuickWidget` with Tab once the editor is focused - a mouse click or
+  a programmatic focus change leaves it. There is no Tab exit from the
+  widget to the next sibling; hosts that want a keyboard escape hatch
+  (for example Ctrl+Tab) must add one themselves. Offscreen tests cannot
+  prove real IME/activation behaviour; see the hand-check list in
+  `examples/script-editor-host/README.md`.
+- **Shortcuts claim through `ShortcutOverride`.** `QQuickWidget` forwards
+  `QEvent::ShortcutOverride` to the QML scene: editor-owned sequences
+  (Ctrl+Z, Ctrl+Y, Ctrl+A, Ctrl+C/V, ...) are accepted there and reach
+  the editor untouched by host `QAction`s; unaccepted sequences keep
+  their host meaning while the editor has focus. Ctrl+S is *not* claimed
+  by the editor, so a host save action bound to Ctrl+S fires in the
+  mounted view - hosts wire it to `ScriptEditorModel::saveCurrent`
+  (with the save dialog on `saveAsRequested`).
+
+Lifecycle follows the subwindow/widget: each subwindow carries its own
+view, model, documents, undo history and console; closing it destroys
+only its view. Destroying the host window during a running build or
+with a `LanguageClient` attached returns promptly (the build/language
+workers cancel and retire, joining at application exit) and nothing is
+delivered after destruction. The editor text is exposed to assistive
+technology as an `EditableText` named “Script editor” carrying the
+document text; toolbar buttons take their accessible names from their
+tooltips, the page tabs from the `Script views` tab list.
 
 ## Platform notes
 
