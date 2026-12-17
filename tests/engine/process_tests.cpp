@@ -92,7 +92,11 @@ void cancelTerminatesWholeTree() {
     canceller.join();
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK(r.status == ProcessStatus::Cancelled);
-    CHECK(elapsed < std::chrono::seconds(10));
+#if defined(_WIN32)
+    CHECK(elapsed < std::chrono::seconds(10)); // PowerShell leader startup
+#else
+    CHECK(elapsed < std::chrono::seconds(5));
+#endif
     std::istringstream in(readFile(pids));
     long long pid = 0;
     int seen = 0;

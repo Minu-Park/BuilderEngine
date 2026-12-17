@@ -257,7 +257,7 @@ bool ProcessContainment::start(QProcess& process) {
         if (!impl_->assignmentOk) {
             // Fail closed: never leave an uncontained child running.
             impl_->error = "Windows Job Object assignment failed (error " +
-                           std::to_string(impl_->assignmentOk ? 0 : impl_->assignmentError) + ")";
+                           std::to_string(impl_->assignmentError) + ")";
             process.kill();
             process.waitForFinished(1000);
             return false;
