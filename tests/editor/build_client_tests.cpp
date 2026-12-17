@@ -1,0 +1,390 @@
+// BuildClient and the model build flow (P4c2) with a real toolchain: success
+// marks the document built and fills parameters, failure maps log lines and
+// build diagnostics, edits during a build make the result stale, cancel
+// reports Cancelled, mid-build destruction is prompt, and start() refuses
+// while building or without an environment. Slots skip when no compiler is
+// detected (the script_tests pattern).
+#include "BuildClient.h"
+#include "CodeDocumentBridge.h"
+#include "DesignSystem.h"
+#include "ScriptEditorModel.h"
+
+#include "builder/engine/toolchain.hpp"
+#include "builder/script/build.hpp"
+
+#include <QApplication>
+#include <QElapsedTimer>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QQuickView>
+#include <QTemporaryDir>
+#include <QTextDocument>
+#include <QtQml/qqmlextensionplugin.h>
+#include <QtTest>
+
+#include <memory>
+#include <optional>
+
+Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
+Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
+
+namespace {
+
+std::optional<builder::script::ScriptEnvironment> detectEnvironment() {
+    builder::engine::LibraryRegistry registry;
+    builder::script::ScriptEnvironment environment = builder::script::detectScriptEnvironment(
+        builder::engine::ToolPaths{}, builder::engine::ToolchainDefaults{}, registry);
+    if (!environment.build.validationError().empty()) {
+        return std::nullopt;
+    }
+    return environment;
+}
+
+struct BuildWatcher {
+    bool done = false;
+    builder::contracts::BuildResult result;
+
+    void watch(ScriptEditorModel* model) {
+        QObject::connect(model, &ScriptEditorModel::buildFinished, model,
+                         [this](const builder::contracts::BuildResult& buildResult) {
+                             result = buildResult;
+                             done = true;
+                         });
+    }
+
+    bool wait(int timeoutMs = 120000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done && timer.elapsed() < timeoutMs) {
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+        }
+        return done;
+    }
+};
+
+struct ModelView {
+    // Declaration order destroys the model before the view (and its bridge).
+    std::unique_ptr<QQuickView> view;
+    QQuickItem* edit = nullptr;
+    CodeDocumentBridge* bridge = nullptr;
+    std::unique_ptr<ScriptEditorModel> model;
+    QTemporaryDir scratchParent;
+
+    bool load() {
+        view = std::make_unique<QQuickView>();
+        view->engine()->addImportPath(QStringLiteral(":/qt/qml"));
+        view->setResizeMode(QQuickView::SizeRootObjectToView);
+        view->loadFromModule(QStringLiteral("Builder.Editor"), QStringLiteral("CodeEditorView"));
+        if (view->status() != QQuickView::Ready) {
+            return false;
+        }
+        view->resize(700, 500);
+        view->show();
+        if (!QTest::qWaitForWindowExposed(view.get())) {
+            return false;
+        }
+        QObject* root = view->rootObject();
+        edit = root->property("textEdit").value<QQuickItem*>();
+        bridge = root->property("bridge").value<CodeDocumentBridge*>();
+        if (!edit || !bridge) {
+            return false;
+        }
+        model = std::make_unique<ScriptEditorModel>();
+        model->setBridge(bridge);
+        edit->forceActiveFocus();
+        return edit->hasActiveFocus() && scratchParent.isValid();
+    }
+
+    void useEnvironment(const builder::script::ScriptEnvironment& environment) {
+        model->setEnvironment(environment);
+        model->setScratchRoot((scratchParent.path() + QStringLiteral("/scratch")).toStdString());
+    }
+
+    bool setCurrentSource(const std::string& source) {
+        const auto replaced =
+            model->workspace().replaceText(model->workspace().currentId(), source);
+        QCoreApplication::processEvents();
+        return replaced.isOk();
+    }
+
+    builder::script::DocumentState currentState() {
+        return model->workspace().describe(model->workspace().currentId()).value();
+    }
+
+    int cursor() const { return edit->property("cursorPosition").toInt(); }
+};
+
+const char* kValidSource =
+    "int gain = 5; // @interactive-range(0, 10)\n"
+    "auto img = get().image();\n"
+    "if (img.isValid()) {\n    show(img);\n}\n";
+const char* kFailingSource = "// first\nundefinedProbe;\n";
+const char* kHeavySource =
+    "#include <tuple>\n"
+    "#include <utility>\n"
+    "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
+    "auto firstHeavy = std::get<0>(packedHeavy);\n"
+    "(void)firstHeavy;\n"
+    "auto img = get().image();\n"
+    "if (img.isValid()) {\n    show(img);\n}\n";
+
+} // namespace
+
+class BuildClientTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { Playground::UI::installDesignSystem(*qApp); }
+
+    void successfulBuildMarksAndFillsParameters() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.model->environmentAvailable());
+        QVERIFY(v.setCurrentSource(kValidSource));
+        QVERIFY(v.model->canBuild());
+        QVERIFY(!v.model->building());
+
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY(v.model->building());
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(!v.model->building());
+        QVERIFY(!v.currentState().dirtySinceBuild);
+        QVERIFY(!v.model->canBuild());
+
+        const QVariantList parameters = v.model->parameters();
+        QCOMPARE(parameters.size(), 1);
+        QCOMPARE(parameters.at(0).toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("gain"));
+        QCOMPARE(parameters.at(0).toMap().value(QStringLiteral("value")).toDouble(), 5.0);
+
+        const QVariantList lines = v.model->consoleLines();
+        QVERIFY(lines.size() >= 2);
+        QCOMPARE(lines.first().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Building Untitled..."));
+        QCOMPARE(lines.first().toMap().value(QStringLiteral("style")).toString(),
+                 QStringLiteral("command"));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Compilation finished."));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("style")).toString(),
+                 QStringLiteral("success"));
+    }
+
+    void failingBuildDiagnosticsAndReveal() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kFailingSource));
+
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Failed);
+        QVERIFY(v.model->canBuild()); // buildable again after the failure
+
+        // Build diagnostics reached the bridge at the built revision.
+        QVERIFY(v.bridge->diagnosticCount() > 0);
+        bool hasCompilerDiagnostic = false;
+        for (const QVariant& value : v.bridge->diagnostics()) {
+            hasCompilerDiagnostic |= value.toMap().value(QStringLiteral("source")).toString()
+                == QStringLiteral("compiler");
+        }
+        QVERIFY(hasCompilerDiagnostic);
+        QVERIFY(v.bridge->isErrorLine(1));
+        QVERIFY(!v.bridge->isErrorLine(0));
+        const QVariantMap at = v.bridge->diagnosticAt(9); // start of the identifier
+        QVERIFY(!at.value(QStringLiteral("message")).toString().isEmpty());
+        QCOMPARE(at.value(QStringLiteral("severityName")).toString(), QStringLiteral("error"));
+
+        // Console lines carry 1-based script line numbers; click-to-source
+        // reveals the referenced line.
+        const QVariantList lines = v.model->consoleLines();
+        int found = -1;
+        for (int i = 0; i < lines.size(); ++i) {
+            const QVariantMap line = lines.at(i).toMap();
+            if (line.value(QStringLiteral("line")).toInt() == 2
+                && line.value(QStringLiteral("style")).toString() == QStringLiteral("error")) {
+                found = i;
+                break;
+            }
+        }
+        QVERIFY2(found >= 0, "no console line references script line 2");
+        QVERIFY(v.model->revealConsoleLine(found));
+        QCoreApplication::processEvents();
+        QCOMPARE(v.cursor(), 9);
+    }
+
+    void staleEditDuringBuild() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+
+        // Success made stale by an edit: markBuildSucceeded is refused, so
+        // the document stays dirty and no parameters are filled.
+        QVERIFY(v.setCurrentSource(kValidSource));
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY(v.bridge->externalEdit(0, 0, QStringLiteral("// edit during build\n")));
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(v.currentState().dirtySinceBuild);
+        QVERIFY(v.model->parameters().isEmpty());
+        QVERIFY(v.model->canBuild());
+
+        // Failure made stale by an edit: its diagnostics are not applied.
+        QVERIFY(v.setCurrentSource(kFailingSource));
+        BuildWatcher failingWatcher;
+        failingWatcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY(v.bridge->externalEdit(0, 0, QStringLiteral("// another edit\n")));
+        QVERIFY2(failingWatcher.wait(), "build did not finish");
+        QCOMPARE(failingWatcher.result.status, builder::contracts::BuildStatus::Failed);
+        QCOMPARE(v.bridge->diagnosticCount(), 0);
+        QVERIFY(v.currentState().dirtySinceBuild);
+    }
+
+    void cancelYieldsCancelled() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kHeavySource));
+
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY(v.model->building());
+        v.model->cancelBuild();
+        QVERIFY2(watcher.wait(), "cancelled build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Cancelled);
+        QVERIFY(!v.model->building());
+
+        bool sawCancelledLine = false;
+        for (const QVariant& value : v.model->consoleLines()) {
+            const QVariantMap line = value.toMap();
+            sawCancelledLine |= line.value(QStringLiteral("text")).toString()
+                    == QStringLiteral("Build cancelled.")
+                && line.value(QStringLiteral("style")).toString() == QStringLiteral("warning");
+        }
+        QVERIFY(sawCancelledLine);
+    }
+
+    void destroyMidBuildReturnsPromptly() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kHeavySource));
+
+        bool delivered = false;
+        QObject::connect(v.model.get(), &ScriptEditorModel::buildFinished, v.model.get(),
+                         [&delivered](const builder::contracts::BuildResult&) { delivered = true; });
+        v.model->build();
+        QVERIFY(v.model->building());
+        // Destruction cancels and retires the worker without waiting for the
+        // compile; reaching the next line is the promptness check.
+        v.model.reset();
+        QCoreApplication::processEvents();
+        QTest::qWait(2000); // the cancelled worker finishes meanwhile
+        QVERIFY(!delivered); // nothing is delivered after destruction
+        QVERIFY(!v.bridge->hasAttachedDocument()); // the bridge was detached
+    }
+
+    void startRefusedWhileBuildingOrWithoutEnvironment() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto makeRequest = [&dir](std::uint64_t id, const char* source) {
+            builder::script::ScriptBuildRequest request;
+            request.id = builder::contracts::BuildId{id};
+            request.document = builder::contracts::DocumentVersion{builder::contracts::DocumentId{9}, 1};
+            request.source = source;
+            request.scratchDir = (dir.path() + QStringLiteral("/build") + QString::number(id)).toStdString();
+            return request;
+        };
+
+        BuildClient client;
+        bool finishedOnce = false;
+        int finishCount = 0;
+        QObject::connect(&client, &BuildClient::finished, &client,
+                         [&finishedOnce, &finishCount](const builder::contracts::BuildResult&) {
+                             finishedOnce = true;
+                             ++finishCount;
+                         });
+        QVERIFY(!client.start(makeRequest(101, kValidSource))); // no environment yet
+        QVERIFY(!client.building());
+        client.setEnvironment(*environment);
+        QVERIFY(client.start(makeRequest(102, kHeavySource)));
+        QVERIFY(client.building());
+        QVERIFY(client.activeBuild().has_value());
+        QVERIFY(!client.start(makeRequest(103, kValidSource))); // already building
+        client.cancel();
+        QElapsedTimer timer;
+        timer.start();
+        while (!finishedOnce && timer.elapsed() < 120000) {
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+        }
+        QVERIFY(finishedOnce);
+        QCOMPARE(finishCount, 1); // exactly once for the started build
+        QVERIFY(!client.building());
+        QVERIFY(!client.activeBuild().has_value());
+
+        // A fresh build starts again after the previous one finished.
+        finishedOnce = false;
+        QVERIFY(client.start(makeRequest(104, kValidSource)));
+        timer.restart();
+        while (!finishedOnce && timer.elapsed() < 120000) {
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+        }
+        QVERIFY(finishedOnce);
+        QCOMPARE(finishCount, 2);
+
+        // The model refuses to build without an environment.
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QVERIFY(!v.model->environmentAvailable());
+        QVERIFY(!v.model->canBuild());
+        v.model->build();
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->consoleLines().isEmpty());
+        QVERIFY(!v.model->building());
+    }
+};
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    BuildClientTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "build_client_tests.moc"

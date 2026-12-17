@@ -27,6 +27,14 @@ builder_editor_add_test(language_presentation_tests)
 # Assistance presentation (P4b3): completion popup, signature help and hover
 # tooltips over the engine assistance functions (real clangd).
 builder_editor_add_test(assist_presentation_tests)
+# Host-owned documents in the bridge (P4c2): attach/detach, coreEdited
+# counts, build-diagnostic merging (real clangd for the client slot).
+builder_editor_add_test(bridge_attached_tests)
+# Script editor model (P4c2): workspace attachment, persistence, console,
+# parameters; build slots use a real toolchain and skip without one.
+builder_editor_add_test(script_editor_model_tests)
+# BuildClient and the model build flow (P4c2) with a real toolchain.
+builder_editor_add_test(build_client_tests)
 
 # Exactly one static Playground.UI plugin registration in the host binary,
 # none inside the editor archive. On Windows CMAKE_NM is empty and a linked
