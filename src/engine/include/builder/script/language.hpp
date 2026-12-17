@@ -68,9 +68,10 @@ std::vector<Parameter> parseParameters(std::string_view source);
 // "→ Frame"; kind "Keyword", "Function", "Method", "Class", ...
 using CatalogEntry = engine::CompletionCandidate;
 
-// Deduplicated and semantically sorted (engine::sortCompletionsSemantically),
-// matching the legacy editor order. The editor merges these with
-// engine::cppKeywordCompletions().
+// Deduplicated and semantically sorted (kind priority, then insert text
+// case-insensitively, as engine::sortCompletionsSemantically), with ties
+// broken bytewise so the order is the same on every standard library. The
+// editor merges these with engine::cppKeywordCompletions().
 std::vector<CatalogEntry> completions(const Capabilities& capabilities);
 // Calls inserted without placing the caret between the parentheses.
 std::vector<std::string> noParameterCompletions();
