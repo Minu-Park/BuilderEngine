@@ -204,8 +204,10 @@ void ScriptEditorModel::removeCurrent() {
     }
     const std::string removedId = states[static_cast<size_t>(index)].id;
     const builder::engine::DocumentId removedNativeId = states[static_cast<size_t>(index)].documentId;
-    // The neighbor the workspace will select: same index, else the last.
-    const int neighborIndex = std::min(index, static_cast<int>(states.size()) - 2);
+    // The neighbor the workspace will select after the removal: the
+    // following document (which shifts into this index), else the previous.
+    const int neighborIndex =
+        index + 1 < static_cast<int>(states.size()) ? index + 1 : index - 1;
     const std::string neighborId = states[static_cast<size_t>(neighborIndex)].id;
     // Attach the neighbor before removing, so the bridge never presents (or
     // touches) the document being destroyed.
