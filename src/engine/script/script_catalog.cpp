@@ -92,8 +92,16 @@ void sortCompletionsSemantically(std::vector<std::string>* completions) {
         if (leftPriority != rightPriority) {
             return leftPriority < rightPriority;
         }
-        return compareCaseInsensitive(completionInsertTextFromDisplay(left),
-                                      completionInsertTextFromDisplay(right)) < 0;
+        const std::string leftInsert = completionInsertTextFromDisplay(left);
+        const std::string rightInsert = completionInsertTextFromDisplay(right);
+        const int compared = compareCaseInsensitive(leftInsert, rightInsert);
+        if (compared != 0) {
+            return compared < 0;
+        }
+        // Case-insensitive equivalents (image()/Image()) are equivalent to
+        // the comparator above, so std::sort may order them differently
+        // per standard library. Break the tie bytewise for determinism.
+        return leftInsert < rightInsert;
     });
 }
 
