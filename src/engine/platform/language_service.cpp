@@ -10,7 +10,7 @@
 // thread. Public offsets are UTF-8 bytes into the host source; positions are
 // converted to the LSP position encoding negotiated with clangd (UTF-8 when
 // clangd accepts it, UTF-16 otherwise). Presentation follows the contract in
-// builder/engine/language.hpp (clangd completion order, lowercase kind
+// builder/engine/language.hpp (clangd completion order, CodeEditor kind
 // names, plain hover text, whole-document failures at offset 0).
 #include "builder/engine/language.hpp"
 #include "builder/engine/utf.hpp"

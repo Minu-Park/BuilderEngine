@@ -126,7 +126,7 @@ the MSVC-style flags as a GNU driver and rejects `-imsvc`.
 
 Presentation follows the contract, not the legacy editor widgets:
 completions keep clangd order (insert-text sanitizing, the completion
-filter, lowercase LSP kind names, call-syntax `()` for method/function/
+filter, the CodeEditor kind names shared with the script catalog, call-syntax `()` for method/function/
 constructor kinds, and the legacy annotation text are kept; the legacy
 semantic re-sorting is the catalog's job), and hover text is the plain text
 or markdown clangd returned, trimmed, instead of the legacy HTML tooltip.
