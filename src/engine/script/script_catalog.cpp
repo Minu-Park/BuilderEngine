@@ -9,7 +9,55 @@ namespace builder::script {
 namespace {
 
 // Completion display rows are `insert\tannotation\tkind`, exactly as the PG
-// catalog builds them; the semantic sort is engine::sortCompletionsSemantically.
+// catalog builds them. The catalog order below mirrors
+// engine::sortCompletionsSemantically plus a bytewise tie-break (see
+// sortCatalogEntries).
+
+// ASCII case-insensitive comparison for the catalog insert texts, which are
+// all ASCII identifiers and @keywords.
+int compareAsciiCaseInsensitive(std::string_view left, std::string_view right) {
+    const std::size_t common = left.size() < right.size() ? left.size() : right.size();
+    for (std::size_t i = 0; i < common; ++i) {
+        unsigned char a = static_cast<unsigned char>(left[i]);
+        unsigned char b = static_cast<unsigned char>(right[i]);
+        if (a >= 'A' && a <= 'Z') {
+            a = static_cast<unsigned char>(a - 'A' + 'a');
+        }
+        if (b >= 'A' && b <= 'Z') {
+            b = static_cast<unsigned char>(b - 'A' + 'a');
+        }
+        if (a != b) {
+            return a < b ? -1 : 1;
+        }
+    }
+    if (left.size() == right.size()) {
+        return 0;
+    }
+    return left.size() < right.size() ? -1 : 1;
+}
+
+// The catalog order is compared byte-for-byte against the PG goldens, so it
+// must not depend on how a standard library orders comparator-equivalent
+// elements: image()/Image() compare equal case-insensitively, and std::sort
+// may order them differently per standard library (libc++ and MSVC
+// disagree). Break such ties bytewise; the engine sort keeps the legacy
+// comparator without this tie-break.
+void sortCatalogEntries(std::vector<CatalogEntry>* entries) {
+    std::stable_sort(entries->begin(), entries->end(),
+                     [](const CatalogEntry& left, const CatalogEntry& right) {
+                         const int leftPriority = engine::completionKindPriority(left.kind);
+                         const int rightPriority = engine::completionKindPriority(right.kind);
+                         if (leftPriority != rightPriority) {
+                             return leftPriority < rightPriority;
+                         }
+                         const int compared =
+                             compareAsciiCaseInsensitive(left.insertText, right.insertText);
+                         if (compared != 0) {
+                             return compared < 0;
+                         }
+                         return left.insertText < right.insertText;
+                     });
+}
 
 std::vector<std::string_view> splitTabs(const std::string& text) {
     std::vector<std::string_view> parts;
@@ -84,7 +132,7 @@ std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
         entry.kind = parts.size() >= 3 ? std::string(parts.at(2)) : std::string();
         entries.push_back(std::move(entry));
     }
-    engine::sortCompletionsSemantically(entries);
+    sortCatalogEntries(&entries);
     return entries;
 }
 
