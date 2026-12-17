@@ -2,6 +2,7 @@
 
 #include "builder/contracts/result.hpp"
 #include "builder/contracts/text.hpp"
+#include "builder/engine/dialect.hpp"
 #include "builder/engine/utf.hpp"
 
 #include <cstddef>
@@ -53,6 +54,21 @@ enum class MemberAccessKind : uint8_t { Unknown, Value, Pointer };
 using MemberAccessResolver =
     std::function<MemberAccessKind(std::string_view text, std::string_view identifier, size_t offset)>;
 
+// Tab expansion armed by completing a comment-directive token: Tab at the
+// unchanged anchor (same caret, same revision, no selection) inserts `text`.
+struct PendingExpansion {
+    std::string text;           // CommentDirective::tabExpansion
+    int cursorOffset = 0;       // CommentDirective::tabExpansionCursorOffset
+    size_t caret = 0;           // byte offset where Tab must be pressed
+    uint64_t revision = 0;      // document revision after the completion
+};
+
+// Side results of committing a completion.
+struct CompletionCommit {
+    bool requestSignatureHelp = false;          // caret placed inside a new "()"
+    std::optional<PendingExpansion> expansion;  // armed directive Tab expansion
+};
+
 class Document {
 public:
     static constexpr size_t kIndentWidth = 4;
@@ -83,9 +99,19 @@ public:
     // Revision-checked low-level edit (one undo step).
     Result<EditOutcome> edit(const Edit& request);
 
+    // Editing dialect shared by the commands below (block markers, comment
+    // directives, no-parameter completions). Empty by default: plain C++.
+    // Changing it does not touch the text or the history.
+    void setDialect(std::shared_ptr<const EditingDialect> dialect);
+    const EditingDialect& dialect() const noexcept;
+
     // Native editing commands (each commits as one atomic undo step).
     Result<EditOutcome> cmdTab(DocumentVersion expected, Selection selection);
     Result<EditOutcome> cmdShiftTab(DocumentVersion expected, Selection selection);
+    // Enter. At the end of a standalone block-marker opener line (dialect),
+    // opens the block: a body line with the opener's indentation, plus the
+    // closer when no closer line follows yet; caret on the body line.
+    // Otherwise inherits only the line's leading whitespace (no brace indent).
     Result<EditOutcome> cmdEnter(DocumentVersion expected, Selection selection);
     // If cursor is at end of an indentation-only line with removable indent,
     // dedents one level and inserts '}' in one undo step; otherwise inserts '}'.
@@ -100,11 +126,37 @@ public:
     // undo step. `corrected` reports whether a correction happened.
     Result<EditOutcome> cmdMemberAccess(DocumentVersion expected, Selection selection, char typed,
                                         const MemberAccessResolver& resolve, bool* corrected = nullptr);
-    // Replaces [replaceRange) with completion text as one undo step.
-    Result<EditOutcome> cmdCommitCompletion(DocumentVersion expected,
-                                            ByteRange replaceRange,
-                                            std::string_view insertUtf8,
-                                            Selection selectionBefore);
+    // Commits completion `insertText` as one undo step (legacy
+    // insertCompletion):
+    // - a selection is replaced; otherwise the longest suffix of the line
+    //   before the caret that case-insensitively equals a prefix of
+    //   `insertText` is replaced, else `typedPrefix` when the line ends with
+    //   it, else nothing;
+    // - a completed standalone block-marker opener opens its block as Enter
+    //   does;
+    // - otherwise text ending in "()" that is not a dialect no-parameter
+    //   completion leaves the caret inside the parentheses and sets
+    //   `commit->requestSignatureHelp`;
+    // - text starting with a directive token moves the directive into a
+    //   trailing comment (as cmdMoveDirectiveIntoComment);
+    // - text equal to a directive token with a Tab expansion arms
+    //   `commit->expansion`.
+    Result<EditOutcome> cmdCommitCompletion(DocumentVersion expected, Selection selection,
+                                            std::string_view insertText, std::string_view typedPrefix,
+                                            CompletionCommit* commit = nullptr);
+    // Moves the first dialect directive found on the caret line into a
+    // trailing "//" comment, inserting "; // " when the code before it lacks
+    // a ';', '{' or '}' terminator, " // " after a non-space, else "// ". A
+    // directive already behind "//" is left alone. The caret lands after the
+    // directive's argument prefix when the argument form is present, else at
+    // the line end. Unchanged outcome (changed == false) when nothing moved.
+    Result<EditOutcome> cmdMoveDirectiveIntoComment(DocumentVersion expected, Selection selection);
+    // Tab at an armed expansion: inserts its text, moves the caret by its
+    // offset, then moves the directive into a comment, as one undo step.
+    // Fails with StaleRevision unless the caret, the revision and an empty
+    // selection still match the expansion.
+    Result<EditOutcome> cmdApplyExpansion(DocumentVersion expected, Selection selection,
+                                          const PendingExpansion& expansion);
 
     // Single native undo/redo authority.
     bool canUndo() const noexcept { return !undoStack_.empty(); }
@@ -160,6 +212,7 @@ private:
     std::vector<uint8_t> lineStartsInBlockComment_;
     std::vector<UndoTransaction> undoStack_;
     std::vector<UndoTransaction> redoStack_;
+    std::shared_ptr<const EditingDialect> dialect_;
 };
 
 class Workspace {
