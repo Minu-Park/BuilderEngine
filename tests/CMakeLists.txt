@@ -1,25 +1,65 @@
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
 
+# On Windows the test executables and the tools they spawn (clangd, clang++)
+# find their DLLs/executables through PATH. The legacy CodeEditor test uses
+# the same cmake -E env wrapping.
+if(WIN32)
+    find_program(_builder_engine_clangd clangd HINTS "C:/Program Files/LLVM/bin")
+    set(_builder_engine_extra_path "")
+    if(_builder_engine_clangd)
+        get_filename_component(_builder_engine_clangd_dir "${_builder_engine_clangd}" DIRECTORY)
+        set(_builder_engine_extra_path "${_builder_engine_clangd_dir};")
+    endif()
+endif()
+
+function(builder_engine_add_test target)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /utf-8)
+    endif()
+    if(WIN32)
+        add_test(NAME ${target}
+            COMMAND ${CMAKE_COMMAND} -E env
+                    "PATH=$<TARGET_FILE_DIR:Qt6::Core>;${_builder_engine_extra_path}$ENV{PATH}"
+                    $<TARGET_FILE:${target}>)
+    else()
+        add_test(NAME ${target} COMMAND ${target})
+    endif()
+endfunction()
+
 add_executable(document_tests engine/document_tests.cpp)
 target_link_libraries(document_tests PRIVATE BuilderEngine::Engine)
-add_test(NAME document_tests COMMAND document_tests)
+builder_engine_add_test(document_tests)
 
 # Internal platform-layer tests (std-only TUs against private headers).
 foreach(t process_tests lsp_tests)
     add_executable(${t} engine/${t}.cpp)
     target_include_directories(${t} PRIVATE ${PROJECT_SOURCE_DIR}/src/engine)
     target_link_libraries(${t} PRIVATE BuilderEngine::Engine Threads::Threads)
-    add_test(NAME ${t} COMMAND ${t})
+    builder_engine_add_test(${t})
 endforeach()
 set_tests_properties(lsp_tests PROPERTIES TIMEOUT 120)
 
 # Public and platform headers compile with no Qt on the include path.
-add_test(NAME policy_headers_qt_free
-    COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -fsyntax-only
-            -I${PROJECT_SOURCE_DIR}/src/contracts/include
-            -I${PROJECT_SOURCE_DIR}/src/engine/include
-            -I${PROJECT_SOURCE_DIR}/src/engine
-            ${CMAKE_CURRENT_SOURCE_DIR}/policy/headers_tu.cpp)
+if(MSVC)
+    set(_headers_args)
+    foreach(_dir IN LISTS CMAKE_CXX_IMPLICIT_INCLUDE_DIRECTORIES)
+        list(APPEND _headers_args "/I${_dir}")
+    endforeach()
+    add_test(NAME policy_headers_qt_free
+        COMMAND ${CMAKE_CXX_COMPILER} /std:c++17 /Zs
+                /I${PROJECT_SOURCE_DIR}/src/contracts/include
+                /I${PROJECT_SOURCE_DIR}/src/engine/include
+                /I${PROJECT_SOURCE_DIR}/src/engine
+                ${_headers_args}
+                ${CMAKE_CURRENT_SOURCE_DIR}/policy/headers_tu.cpp)
+else()
+    add_test(NAME policy_headers_qt_free
+        COMMAND ${CMAKE_CXX_COMPILER} -std=c++17 -fsyntax-only
+                -I${PROJECT_SOURCE_DIR}/src/contracts/include
+                -I${PROJECT_SOURCE_DIR}/src/engine/include
+                -I${PROJECT_SOURCE_DIR}/src/engine
+                ${CMAKE_CURRENT_SOURCE_DIR}/policy/headers_tu.cpp)
+endif()
 
 # Qt-free sources stay Qt-free (no Qt include, no Qt macro).
 add_test(NAME policy_sources_qt_free
@@ -39,6 +79,8 @@ add_test(NAME installed_consumer
             -DSOURCE=${PROJECT_SOURCE_DIR}
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/installed-consumer
             -DQT_DIR=${Qt6_DIR}
+            -DGENERATOR=${CMAKE_GENERATOR}
+            -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
             -DCONSUMER=${CMAKE_CURRENT_SOURCE_DIR}/consumer
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunInstalledConsumer.cmake)
 set_tests_properties(installed_consumer PROPERTIES TIMEOUT 600)

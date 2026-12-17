@@ -24,6 +24,15 @@ cmake --build build --parallel 4
 ctest --test-dir build --output-on-failure
 ```
 
+On Windows, run the commands from an MSVC x64 developer prompt
+(`vcvars64.bat`) so `cl`, `INCLUDE` and `LIB` are set; use the Qt MSVC kit
+as `<qt-prefix>`. If LLVM tools share `PATH` and shadow `cl`, pass
+`-DCMAKE_CXX_COMPILER=cl` to the configure command. `clangd` and `clang++`
+must be findable at test time (the test harness prepends the LLVM `bin`
+directory it finds, e.g. `C:/Program Files/LLVM/bin`). Process containment
+there uses Job Objects; see
+[Platform notes](docs/architecture.md#platform-notes).
+
 ## Consume
 
 ```cmake

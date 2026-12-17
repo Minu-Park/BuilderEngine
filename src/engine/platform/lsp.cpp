@@ -46,6 +46,7 @@ std::string rawJson(const QJsonValue& value) {
 
 struct LspSession::Impl {
     Options options;
+    detail::ProcessContainment containment;
     std::thread worker;
     std::thread::id workerId;
 
@@ -185,21 +186,20 @@ struct LspSession::Impl {
             process.waitForBytesWritten(100);
             process.waitForFinished(int(options.shutdownTimeout.count()));
         }
-        detail::terminateTree(process, pid.load(), options.process.terminateGrace);
+        containment.terminateTree(process, options.process.terminateGrace);
     }
 
     void run() {
         QProcess process;
-        detail::configure(process, options.process);
-        process.start(QIODevice::ReadWrite);
-        const bool started = process.waitForStarted(10000);
+        detail::configure(process, options.process, containment);
+        const bool started = containment.start(process);
         {
             std::lock_guard<std::mutex> lock(startMutex);
             if (started) {
                 pid = process.processId();
                 running = true;
             } else {
-                startError = process.errorString().toStdString();
+                startError = containment.startError(process);
             }
             startDone = true;
         }
@@ -216,7 +216,7 @@ struct LspSession::Impl {
             while (!stopRequested.load() && nextMessage(buffer, body)) dispatch(body, process);
             if (process.state() == QProcess::NotRunning) {
                 running = false;
-                detail::killGroup(pid.load());
+                containment.killRemaining();
                 failAllPending("server exited");
                 if (options.onExit) {
                     options.onExit(process.exitStatus() == QProcess::CrashExit ? ProcessStatus::Crashed

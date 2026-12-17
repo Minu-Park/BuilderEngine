@@ -1,4 +1,4 @@
-// Platform clangd session tests against the real clangd (macOS). No Qt in this TU.
+// Platform clangd session tests against the real clangd. No Qt in this TU.
 #include "platform/lsp.hpp"
 #include "test_support.hpp"
 
@@ -16,8 +16,12 @@ namespace {
 std::string fileUri(const fs::path& path) {
     static const char* hex = "0123456789ABCDEF";
     std::string out = "file://";
-    for (unsigned char c : path.string()) {
-        if (std::isalnum(c) || c == '/' || c == '-' || c == '_' || c == '.' || c == '~') out += char(c);
+    const std::string utf8 = utf8Path(path);
+    // Windows absolute paths need the empty-host form file:///C:/...
+    if (utf8.size() > 1 && utf8[1] == ':') out = "file:///";
+    // URIs carry UTF-8 bytes; on Windows path.string() would give ANSI bytes.
+    for (unsigned char c : utf8) {
+        if (std::isalnum(c) || c == '/' || c == '\\' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') out += char(c == '\\' ? '/' : c);
         else { out += '%'; out += hex[c >> 4]; out += hex[c & 15]; }
     }
     return out;
@@ -71,7 +75,7 @@ std::unique_ptr<LspSession> startClangd(const fs::path& root, Inbox& inbox) {
     LspSession::Options options;
     options.process.program = "clangd";
     options.process.arguments = {"--log=error", "--background-index=false"};
-    options.process.workingDirectory = root.string();
+    options.process.workingDirectory = utf8Path(root);
     options.onNotification = [&inbox](const std::string& method, const std::string& params) {
         { std::lock_guard<std::mutex> lock(inbox.mutex); inbox.notifications.emplace_back(method, params); }
         inbox.cv.notify_all();
@@ -104,6 +108,13 @@ void didChange(LspSession& s, const std::string& uri, int version, const std::st
              + "},\"contentChanges\":[{\"text\":\"" + jsonEscape(text) + "\"}]}");
 }
 
+void dumpInbox(Inbox& inbox) {
+    if (!std::getenv("LSP_DEBUG")) return;
+    std::lock_guard<std::mutex> lock(inbox.mutex);
+    for (auto& [method, params] : inbox.notifications)
+        std::cerr << "notif " << method << " " << params.substr(0, 1000) << "\n";
+}
+
 auto diagnosticsFor(const std::string& uri, int version) {
     return [uri, version](const std::string& method, const std::string& params) {
         return method == "textDocument/publishDiagnostics" && params.find(uri) != std::string::npos
@@ -114,7 +125,7 @@ auto diagnosticsFor(const std::string& uri, int version) {
 void diagnosticsCompletionAndVersions() {
     const fs::path root = unicodeTempDir("lsp");
     writeFile(root / "compile_flags.txt", "-std=c++17\n");
-    const fs::path file = root / "스크립트.cpp";
+    const fs::path file = root / pathFromUtf8("스크립트.cpp");
     const std::string uri = fileUri(file);
     writeFile(file, "");
     Inbox inbox;
@@ -126,22 +137,34 @@ void diagnosticsCompletionAndVersions() {
     didOpen(*session, uri, 1, "#include <vector>\nint main() { return undefined_symbol; }\n");
     std::string params;
     CHECK(inbox.waitFor(diagnosticsFor(uri, 1), 20000, &params));
+    dumpInbox(inbox);
     CHECK(params.find("undefined_symbol") != std::string::npos);
 
     didChange(*session, uri, 2, "#include <vector>\nint main() { std::vec }\n");
     std::string v2;
     CHECK(inbox.waitFor(diagnosticsFor(uri, 2), 20000, &v2));
+    dumpInbox(inbox);
     if (std::getenv("LSP_DEBUG")) std::cerr << "v2 diagnostics: " << v2.substr(0, 800) << "\n";
 
-    auto completion = std::make_shared<Waiter>();
-    session->request("textDocument/completion",
-                     "{\"textDocument\":{\"uri\":\"" + uri + "\"},\"position\":{\"line\":1,\"character\":21}}",
-                     [completion](const LspResponse& r) { (*completion)(r); });
-    CHECK(completion->wait(20000));
-    CHECK(completion->last.ok && completion->last.resultJson.find("\"vector\"") != std::string::npos);
-    if (completion->last.resultJson.find("\"vector\"") == std::string::npos)
-        std::cerr << "completion: ok=" << completion->last.ok << " " << completion->last.errorMessage << " "
-                  << completion->last.resultJson.substr(0, 600) << "\n";
+    // Diagnostics can arrive before clangd's completion index for the new
+    // version is ready, so retry the completion request for a while.
+    bool completed = false;
+    LspResponse lastCompletion;
+    const auto completionDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!completed && std::chrono::steady_clock::now() < completionDeadline) {
+        auto completion = std::make_shared<Waiter>();
+        session->request("textDocument/completion",
+                         "{\"textDocument\":{\"uri\":\"" + uri + "\"},\"position\":{\"line\":1,\"character\":21}}",
+                         [completion](const LspResponse& r) { (*completion)(r); });
+        if (!completion->wait(5000)) break;
+        lastCompletion = completion->last;
+        completed = completion->last.ok && completion->last.resultJson.find("\"vector\"") != std::string::npos;
+        if (!completed) std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    }
+    CHECK(completed);
+    if (!completed)
+        std::cerr << "completion: ok=" << lastCompletion.ok << " " << lastCompletion.errorMessage << " "
+                  << lastCompletion.resultJson.substr(0, 600) << "\n";
 
     // A fixed document yields empty diagnostics tagged with its own version.
     didChange(*session, uri, 3, "int main() { return 0; }\n");
@@ -189,11 +212,13 @@ void serverCrashFailsPendingExactlyOnce() {
     if (!session) return;
     CHECK(initialize(*session, root));
     // Stop clangd so a request cannot be answered, queue one, then kill it.
-    ::kill(pid_t(session->processId()), SIGSTOP);
+    // (POSIX: SIGSTOP/SIGKILL. Windows: suspend all threads, then terminate.)
+    CHECK(freezeProcess(session->processId()));
     auto orphan = std::make_shared<Waiter>();
     session->request("workspace/symbol", "{\"query\":\"x\"}", [orphan](const LspResponse& r) { (*orphan)(r); });
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    ::kill(pid_t(session->processId()), SIGKILL);
+    CHECK(killProcessByPid(session->processId()));
+    resumeProcess(session->processId());
     CHECK(orphan->wait(5000));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(orphan->calls == 1);

@@ -46,5 +46,31 @@ The tests check each rule:
 ## Platform notes
 
 - macOS: `QProcess` passes argv in NFD. Tests assert the NFD bytes.
-- Validation runs on macOS only for now. Windows (Job Objects, Gate 2/4
-  artifacts) is deferred by owner decision; Linux follows the POSIX paths.
+- Linux follows the POSIX paths below.
+- POSIX: the child leads its own process group (`setpgid` in the
+  `QProcess` child-process modifier). Cancel/timeout sends SIGTERM to the
+  group, waits `terminateGrace`, then SIGKILL; leftover descendants of an
+  exited leader are killed with the same group kill.
+- Windows: each child gets its own Job Object with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` (no breakaway, no CPU/memory/UI
+  limits). The child is placed in the job by the operating system during
+  `CreateProcess`: the private layer installs a `QProcess`
+  create-process-arguments modifier that supplies a `STARTUPINFOEXW` with
+  `PROC_THREAD_ATTRIBUTE_JOB_LIST`. Assignment is therefore atomic with
+  creation, and no descendant can be spawned before the child is in the
+  job. (A `CREATE_SUSPENDED` + assign + resume sequence was not used: Qt
+  exposes no primary-thread handle and does not resume suspended
+  processes.) If creation-time assignment is rejected — for example when
+  the caller itself runs in an incompatible job — startup retries once
+  with a suspended start, assigns, then resumes; the primary thread has
+  not run yet, so this path is race-free too. Startup fails closed rather
+  than running a child that could not be contained.
+- Windows cancellation has no graceful phase: cancel/timeout terminates
+  the whole job at once (`TerminateJobObject`), so `terminateGrace` is
+  POSIX-only and ignored on Windows. After a leader exits, leftover job
+  members are terminated explicitly; the job handle itself is closed by a
+  reaper thread once the job is empty (`KILL_ON_JOB_CLOSE` remains as the
+  safety net if the host process dies first). Job-list creation needs
+  Windows 10 or newer.
+- Windows validation uses the MSVC x64 developer environment, Ninja, the
+  Qt 6 MSVC kit and LLVM `clangd`/`clang++`.

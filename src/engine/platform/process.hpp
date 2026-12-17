@@ -35,7 +35,9 @@ struct ProcessSpec {
     std::vector<std::pair<std::string, std::string>> environment;
     std::string standardInput;           // written then closed
     std::chrono::milliseconds timeout{0};          // 0 = none
-    std::chrono::milliseconds terminateGrace{300};  // SIGTERM -> SIGKILL
+    // POSIX: grace between SIGTERM and SIGKILL. Windows: ignored, because
+    // Job Object termination has no graceful phase and kills at once.
+    std::chrono::milliseconds terminateGrace{300};
     std::size_t maxCaptureBytes = 1u << 20;         // per stream; rest counted
 };
 
@@ -56,9 +58,11 @@ struct ProcessResult {
 
 // Runs the process to completion on the calling (worker) thread. Never call
 // it on a UI thread. Both pipes are drained continuously, so a child writing
-// large stdout and stderr cannot deadlock. On POSIX the child leads its own
-// process group; cancel, timeout and teardown terminate the whole tree
-// (SIGTERM, then SIGKILL after terminateGrace), and descendants left behind by
+// large stdout and stderr cannot deadlock. The child runs in its own
+// containment unit (a POSIX process group, or a Windows Job Object assigned
+// at process creation); cancel, timeout and teardown terminate the whole
+// tree (POSIX: SIGTERM, then SIGKILL after terminateGrace; Windows:
+// TerminateJobObject, with no graceful phase), and descendants left behind by
 // a child that already exited are killed too.
 ProcessResult runProcess(const ProcessSpec& spec, const CancelToken& cancel = CancelToken());
 

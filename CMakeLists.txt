@@ -40,6 +40,9 @@ add_library(builder_engine_document OBJECT
 target_include_directories(builder_engine_document PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>)
 target_link_libraries(builder_engine_document PUBLIC BuilderEngineContracts)
+if(MSVC)
+    target_compile_options(builder_engine_document PRIVATE /utf-8)
+endif()
 
 # --- Private platform layer: Qt Core behind std-only internal headers -------
 add_library(builder_engine_platform OBJECT
@@ -48,6 +51,9 @@ add_library(builder_engine_platform OBJECT
 target_include_directories(builder_engine_platform PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine>)
 target_link_libraries(builder_engine_platform PRIVATE Qt6::Core PUBLIC Threads::Threads)
+if(MSVC)
+    target_compile_options(builder_engine_platform PRIVATE /utf-8)
+endif()
 
 # --- BuilderEngine::Engine: aggregate native consumer target ----------------
 add_library(BuilderEngineEngine STATIC

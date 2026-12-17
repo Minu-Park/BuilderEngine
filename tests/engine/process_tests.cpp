@@ -1,5 +1,6 @@
-// Platform process tests (macOS/POSIX). No Qt include, no QCoreApplication:
-// the public API is std-only and usable from a headless consumer.
+// Platform process tests (POSIX and Windows). No Qt include, no
+// QCoreApplication: the public API is std-only and usable from a headless
+// consumer.
 #include "platform/process.hpp"
 #include "test_support.hpp"
 
@@ -10,15 +11,40 @@ namespace fs = std::filesystem;
 
 namespace {
 
+#if defined(_WIN32)
+ProcessSpec pwsh(const char* script) {
+    ProcessSpec spec;
+    spec.program = "powershell.exe";
+    spec.arguments = {"-NoProfile", "-NonInteractive", "-Command", script};
+    return spec;
+}
+
+// Script fragment spawning one `ping -n 31` sleeper (about 30 seconds) and
+// appending its pid to the file named by $env:PIDS.
+const char* kSpawnPing = R"PS(
+function New-Ping {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'ping.exe'
+    $psi.Arguments = '-n 31 127.0.0.1'
+    $psi.UseShellExecute = $false
+    return [System.Diagnostics.Process]::Start($psi)
+}
+)PS";
+#else
 ProcessSpec sh(const std::string& script) {
     ProcessSpec spec;
     spec.program = "/bin/sh";
     spec.arguments = {"-c", script};
     return spec;
 }
+#endif
 
 void exitCodeAndCapture() {
+#if defined(_WIN32)
+    auto r = runProcess(pwsh("[Console]::Write('out'); [Console]::Error.Write('err'); exit 7"));
+#else
     auto r = runProcess(sh("printf out; printf err >&2; exit 7"));
+#endif
     CHECK(r.status == ProcessStatus::Exited);
     CHECK(r.exitCode == 7);
     CHECK(r.standardOutput == "out");
@@ -27,7 +53,11 @@ void exitCodeAndCapture() {
 
 void largeInterleavedOutputDoesNotDeadlock() {
     // 8 MiB on each pipe, interleaved; pipe buffers are ~64 KiB.
+#if defined(_WIN32)
+    auto spec = pwsh(R"PS($b = [byte[]]::new(65536); $o = [Console]::OpenStandardOutput(); $e = [Console]::OpenStandardError(); for ($i = 0; $i -lt 128; $i++) { $o.Write($b, 0, $b.Length); $e.Write($b, 0, $b.Length) })PS");
+#else
     auto spec = sh("i=0; while [ $i -lt 128 ]; do head -c 65536 /dev/zero; head -c 65536 /dev/zero >&2; i=$((i+1)); done");
+#endif
     spec.maxCaptureBytes = 4096;
     spec.timeout = std::chrono::milliseconds(60000);
     auto r = runProcess(spec);
@@ -38,16 +68,23 @@ void largeInterleavedOutputDoesNotDeadlock() {
     CHECK(r.standardError.size() == 4096 && r.standardErrorTruncated);
 }
 
-// Starts a child that spawns two grandchildren (one ignoring SIGTERM) and
-// records their pids, then cancels from another thread.
+// Starts a child that spawns two grandchildren and records their pids, then
+// cancels from another thread. (POSIX: one grandchild ignores SIGTERM;
+// Windows has no graceful phase, so both simply have to die with the job.)
 void cancelTerminatesWholeTree() {
     const fs::path dir = unicodeTempDir("cancel");
     const fs::path pids = dir / "pids";
+#if defined(_WIN32)
+    auto spec = pwsh((std::string(kSpawnPing) +
+                      R"PS($p1 = New-Ping; [System.IO.File]::WriteAllText($env:PIDS, [string]$p1.Id + "`n"); $p2 = New-Ping; [System.IO.File]::AppendAllText($env:PIDS, [string]$p2.Id + "`n"); Start-Sleep -Seconds 30)PS")
+                         .c_str());
+#else
     auto spec = sh("sleep 30 & echo $! > \"$PIDS\"; (trap '' TERM; sleep 30) & echo $! >> \"$PIDS\"; wait");
-    spec.environment = {{"PIDS", pids.string()}};
+#endif
+    spec.environment = {{"PIDS", utf8Path(pids)}};
     CancelToken token;
     std::thread canceller([&] {
-        waitUntil([&] { const std::string text = readFile(pids); return std::count(text.begin(), text.end(), '\n') >= 2; }, 5000);
+        waitUntil([&] { const std::string text = readFile(pids); return std::count(text.begin(), text.end(), '\n') >= 2; }, 10000);
         token.cancel();
     });
     const auto started = std::chrono::steady_clock::now();
@@ -55,13 +92,13 @@ void cancelTerminatesWholeTree() {
     canceller.join();
     const auto elapsed = std::chrono::steady_clock::now() - started;
     CHECK(r.status == ProcessStatus::Cancelled);
-    CHECK(elapsed < std::chrono::seconds(5));
+    CHECK(elapsed < std::chrono::seconds(10));
     std::istringstream in(readFile(pids));
     long long pid = 0;
     int seen = 0;
     while (in >> pid) {
         ++seen;
-        CHECK(waitUntil([&] { return !pidAlive(pid); }, 2000)); // incl. the TERM-ignoring one
+        CHECK(waitUntil([&] { return !pidAlive(pid); }, 2000));
     }
     CHECK(seen == 2);
     CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
@@ -71,9 +108,18 @@ void cancelTerminatesWholeTree() {
 void timeoutTerminatesTree() {
     const fs::path dir = unicodeTempDir("timeout");
     const fs::path pids = dir / "pids";
+#if defined(_WIN32)
+    // The timeout is measured from process start, and a PowerShell leader
+    // needs a moment to spawn its grandchild; allow for that on Windows.
+    auto spec = pwsh((std::string(kSpawnPing) +
+                      R"PS($p1 = New-Ping; [System.IO.File]::WriteAllText($env:PIDS, [string]$p1.Id + "`n"); Start-Sleep -Seconds 30)PS")
+                         .c_str());
+    spec.timeout = std::chrono::milliseconds(6000);
+#else
     auto spec = sh("sleep 30 & echo $! > \"$PIDS\"; wait");
-    spec.environment = {{"PIDS", pids.string()}};
     spec.timeout = std::chrono::milliseconds(400);
+#endif
+    spec.environment = {{"PIDS", utf8Path(pids)}};
     auto r = runProcess(spec);
     CHECK(r.status == ProcessStatus::TimedOut);
     const long long grandchild = std::atoll(readFile(pids).c_str());
@@ -85,8 +131,14 @@ void timeoutTerminatesTree() {
 void leftoverDescendantsAreKilledAfterExit() {
     const fs::path dir = unicodeTempDir("leftover");
     const fs::path pids = dir / "pids";
+#if defined(_WIN32)
+    auto spec = pwsh((std::string(kSpawnPing) +
+                      R"PS($p1 = New-Ping; [System.IO.File]::WriteAllText($env:PIDS, [string]$p1.Id + "`n"))PS")
+                         .c_str());
+#else
     auto spec = sh("sleep 30 & echo $! > \"$PIDS\"; exit 0");
-    spec.environment = {{"PIDS", pids.string()}};
+#endif
+    spec.environment = {{"PIDS", utf8Path(pids)}};
     auto r = runProcess(spec);
     CHECK(r.status == ProcessStatus::Exited && r.exitCode == 0);
     const long long grandchild = std::atoll(readFile(pids).c_str());
@@ -96,43 +148,91 @@ void leftoverDescendantsAreKilledAfterExit() {
 }
 
 void crashAndFailedStart() {
+#if defined(_WIN32)
+    // A real native crash: dereference a null pointer.
+    const fs::path dir = unicodeTempDir("crash");
+    const fs::path src = dir / "crasher.cpp";
+    const fs::path exe = dir / "crasher.exe";
+    writeFile(src, "int main() { volatile int* p = nullptr; *p = 1; return 0; }\n");
+    ProcessSpec compile;
+    compile.program = "clang++";
+    compile.arguments = {"-std=c++17", utf8Path(src), "-o", utf8Path(exe)};
+    compile.workingDirectory = utf8Path(dir);
+    compile.timeout = std::chrono::milliseconds(60000);
+    auto built = runProcess(compile);
+    CHECK(built.status == ProcessStatus::Exited && built.exitCode == 0);
+    if (built.exitCode != 0) std::cerr << built.standardError << "\n";
+    ProcessSpec runSpec;
+    runSpec.program = utf8Path(exe);
+    auto crashed = runProcess(runSpec);
+    CHECK(crashed.status == ProcessStatus::Crashed);
+    fs::remove_all(dir);
+#else
     auto crashed = runProcess(sh("kill -SEGV $$"));
     CHECK(crashed.status == ProcessStatus::Crashed);
+#endif
     ProcessSpec missing;
+#if defined(_WIN32)
+    missing.program = "builder-nonexistent-tool-xyz";
+#else
     missing.program = "/nonexistent/builder-tool";
+#endif
     auto failed = runProcess(missing);
     CHECK(failed.status == ProcessStatus::FailedToStart);
     CHECK(!failed.error.empty());
 }
 
 void environmentSnapshotAndStdin() {
+#if defined(_WIN32)
+    auto spec = pwsh(R"PS([Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); $lines = Get-ChildItem Env: | ForEach-Object { $_.Name + '=' + $_.Value }; [Console]::WriteLine(($lines -join "`n")); [Console]::Write([Console]::In.ReadToEnd()))PS");
+#else
     auto spec = sh("env; cat");
+#endif
     spec.inheritEnvironment = false;
     spec.environment = {{"BUILDER_ONLY", "값 ✓"}};
     spec.standardInput = "stdin-data";
     auto r = runProcess(spec);
     CHECK(r.status == ProcessStatus::Exited);
+    if (r.standardOutput.find("BUILDER_ONLY=값 ✓") == std::string::npos)
+        std::cerr << "env output: [" << r.standardOutput << "]\n";
     CHECK(r.standardOutput.find("BUILDER_ONLY=값 ✓") != std::string::npos);
+#if defined(_WIN32)
+    CHECK(r.standardOutput.find("USERNAME=") == std::string::npos); // not inherited
+#else
     CHECK(r.standardOutput.find("HOME=") == std::string::npos);  // not inherited
+#endif
     CHECK(r.standardOutput.find("stdin-data") != std::string::npos);
 }
 
 // Real toolchain: compile, link and run in a Unicode directory with spaces.
 void compileAndRunInUnicodePath() {
     const fs::path dir = unicodeTempDir("compile");
-    const fs::path src = dir / "스크립트 source.cpp";
-    const fs::path out = dir / "출력 binary";
+    const fs::path src = dir / pathFromUtf8("스크립트 source.cpp");
+#if defined(_WIN32)
+    const fs::path out = dir / pathFromUtf8("출력 binary.exe");
+    // argv arrives wide on Windows; a char* main would re-encode it with the
+    // ANSI code page. Read wide argv and emit UTF-8 to keep the round-trip
+    // assertion below meaningful.
+    writeFile(src, "#include <windows.h>\n#include <cstdio>\n#include <string>\n"
+                   "int wmain(int argc, wchar_t** argv) { const wchar_t* a = argc > 1 ? argv[1] : L\"\";"
+                   " int n = WideCharToMultiByte(CP_UTF8, 0, a, -1, nullptr, 0, nullptr, nullptr);"
+                   " std::string s(n > 0 ? std::string::size_type(n - 1) : std::string::size_type(0), '\\0');"
+                   " if (n > 1) WideCharToMultiByte(CP_UTF8, 0, a, -1, s.data(), n, nullptr, nullptr);"
+                   " std::fwrite(s.data(), 1, s.size(), stdout); return 0; }\n");
+#else
+    const fs::path out = dir / pathFromUtf8("출력 binary");
     writeFile(src, "#include <cstdio>\nint main(int argc, char** argv) { std::printf(\"%s\", argv[1]); return 0; }\n");
+#endif
     ProcessSpec compile;
     compile.program = "clang++";
-    compile.arguments = {"-std=c++17", src.string(), "-o", out.string()};
-    compile.workingDirectory = dir.string();
+    compile.arguments = {"-std=c++17", utf8Path(src), "-o", utf8Path(out)};
+    compile.workingDirectory = utf8Path(dir);
     compile.timeout = std::chrono::milliseconds(60000);
     auto c = runProcess(compile);
     CHECK(c.status == ProcessStatus::Exited && c.exitCode == 0);
     if (c.exitCode != 0) std::cerr << c.standardError << "\n";
     ProcessSpec run;
-    run.program = out.string();
+    run.program = utf8Path(out);
     run.arguments = {"인자 ✓ arg"};
     auto r = runProcess(run);
     // Documented platform behavior: Qt encodes argv with the file-system
@@ -170,28 +270,48 @@ void cancelRealCompile() {
               "int main() { auto t = make(std::make_index_sequence<6000>{}); return int(std::get<0>(t)); }\n");
     ProcessSpec compile;
     compile.program = "clang++";
-    compile.arguments = {"-fno-integrated-cc1", "-std=c++17", "-ftemplate-depth=4000", "-fconstexpr-steps=100000000", "-c", src.string(), "-o", (dir / "heavy.o").string()};
-    compile.workingDirectory = dir.string();
+#if defined(_WIN32)
+    compile.arguments = {"-fno-integrated-cc1", "-std=c++17", "-ftemplate-depth=4000", "-fconstexpr-steps=100000000", "-c", utf8Path(src), "-o", utf8Path(dir / "heavy.obj")};
+#else
+    compile.arguments = {"-fno-integrated-cc1", "-std=c++17", "-ftemplate-depth=4000", "-fconstexpr-steps=100000000", "-c", utf8Path(src), "-o", utf8Path(dir / "heavy.o")};
+#endif
+    compile.workingDirectory = utf8Path(dir);
     CancelToken token;
     // Cancel only once the driver and its separate -cc1 child both run.
     int observed = 0;
     std::thread canceller([&] {
+#if defined(_WIN32)
+        // Toolhelp snapshot: the clang++ driver plus its clang -cc1 child.
+        waitUntil([&] {
+            observed = int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+            return observed >= 2;
+        }, 15000);
+#else
         waitUntil([&] {
             const auto out = runProcess(sh("pgrep -f 'heavy.cpp' | wc -l")).standardOutput;
             observed = std::atoi(out.c_str());
             return observed >= 2;
         }, 10000);
+#endif
         token.cancel();
     });
     auto r = runProcess(compile, token);
     canceller.join();
     CHECK(r.status == ProcessStatus::Cancelled);
     CHECK(observed >= 2);
+#if defined(_WIN32)
+    auto clangProcessCount = [] {
+        return int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+    };
+    CHECK(waitUntil([&] { return clangProcessCount() == 0; }, 5000));
+    CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
+#else
     CHECK(waitUntil([&] { return std::atoi(runProcess(sh("pgrep -f 'heavy.cpp' | wc -l")).standardOutput.c_str()) == 0; }, 2000));
     // No process of that group survives (pgrep -g <pgid>).
     auto left = runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true"));
     CHECK(waitUntil([&] { return runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true")).standardOutput.empty(); }, 2000));
     (void)left;
+#endif
     fs::remove_all(dir);
 }
 
