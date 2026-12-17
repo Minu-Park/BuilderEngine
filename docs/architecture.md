@@ -16,6 +16,7 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands, UTF mapping, tokenizer | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
@@ -32,14 +33,14 @@ link closure once all targets exist and fails configuration on a violation.
 
 | Policy | Applies to | Forbids |
 | --- | --- | --- |
-| `ALL` | Contracts, document core | Any Qt target or Qt include directory |
+| `ALL` | Contracts, document core, script core | Any Qt target or Qt include directory |
 | `GUI` | Engine | Qt Gui, Widgets, Quick, Qml, QuickWidgets, QuickControls2, OpenGL |
 | Every policy | All of the above | Playground targets, GraphicsViewer, VTK, BuilderEditor, legacy CodeEditor |
 
 The tests check each rule:
 
 - `policy_headers_qt_free` compiles every public and platform header with no Qt on the include path.
-- `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts and the document core.
+- `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts, the document core and the script core (`src/engine/script`).
 - `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error.
 - `installed_consumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
 
@@ -130,6 +131,34 @@ filter, the CodeEditor kind names shared with the script catalog, call-syntax `(
 constructor kinds, and the legacy annotation text are kept; the legacy
 semantic re-sorting is the catalog's job), and hover text is the plain text
 or markdown clangd returned, trimmed, instead of the legacy HTML tooltip.
+
+## Script layer
+
+`builder/script/language.hpp` and `builder/script/build.hpp` declare the
+Playground processing-script contract; `builder_engine_script` (sources
+under `src/engine/script/`) implements it with no Qt at all, under the `ALL`
+dependency policy. It uses only the public toolchain API
+(`detectBuildEnvironment`, `prepareCompile`, `environmentFingerprint`):
+hosts pass `ToolchainDefaults`, extra include directories and the
+`LibraryRegistry` explicitly — no PG build-time defines and no singleton
+registry. `configurationId` is `environmentFingerprint` salted with the
+script ABI version (7) and the OpenCV/PCL capabilities.
+
+The code was ported from Playground `src/Script/Compile` and
+`src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
+are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
+by goldens recorded from the original PG code:
+
+- `tests/script/fixtures/` holds the script/log fixtures.
+- `tools/script-golden/` is a standalone generator project (not part of the
+  normal build) that compiles the original PG sources plus the legacy
+  CodeEditor and writes `tests/script/golden/`; regeneration commands are
+  in `tests/script/golden/README.md`.
+- `script_tests` compares the implementation byte-for-byte with every
+  golden and compiles the generated source for each capability combo the
+  machine supports (probed OpenCV/PCL installs; at least none) into a
+  shared library in a Unicode scratch directory, checking the exported
+  ABI v7 symbols.
 
 ## Platform notes
 

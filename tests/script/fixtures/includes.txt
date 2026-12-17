@@ -1,0 +1,12 @@
+#include <cmath>
+  #  include   "my_header.hpp"
+#include <string>
+
+// #include <not_a_directive.hpp> stays in place
+@init
+#include <vector>
+int counter = 0;
+@endinit
+
+auto img = get().image();
+show(img);

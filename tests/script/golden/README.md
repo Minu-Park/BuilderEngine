@@ -1,0 +1,70 @@
+# Script equivalence goldens
+
+These files are the expected outputs of the original Playground script
+sources, recorded byte-for-byte. `tests/engine/script_tests.cpp` compares
+the Qt-free BuilderEngine implementation against every file here.
+
+- Source: `Minu-Park/Playground` at `42edb7220c7c9b5fbfb60e5acc355193d94e2017`
+  (the PG checkout the port was taken from), plus BuilderEngine's
+  `legacy/CodeEditor` for the CE headers and semantic completion sort.
+- Fixtures live in `tests/script/fixtures/` (scripts, compiler logs, and
+  the BOM/CRLF document-load sample).
+- Generator: `tools/script-golden/` (a standalone CMake project; it is not
+  part of the normal BuilderEngine build).
+
+Regenerate from the BuilderEngine repository root:
+
+```
+cmake -S tools/script-golden -B /tmp/builder-engine-script-golden-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/homebrew -DPLAYGROUND_SOURCE_DIR=/path/to/Playground-checkout
+cmake --build /tmp/builder-engine-script-golden-build --parallel 4
+/tmp/builder-engine-script-golden-build/script-golden tests/script/fixtures tests/script/golden
+```
+
+On machines where Qt 6 is found without help, drop `-DCMAKE_PREFIX_PATH`.
+The generator overwrites the `.txt` goldens; this README is not touched.
+Only regenerate when the PG sources at the recorded commit change.
+
+## Formats
+
+- `<fixture>.<combo>.gen.txt` — `generateUnifiedSource` output per
+  capability combo (`none`/`opencv`/`pcl`/`both`): header lines
+  `userScriptStartLine=`, `sourceMap=<count>`, one
+  `wrapperLine<TAB>wrapperColumnOffset<TAB>sourceColumnStart<TAB>sourceColumnLength`
+  row per script line (columns converted to UTF-8 bytes by the generator),
+  then `---TEXT---` and the generated source verbatim.
+- `parameters.<fixture>.txt` — `ParameterParser::parseCode` rows:
+  `varName<TAB>displayName<TAB>min<TAB>max<TAB>default<TAB>decimals<TAB>isBool<TAB>sourceLine<TAB>variableColumn`
+  with doubles at `%.17g` and the variable column in UTF-8 bytes.
+- `completions.<combo>.txt` — catalog display rows
+  (`insert<TAB>annotation<TAB>kind`), semantically sorted by CE.
+- `noParameterCompletions.txt` — the PG `QSet` contents, sorted bytewise
+  (the PG set is unordered; the BE contract returns the sorted list).
+- `reference.<combo>.txt`, `ai.<combo>.txt` — `referenceText` / `aiPromptText`
+  verbatim.
+- `help.<combo>.txt` — one `<escaped token><TAB><escaped helpHtml>` line per
+  token for every capability combo. Tokens are the completion names (call
+  and scope stripped), every raw insert text, and a few unknowns. Fields are
+  escaped (`\\`, `\t`, `\n`, `\r`) so empty help stays visible.
+- `dialect.txt` — PG dialect data without the editor applying colors:
+  `marker` rows carry the marker colors as hex (the BE `role` fields are
+  the contract constants mapped from those colors, checked in the test),
+  then `emphasized` calls in order, `emphasizedCallColor`, and the
+  `directive` fields.
+- `buildlog.<clang|msvc>.<mapped|unknown|raw>.txt` — `ScriptBuildLog::map`
+  over `fixtures/logs/`, serialized as mapped lines, diagnostics
+  (`line<TAB>column<TAB>severity<TAB>message`), and `referencedScriptLine`
+  per mapped line. `mapped` uses the column offsets of the
+  `buildlog-script` fixture generated source; `unknown` uses same-size
+  all-nullopt offsets; `raw` uses none. The logged generated line numbers
+  are built around `userScriptStartLine=1524` for that fixture.
+- `document.txt` — `ScriptDocument` extension/filter values, both templates
+  between `<<<`/`>>>` markers, `ensureDefaultExtension`/`displayBaseName`
+  cases, and `load` results for the BOM/CRLF fixture, a missing relative
+  path, and an empty path. Escaping as in `help.*.txt`.
+- `generated-symbols.txt` — `<escaped token><TAB><kept 0/1>` for the PG
+  service completion filter (recorded through a probe subclass in the
+  generator; the filter verdict is "keep" = not a generated name).
+
+Columns are UTF-8 bytes in these files. PG expresses the parameter/source
+-map columns in UTF-16 code units; the generator converts them (only
+parameter lines differ, and only before non-ASCII text).

@@ -23,10 +23,34 @@ below. Use those commits to trace a line back to its original history.
 
 Playground itself is the consumer reference at
 `Minu-Park/Playground@42edb7220c7c` (CodeEditor gitlink `dcca47b7`,
-GraphicsEngine gitlink `d1d43124`). P1 imports no Playground file. The
-Playground Script editor sources (Script dialect, catalog, wrapper and
-Script Editor UI) move in P2, and each moved file will be listed here with its
-Playground commit.
+GraphicsEngine gitlink `d1d43124`). P1 imported no Playground file. P2c
+moves the script language/build core (below); the Script Editor UI stays in
+Playground.
+
+## Playground script layer (P2c)
+
+Each file below was ported to Qt-free C++ (std types only; QString,
+QRegularExpression and QTextStream replaced by hand-written scanning); the
+logic and structure of the original stay recognizable. Equivalence is
+checked byte-for-byte by goldens generated from the original PG code
+(`tools/script-golden`, `tests/script/golden`).
+
+| Destination | Source file (`Minu-Park/Playground` `42edb7220c7c9b5fbfb60e5acc355193d94e2017`) | Notes |
+| --- | --- | --- |
+| `src/engine/script/parameter_parser.cpp`, `Parameter` in `src/engine/include/builder/script/language.hpp` | `src/Script/Compile/ParameterParser.cpp` / `.h` | Ported to Qt-free C++; equivalence checked by goldens. Columns are UTF-8 bytes (PG used UTF-16). |
+| `src/engine/script/wrapper_codegen.cpp` | `src/Script/Compile/ScriptWrapperCodegen.cpp` (+ `generateUnifiedSource` in `DynamicProcessingCompiler`) | Ported to Qt-free C++; equivalence checked by goldens. |
+| `src/engine/script/wrapper_image_codegen.cpp` | `src/Script/Compile/ScriptWrapperImageCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
+| `src/engine/script/wrapper_geometry_codegen.cpp` | `src/Script/Compile/ScriptWrapperGeometryCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
+| `src/engine/script/wrapper_frame_codegen.cpp` | `src/Script/Compile/ScriptWrapperFrameCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
+| `src/engine/script/wrapper_codegen.hpp` | `src/Script/Compile/ScriptWrapperCodegen.h` | Internal fragment declarations; `QTextStream` became `std::string`. |
+| `src/engine/script/build_log.cpp` | `src/Script/Compile/ScriptBuildLog.cpp` / `.h` | Ported to Qt-free C++ (hand-written location/severity scanning); equivalence checked by goldens. |
+| `src/engine/script/script_build.cpp` | `src/Script/Compile/DynamicProcessingCompiler.cpp` / `.h` (`prepareUnifiedBuild`, `configurationId`, capability detection) | Ported to Qt-free C++; hosts pass `ToolchainDefaults`/extra include dirs instead of PG build-time defines, and the registry is an argument instead of a singleton. `configurationId` is `environmentFingerprint` salted with ABI 7 and the capabilities (not PG's SHA-256 value). Equivalence checked by goldens. |
+| `src/engine/script/script_document.cpp` | `src/Script/Language/ScriptDocument.cpp` / `.h` | Ported to Qt-free C++; equivalence checked by goldens. |
+| `Capabilities` in `src/engine/include/builder/script/language.hpp` | `src/Script/Language/PlaygroundEditorCapabilities.h` | Moved as a plain value type. |
+| `src/engine/script/script_catalog.cpp` | `src/Script/Language/ScriptEditorCatalog.cpp` / `.h` | Ported to Qt-free C++; the editor `install()` step and QColor values are not engine data (roles replace colors). Equivalence checked by goldens. The CE semantic sort helper (`sortCompletionsSemantically` and friends in legacy `QCodeEditor.h`, `dcca47b7`) is ported alongside. |
+| `src/engine/script/script_analysis.cpp` | `src/Script/Language/ScriptLanguageService.cpp` / `.h` (completion filter, analysis document builder) | The QObject service class is replaced by `engine::LanguageService` plus these adapters; the generated-name filter logic is unchanged. Equivalence checked by goldens. |
+| `src/engine/script/script_internal.hpp` | (helper) | Qt behaviour the PG sources relied on (trimming, `toDouble`, stream double formatting), in std form. |
+| `document` templates, `kProcessSymbolName` in `src/engine/include/builder/script/language.hpp` / `build.hpp` | `src/Script/Language/PlaygroundScriptProfile.cpp` / `.h`, `ScriptDocument` templates | Profile name and `includeDirs()` have no engine equivalent: hosts pass include directories through `ToolchainDefaults`/extra dirs. Equivalence checked by goldens. |
 
 ## Code written for BuilderEngine
 
@@ -39,7 +63,9 @@ spikes is recorded in the #1053 comments.
 | `src/contracts/` | New in P1. |
 | `src/engine/document/`, `src/engine/include/builder/engine/` | Spike A native document core (revision-checked edits, undo coalescing, native editing commands, UTF-8/UTF-16 mapping, tokenizer). |
 | `src/engine/platform/` | Gate 4 platform layer (process groups with cancellation and timeout, clangd JSON-RPC session). |
-| `tests/engine/` | Spike A core tests and Gate 4 platform tests. |
+| `src/engine/script/` | P2c script language/build core, ported from Playground (see the P2c table above). |
+| `tools/script-golden/`, `tests/script/` | P2c golden generator and fixtures/goldens recorded from the original PG sources. |
+| `tests/engine/` | Spike A core tests and Gate 4 platform tests; script golden/compile tests in `script_tests.cpp`. |
 | `tests/policy/`, `tests/consumer/`, `cmake/` | New in P1. |
 
 ## Updating legacy sources

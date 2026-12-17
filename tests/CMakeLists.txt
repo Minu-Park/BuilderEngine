@@ -30,6 +30,15 @@ add_executable(document_tests engine/document_tests.cpp)
 target_link_libraries(document_tests PRIVATE BuilderEngine::Engine)
 builder_engine_add_test(document_tests)
 
+# Script tests compare the Qt-free implementation byte-for-byte against the
+# PG goldens and compile the generated source with the real toolchain.
+add_executable(script_tests engine/script_tests.cpp)
+target_link_libraries(script_tests PRIVATE BuilderEngine::Engine Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_definitions(script_tests PRIVATE
+    BUILDER_ENGINE_SCRIPT_TEST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/script")
+builder_engine_add_test(script_tests)
+set_tests_properties(script_tests PROPERTIES TIMEOUT 900)
+
 # Toolchain tests use only the public std API (no private headers, no Qt).
 add_executable(toolchain_tests engine/toolchain_tests.cpp)
 target_link_libraries(toolchain_tests PRIVATE BuilderEngine::Engine Threads::Threads)
@@ -41,6 +50,11 @@ add_executable(language_tests engine/language_tests.cpp)
 target_link_libraries(language_tests PRIVATE BuilderEngine::Engine Threads::Threads)
 builder_engine_add_test(language_tests)
 set_tests_properties(language_tests PROPERTIES TIMEOUT 300)
+
+add_executable(script_language_tests engine/script_language_tests.cpp)
+target_link_libraries(script_language_tests PRIVATE BuilderEngine::Engine Threads::Threads)
+builder_engine_add_test(script_language_tests)
+set_tests_properties(script_language_tests PROPERTIES TIMEOUT 300)
 
 # Internal platform-layer tests (std-only TUs against private headers).
 foreach(t process_tests lsp_tests)

@@ -1,0 +1,7 @@
+userScriptStartLine=0
+sourceMap=3
+-1	-1	0	-1
+-1	-1	0	-1
+-1	-1	0	-1
+---TEXT---
+#error "Script lifecycle marker error at line 2: @endinit has no matching @init."

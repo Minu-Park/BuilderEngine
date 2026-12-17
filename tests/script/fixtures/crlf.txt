@@ -1,0 +1,7 @@
+int crlfParam = 12; // @interactive-range(0, 20)
+int secondParam = 3; // @interactive
+auto img = get().image();
+show(img);
+@init
+int initCounter = 0;
+@endinit

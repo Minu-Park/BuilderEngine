@@ -1,0 +1,18 @@
+  999 | system header preview stays put
+      | ^
+dynamic_filter.cpp:24:1: warning: hoisted include location stays generated
+dynamic_filter.cpp:1526:13: error: use of undeclared identifier 'gainn'
+  1526 | int gain = 5;
+       |             ^
+dynamic_filter.cpp:1528:5: warning: unused variable 'img' [-Wunused-variable]
+dynamic_filter.cpp:1525:9: note: inclusion directive starts here
+dynamic_filter.cpp:900:3: error: in generated prelude
+  777 | prelude preview stays put
+other_file.cpp:1526:13: error: elsewhere
+dynamic_filter.cpp:1527: fatal error: 'missing.h' file not found
+dynamic_filter.cpp:9999:1: error: far beyond the script
+DYNAMIC_FILTER.CPP:1526:13: error: uppercase file name
+dynamic_filter.cpp is the generated file name
+dynamic_filter.cpp(1528,21): error: parenthesized location
+
+dynamic_filter.cpp:1529:28: error: trailing error here
