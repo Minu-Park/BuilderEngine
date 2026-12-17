@@ -150,6 +150,24 @@ hosts pass `ToolchainDefaults`, extra include directories and the
 registry. `configurationId` is `environmentFingerprint` salted with the
 script ABI version (7) and the OpenCV/PCL capabilities.
 
+Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
+open script documents, the selection, file persistence and build state,
+independent of any editor. It is a Qt-free port of the Playground
+`ScriptDocumentStore` (see `docs/provenance.md`), with one structural change:
+each document's text is a native `engine::Document` instead of a copied
+QString, so the editor, the host API and agents edit the same text and share
+one undo history. `replaceText` applies one native undo step over the smallest
+changed range (UTF-8 boundaries preserved); editors report direct native
+edits through `documentEdited`, which compares native revisions in O(1) when
+nothing changed. Store revisions advance on every text change, save and
+build-state transition, and the change handler runs once after each completed
+change, never mid-change. `modified` compares the live text with the kept
+save baseline (lengths first, then bytes), so undoing back to the saved text
+clears it. Saves are atomic: a temporary file in the destination directory is
+written and then renamed over the destination, and a failed save leaves the
+old file untouched with no temporary file behind. Every document carries the
+workspace dialect (`dialect().editing` unless the host supplies one).
+
 Script build: `buildScript` plans, writes and compiles one script on the
 calling worker thread and returns exactly one `BuildResult` carrying the
 request id and document version and `configurationId(environment)`.
