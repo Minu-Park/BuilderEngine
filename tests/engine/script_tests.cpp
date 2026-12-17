@@ -37,7 +37,9 @@ const std::string& testDir() {
 }
 
 std::string readFile(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    // Engine paths are UTF-8; a narrow-string path would use the ANSI code
+    // page on Windows and miss files under non-ANSI (emoji) directories.
+    std::ifstream in(pathFromUtf8(path), std::ios::binary);
     if (!in) {
         std::fprintf(stderr, "cannot read %s\n", path.c_str());
         ++g_failures;
@@ -221,13 +223,29 @@ bool anyFileWithPrefix(const fs::path& dir, const std::string& prefix) {
 
 struct LibraryHandle {
     void* handle = nullptr;
-    ~LibraryHandle() {
+    // Owning handle: movable, not copyable, so returning it by value can
+    // never unload the library through a temporary copy's destructor.
+    LibraryHandle() = default;
+    LibraryHandle(const LibraryHandle&) = delete;
+    LibraryHandle& operator=(const LibraryHandle&) = delete;
+    LibraryHandle(LibraryHandle&& other) noexcept : handle(other.handle) { other.handle = nullptr; }
+    LibraryHandle& operator=(LibraryHandle&& other) noexcept {
+        if (this != &other) {
+            release();
+            handle = other.handle;
+            other.handle = nullptr;
+        }
+        return *this;
+    }
+    ~LibraryHandle() { release(); }
+    void release() {
         if (handle) {
 #if defined(_WIN32)
             FreeLibrary(static_cast<HMODULE>(handle));
 #else
             dlclose(handle);
 #endif
+            handle = nullptr;
         }
     }
 };
@@ -235,7 +253,10 @@ struct LibraryHandle {
 LibraryHandle loadLibrary(const std::string& path) {
     LibraryHandle result;
 #if defined(_WIN32)
-    result.handle = LoadLibraryA(path.c_str());
+    // The scratch path is UTF-8 and may contain characters outside the ANSI
+    // code page, so load through the wide API.
+    const std::wstring widePath = pathFromUtf8(path).wstring();
+    result.handle = LoadLibraryW(widePath.c_str());
 #else
     result.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
 #endif
@@ -555,6 +576,9 @@ void capabilityDetection() {
     registered.id = "FakeOpenCV";
     registered.includeDir = utf8Path(includeDir);
     registered.libraryDir = utf8Path(libDir);
+    // Windows library validation requires a runtime directory; POSIX
+    // validation ignores this field.
+    registered.runtimeDir = utf8Path(libDir);
     registry.setLibraries({registered});
     const ScriptEnvironment env = detectScriptEnvironment(
         engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, {"/opt/host-extra"});
@@ -651,6 +675,8 @@ void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
         CHECK(lookupSymbol(library, "initialize_script") != nullptr);
         CHECK(lookupSymbol(library, "release_script") != nullptr);
     }
+    // Unload before deleting the scratch dir: Windows locks loaded DLLs.
+    library.release();
     fs::remove_all(dir);
 }
 
