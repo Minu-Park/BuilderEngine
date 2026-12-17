@@ -479,9 +479,16 @@ void atomicSaveWithUnicodeName() {
 }
 
 void failedSaveKeepsDestinationAndLeavesNoTemp() {
-#if !defined(_WIN32)
     namespace fs = std::filesystem;
     const fs::path dir = unicodeTempDir("atomic-ro");
+
+    ScriptWorkspace ws;
+    int notifications = 0;
+    ws.setChangeHandler([&] { ++notifications; });
+    const auto state = ws.create("new content");
+    notifications = 0;
+
+#if !defined(_WIN32)
     const fs::path sub = dir / pathFromUtf8("ro dir");
     fs::create_directories(sub);
     const fs::path dest = sub / pathFromUtf8("keep.pgscript");
@@ -492,22 +499,33 @@ void failedSaveKeepsDestinationAndLeavesNoTemp() {
     // content intact. An in-place write would have succeeded destructively.
     fs::permissions(sub, fs::perms::owner_read | fs::perms::owner_exec);
 
-    ScriptWorkspace ws;
-    int notifications = 0;
-    ws.setChangeHandler([&] { ++notifications; });
-    const auto state = ws.create("new content");
-    notifications = 0;
     const auto result = ws.save(state.id, utf8Path(dest), true);
     CHECK(result.isErr());
     CHECK(result.error().code == WorkspaceErrorCode::Unavailable);
     CHECK(startsWith(result.error().message, "The script file could not be saved: "));
     CHECK(readFile(dest) == "old content");
     CHECK(directoryEntryCount(sub) == 1);
+    fs::permissions(sub, fs::perms::owner_all);
+#else
+    // Windows: a read-only directory attribute does not stop file creation
+    // on NTFS, so make temp creation impossible by putting the destination
+    // under a regular file. The save must fail, the file must stay intact,
+    // and no temp file may remain.
+    const fs::path blocker = dir / pathFromUtf8("blocker.pgscript");
+    writeFile(blocker, "old content");
+    const fs::path dest = blocker / pathFromUtf8("keep.pgscript");
+
+    const auto result = ws.save(state.id, utf8Path(dest), true);
+    CHECK(result.isErr());
+    CHECK(result.error().code == WorkspaceErrorCode::Unavailable);
+    CHECK(startsWith(result.error().message, "The script file could not be saved: "));
+    CHECK(readFile(blocker) == "old content");
+    CHECK(directoryEntryCount(dir) == 1);
+#endif
     CHECK(notifications == 0);
     const auto shown = ws.describe(state.id).value();
     CHECK(shown.revision == state.revision);
     CHECK(shown.filePath.empty());
-    fs::permissions(sub, fs::perms::owner_all);
 
     // A directory as the destination: exists (Conflict without overwrite),
     // rename onto it fails with overwrite; either way no temp file remains.
@@ -528,7 +546,6 @@ void failedSaveKeepsDestinationAndLeavesNoTemp() {
     }
     CHECK(!tempLeft);
     CHECK(notifications == 0);
-#endif
 }
 
 void importFileNormalization() {
