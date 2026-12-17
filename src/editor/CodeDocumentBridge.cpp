@@ -78,10 +78,23 @@ void CodeDocumentBridge::setPalette(CodePalette* palette) {
 void CodeDocumentBridge::onPaletteChanged() { emit paletteChanged(); }
 
 void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
+    if (languageClient_.data() == client) {
+        return;
+    }
+    disconnect(clientCompletionConnection_);
+    disconnect(clientSignatureConnection_);
+    disconnect(clientHoverConnection_);
     languageClient_ = client;
     if (client) {
+        clientCompletionConnection_ =
+            connect(client, &LanguageClient::completionReady, this, &CodeDocumentBridge::completionReady);
+        clientSignatureConnection_ =
+            connect(client, &LanguageClient::signatureHelpReady, this, &CodeDocumentBridge::signatureHelpReady);
+        clientHoverConnection_ =
+            connect(client, &LanguageClient::hoverReady, this, &CodeDocumentBridge::hoverReady);
         notifyLanguageClient();
     }
+    emit languageClientChanged();
 }
 
 void CodeDocumentBridge::setMemberAccessResolver(builder::engine::MemberAccessResolver resolver) {
@@ -129,6 +142,7 @@ void CodeDocumentBridge::resetStats() {
     indentVisitedBlocks_ = 0;
     decorationMarkerLines_ = 0;
     decorationOccurrenceLines_ = 0;
+    assistRowsExamined_ = 0;
     emit statsChanged();
 }
 
@@ -435,6 +449,7 @@ void CodeDocumentBridge::resetPresentationForCurrentSlot() {
 }
 
 void CodeDocumentBridge::loadText(const QString& text) {
+    clearPendingExpansion();
     const DocumentId old = slots_[current_].id;
     slots_[current_] = Slot{createCoreDocument(text), {}};
     workspace_.removeDocument(old);
@@ -454,6 +469,7 @@ void CodeDocumentBridge::switchToDocument(int slot, int selectionStart, int sele
     if (slot < 0 || slot >= static_cast<int>(slots_.size()) || slot == current_) {
         return;
     }
+    clearPendingExpansion();
     const size_t anchor = static_cast<size_t>(cursorPosition == selectionStart ? selectionEnd : selectionStart);
     slots_[current_].selection = Utf16Selection{anchor, static_cast<size_t>(cursorPosition)};
     current_ = slot;
@@ -803,4 +819,384 @@ std::vector<builder::contracts::Utf16Range> CodeDocumentBridge::occurrencesInLin
                                                         document.byteToUtf16(endByte)});
     }
     return result;
+}
+
+namespace {
+
+struct LineCursor {
+    size_t line = 0;
+    size_t byteInLine = 0;
+    size_t bytePosition = 0;
+};
+
+LineCursor lineCursorForUtf16(const Document& document, int utf16Position) {
+    const size_t clamped = utf16Position < 0
+        ? 0
+        : std::min(static_cast<size_t>(utf16Position), document.utf16Length());
+    const size_t bytePosition = std::min(document.utf16ToByte(clamped), document.byteLength());
+    const size_t line = document.lineForByteOffset(bytePosition);
+    return LineCursor{line, bytePosition - document.lineInfo(line).byteStart, bytePosition};
+}
+
+QString utf8ToQString(std::string_view text) {
+    return QString::fromUtf8(text.data(), static_cast<qsizetype>(text.size()));
+}
+
+QVariantMap triggerMap(const CompletionTrigger& trigger) {
+    QString actionName;
+    switch (trigger.action) {
+    case CompletionAction::Keep:
+        actionName = QStringLiteral("Keep");
+        break;
+    case CompletionAction::Hide:
+        actionName = QStringLiteral("Hide");
+        break;
+    case CompletionAction::RequestLanguage:
+        actionName = QStringLiteral("RequestLanguage");
+        break;
+    case CompletionAction::RequestImmediate:
+        actionName = QStringLiteral("RequestImmediate");
+        break;
+    case CompletionAction::RequestArguments:
+        actionName = QStringLiteral("RequestArguments");
+        break;
+    case CompletionAction::ShowCatalog:
+        actionName = QStringLiteral("ShowCatalog");
+        break;
+    }
+    return QVariantMap{{QStringLiteral("action"), static_cast<int>(trigger.action)},
+                       {QStringLiteral("actionName"), actionName},
+                       {QStringLiteral("prefix"), utf8ToQString(trigger.prefix)},
+                       {QStringLiteral("inParentheses"), trigger.inParentheses}};
+}
+
+std::vector<CompletionCandidate> candidatesFromList(const QVariantList& candidates) {
+    std::vector<CompletionCandidate> result;
+    result.reserve(candidates.size());
+    for (const QVariant& value : candidates) {
+        const QVariantMap map = value.toMap();
+        CompletionCandidate candidate;
+        candidate.insertText = map.value(QStringLiteral("insertText")).toString().toStdString();
+        candidate.annotation = map.value(QStringLiteral("annotation")).toString().toStdString();
+        candidate.kind = map.value(QStringLiteral("kind")).toString().toStdString();
+        result.push_back(std::move(candidate));
+    }
+    return result;
+}
+
+std::string_view lineBefore(const Document& document, const LineCursor& cursor) {
+    const std::string_view line = document.lineTextView(cursor.line);
+    return line.substr(0, std::min(cursor.byteInLine, line.size()));
+}
+
+} // namespace
+
+int CodeDocumentBridge::utf16ToByteOffset(int utf16Position) const {
+    const Document& document = doc();
+    const size_t clamped = utf16Position < 0
+        ? 0
+        : std::min(static_cast<size_t>(utf16Position), document.utf16Length());
+    return static_cast<int>(std::min(document.utf16ToByte(clamped), document.byteLength()));
+}
+
+QString CodeDocumentBridge::lineBeforeCaret(int utf16Position) const {
+    const Document& document = doc();
+    return utf8ToQString(lineBefore(document, lineCursorForUtf16(document, utf16Position)));
+}
+
+QString CodeDocumentBridge::lineTextAtUtf16(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return utf8ToQString(document.lineTextView(cursor.line));
+}
+
+QString CodeDocumentBridge::completionPrefixAtCaret(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return utf8ToQString(completionPrefix(lineBefore(document, cursor)));
+}
+
+QString CodeDocumentBridge::completionFilterPrefix(const QString& requestPrefix) const {
+    return utf8ToQString(builder::engine::completionFilterPrefix(requestPrefix.toStdString()));
+}
+
+bool CodeDocumentBridge::isInParenthesesAt(int utf16Position) const {
+    const Document& document = doc();
+    return builder::engine::isInParentheses(lineBefore(document, lineCursorForUtf16(document, utf16Position)));
+}
+
+QString CodeDocumentBridge::functionNameBeforeCaretAt(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return utf8ToQString(functionNameBeforeCaret(lineBefore(document, cursor)));
+}
+
+int CodeDocumentBridge::activeParameterAt(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return activeParameter(lineBefore(document, cursor));
+}
+
+bool CodeDocumentBridge::isAtSignatureCommaBoundaryAt(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return builder::engine::isAtSignatureCommaBoundary(document.lineTextView(cursor.line), cursor.byteInLine);
+}
+
+bool CodeDocumentBridge::signatureMatches(const QString& label, const QString& functionName) const {
+    return builder::engine::signatureMatches(label.toStdString(), functionName.toStdString());
+}
+
+QVariantMap CodeDocumentBridge::splitSignature(const QString& label, const QVariantList& parameterLabels,
+                                               int activeParameterValue) const {
+    std::vector<std::string> parameters;
+    parameters.reserve(parameterLabels.size());
+    for (const QVariant& value : parameterLabels) {
+        parameters.push_back(value.toString().toStdString());
+    }
+    const SignatureParts parts = builder::engine::splitSignature(label.toStdString(), parameters,
+                                                                 activeParameterValue);
+    return QVariantMap{{QStringLiteral("before"), utf8ToQString(parts.before)},
+                       {QStringLiteral("active"), utf8ToQString(parts.active)},
+                       {QStringLiteral("after"), utf8ToQString(parts.after)}};
+}
+
+bool CodeDocumentBridge::isFunctionCallNameAtPosition(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return builder::engine::isFunctionCallNameAt(document.lineTextView(cursor.line), cursor.byteInLine);
+}
+
+bool CodeDocumentBridge::isFunctionHoverDocumentation(const QString& text) const {
+    return builder::engine::isFunctionHoverDocumentation(text.toStdString());
+}
+
+QVariantMap CodeDocumentBridge::wordAtUtf16(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    const std::string_view line = document.lineTextView(cursor.line);
+    const builder::contracts::ByteRange range = builder::engine::wordAt(line, cursor.byteInLine);
+    const bool found = range.start < range.end && range.end <= line.size();
+    QVariantMap result;
+    result.insert(QStringLiteral("found"), found);
+    if (!found) {
+        result.insert(QStringLiteral("start"), -1);
+        result.insert(QStringLiteral("end"), -1);
+        result.insert(QStringLiteral("text"), QString());
+        result.insert(QStringLiteral("token"), QString());
+        return result;
+    }
+    const std::string_view word = line.substr(range.start, range.end - range.start);
+    QString token = utf8ToQString(word);
+    if (range.start > 0 && line[range.start - 1] == '@') {
+        token.prepend(QLatin1Char('@'));
+    }
+    const size_t lineStart = document.lineInfo(cursor.line).byteStart;
+    result.insert(QStringLiteral("start"), static_cast<qint64>(document.byteToUtf16(lineStart + range.start)));
+    result.insert(QStringLiteral("end"), static_cast<qint64>(document.byteToUtf16(lineStart + range.end)));
+    result.insert(QStringLiteral("text"), utf8ToQString(word));
+    result.insert(QStringLiteral("token"), token);
+    return result;
+}
+
+bool CodeDocumentBridge::completionStillApplies(int requestOffsetBytes, int caretUtf16) const {
+    const Document& document = doc();
+    if (requestOffsetBytes < 0) {
+        return false;
+    }
+    const size_t caretByte = std::min(document.utf16ToByte(
+                                          static_cast<size_t>(std::max(0, std::min(caretUtf16,
+                                                                                       static_cast<int>(document.utf16Length()))))),
+                                      document.byteLength());
+    return builder::engine::completionStillApplies(document.textView(),
+                                                   static_cast<size_t>(requestOffsetBytes), caretByte);
+}
+
+QVariantMap CodeDocumentBridge::classifyKeystrokeAtCaret(int utf16Position, const QString& typed,
+                                                         bool modifierOnly, bool controlOrShift,
+                                                         bool otherModifier) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    const std::string typedUtf8 = typed.toStdString();
+    KeyContext key;
+    key.typed = typedUtf8;
+    key.modifierOnly = modifierOnly;
+    key.controlOrShift = controlOrShift;
+    key.otherModifier = otherModifier;
+    return triggerMap(classifyKeystroke(lineBefore(document, cursor), key));
+}
+
+QVariantMap CodeDocumentBridge::explicitCompletionAtCaret(int utf16Position) const {
+    const Document& document = doc();
+    const LineCursor cursor = lineCursorForUtf16(document, utf16Position);
+    return triggerMap(explicitCompletion(lineBefore(document, cursor)));
+}
+
+bool CodeDocumentBridge::canShowFallbackCompletions() const {
+    return !languageClient_ || languageClient_->stateInt() == static_cast<int>(LanguageClient::State::Ready);
+}
+
+bool CodeDocumentBridge::languageReady() const {
+    return languageClient_ && languageClient_->stateInt() == static_cast<int>(LanguageClient::State::Ready);
+}
+
+QVariantList CodeDocumentBridge::localCatalog() const {
+    if (!localCatalogCache_) {
+        localCatalogCache_ = mergeCompletions(cppKeywordCompletions(),
+                                              builder::script::completions(builder::script::Capabilities{}));
+    }
+    QVariantList result;
+    result.reserve(static_cast<qsizetype>(localCatalogCache_->size()));
+    for (const CompletionCandidate& candidate : *localCatalogCache_) {
+        result.push_back(QVariantMap{{QStringLiteral("insertText"), utf8ToQString(candidate.insertText)},
+                                      {QStringLiteral("annotation"), utf8ToQString(candidate.annotation)},
+                                      {QStringLiteral("kind"), utf8ToQString(candidate.kind)}});
+    }
+    return result;
+}
+
+QVariantList CodeDocumentBridge::filterCompletionIndices(const QVariantList& candidates, const QString& pattern) {
+    const std::vector<CompletionCandidate> converted = candidatesFromList(candidates);
+    assistRowsExamined_ += static_cast<qint64>(converted.size());
+    const std::vector<size_t> indices = filterCompletions(converted, pattern.toStdString());
+    QVariantList result;
+    result.reserve(static_cast<qsizetype>(indices.size()));
+    for (const size_t index : indices) {
+        result.push_back(static_cast<qint64>(index));
+    }
+    emit statsChanged();
+    return result;
+}
+
+QVariantMap CodeDocumentBridge::commonCompletionPrefixText(const QVariantList& candidates,
+                                                           const QVariantList& visibleIndices,
+                                                           const QString& typedPrefix) {
+    const std::vector<CompletionCandidate> converted = candidatesFromList(candidates);
+    std::vector<size_t> visible;
+    visible.reserve(visibleIndices.size());
+    for (const QVariant& value : visibleIndices) {
+        const qint64 index = value.toLongLong();
+        if (index >= 0) {
+            visible.push_back(static_cast<size_t>(index));
+        }
+    }
+    assistRowsExamined_ += static_cast<qint64>(visible.size());
+    const std::optional<std::string> common =
+        builder::engine::commonCompletionPrefix(converted, visible, typedPrefix.toStdString());
+    emit statsChanged();
+    QVariantMap result;
+    result.insert(QStringLiteral("found"), common.has_value());
+    result.insert(QStringLiteral("text"), common ? utf8ToQString(*common) : QString());
+    return result;
+}
+
+bool CodeDocumentBridge::insertTextAtCaret(int utf16Position, const QString& text) {
+    if (text.isEmpty()) {
+        return false;
+    }
+    Document& document = doc();
+    const size_t clamped = utf16Position < 0
+        ? 0
+        : std::min(static_cast<size_t>(utf16Position), document.utf16Length());
+    const size_t bytePosition = std::min(document.utf16ToByte(clamped), document.byteLength());
+    Edit edit;
+    edit.expected = document.version();
+    edit.range = ByteRange{bytePosition, bytePosition};
+    edit.replacementUtf8 = text.toStdString();
+    edit.coalesce = true;
+    auto result = document.edit(edit);
+    if (result.isErr()) {
+        return false;
+    }
+    applyOutcome(result.value());
+    return true;
+}
+
+QVariantMap CodeDocumentBridge::commitCompletion(const QString& insertText, const QString& typedPrefix,
+                                                 int selectionStart, int selectionEnd, int cursorPosition) {
+    Document& document = doc();
+    const Selection selection = byteSelection(selectionStart, selectionEnd, cursorPosition);
+    CompletionCommit commit;
+    auto result = document.cmdCommitCompletion(document.version(), selection, insertText.toStdString(),
+                                               typedPrefix.toStdString(), &commit);
+    QVariantMap map;
+    map.insert(QStringLiteral("committed"), result.isOk());
+    map.insert(QStringLiteral("requestSignatureHelp"), false);
+    map.insert(QStringLiteral("hasExpansion"), false);
+    if (result.isErr()) {
+        return map;
+    }
+    pendingExpansion_ = commit.expansion;
+    emit pendingExpansionChanged();
+    map.insert(QStringLiteral("requestSignatureHelp"), commit.requestSignatureHelp);
+    map.insert(QStringLiteral("hasExpansion"), commit.expansion.has_value());
+    applyOutcome(result.value());
+    return map;
+}
+
+bool CodeDocumentBridge::applyPendingExpansion(int selectionStart, int selectionEnd, int cursorPosition) {
+    if (!pendingExpansion_) {
+        return false;
+    }
+    const PendingExpansion expansion = *pendingExpansion_;
+    pendingExpansion_.reset();
+    emit pendingExpansionChanged();
+    Document& document = doc();
+    const Selection selection = byteSelection(selectionStart, selectionEnd, cursorPosition);
+    auto result = document.cmdApplyExpansion(document.version(), selection, expansion);
+    if (result.isErr()) {
+        return false;
+    }
+    applyOutcome(result.value());
+    return true;
+}
+
+void CodeDocumentBridge::clearPendingExpansion() {
+    if (!pendingExpansion_) {
+        return;
+    }
+    pendingExpansion_.reset();
+    emit pendingExpansionChanged();
+}
+
+QString CodeDocumentBridge::builtinHelp(const QString& token, const QString& lineText) const {
+    return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString(),
+                                                   builder::script::Capabilities{}));
+}
+
+QString CodeDocumentBridge::completionSymbolRole(const QString& symbol) const {
+    std::string name = symbol.toStdString();
+    if (name.size() >= 2 && name.substr(name.size() - 2) == "()") {
+        name.resize(name.size() - 2);
+    }
+    if (dialect_->isEmphasizedCall(name)) {
+        return QStringLiteral("emphasized");
+    }
+    const size_t marker = dialect_->markerIndexForLine(name);
+    if (marker != std::string_view::npos) {
+        return QStringLiteral("marker%1").arg(marker);
+    }
+    return QString();
+}
+
+void CodeDocumentBridge::requestCompletionAt(int utf16Position, const QString& prefix, bool inParentheses) {
+    if (!languageClient_) {
+        return;
+    }
+    languageClient_->requestCompletion(static_cast<size_t>(utf16ToByteOffset(utf16Position)),
+                                       prefix.toStdString(), inParentheses);
+}
+
+void CodeDocumentBridge::requestSignatureHelpAt(int utf16Position) {
+    if (!languageClient_) {
+        return;
+    }
+    languageClient_->requestSignatureHelp(static_cast<size_t>(utf16ToByteOffset(utf16Position)));
+}
+
+void CodeDocumentBridge::requestHoverAt(int utf16Position) {
+    if (!languageClient_) {
+        return;
+    }
+    languageClient_->requestHover(static_cast<size_t>(utf16ToByteOffset(utf16Position)));
 }

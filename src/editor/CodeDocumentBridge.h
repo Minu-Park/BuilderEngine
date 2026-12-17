@@ -53,6 +53,8 @@ class CodeDocumentBridge : public QObject {
     Q_PROPERTY(qint64 decorationOccurrenceLines READ decorationOccurrenceLines NOTIFY statsChanged)
     Q_PROPERTY(qint64 decorationLinesExamined READ decorationLinesExamined NOTIFY statsChanged)
     Q_PROPERTY(int diagnosticCount READ diagnosticCount NOTIFY diagnosticsChanged)
+    Q_PROPERTY(qint64 assistRowsExamined READ assistRowsExamined NOTIFY statsChanged)
+    Q_PROPERTY(bool hasPendingExpansion READ hasPendingExpansion NOTIFY pendingExpansionChanged)
 
 public:
     struct DiagnosticPresentation {
@@ -95,6 +97,11 @@ public:
     qint64 decorationOccurrenceLines() const { return decorationOccurrenceLines_; }
     qint64 decorationLinesExamined() const { return decorationMarkerLines_ + decorationOccurrenceLines_; }
     int diagnosticCount() const { return static_cast<int>(diagnostics_.size()); }
+    // Candidate rows examined by completion filtering / common-prefix work
+    // since resetStats(). Filtering runs over the candidate list only, never
+    // over the document, so this stays independent of document size.
+    qint64 assistRowsExamined() const { return assistRowsExamined_; }
+    bool hasPendingExpansion() const { return pendingExpansion_.has_value(); }
 
     CodePalette* palette() const { return palette_.data(); }
     void setPalette(CodePalette* palette);
@@ -138,6 +145,69 @@ public:
     Q_INVOKABLE QVariantList diagnostics() const;
     Q_INVOKABLE QVariantList semanticTokens() const;
 
+    // --- Completion / signature-help / hover assistance -------------------
+    // QML presentation delegates every decision to the Qt-free engine
+    // (builder/engine/completion.hpp) and the script catalog through these
+    // helpers; positions cross the boundary in UTF-16 units (byte offsets
+    // are only used inside the engine calls and the LanguageClient result
+    // maps). Results from the language client are re-emitted on this bridge
+    // as completionReady/signatureHelpReady/hoverReady.
+    Q_INVOKABLE int utf16ToByteOffset(int utf16Position) const;
+    Q_INVOKABLE QString lineBeforeCaret(int utf16Position) const;
+    Q_INVOKABLE QString lineTextAtUtf16(int utf16Position) const;
+    Q_INVOKABLE QString completionPrefixAtCaret(int utf16Position) const;
+    Q_INVOKABLE QString completionFilterPrefix(const QString& requestPrefix) const;
+    Q_INVOKABLE bool isInParenthesesAt(int utf16Position) const;
+    Q_INVOKABLE QString functionNameBeforeCaretAt(int utf16Position) const;
+    Q_INVOKABLE int activeParameterAt(int utf16Position) const;
+    Q_INVOKABLE bool isAtSignatureCommaBoundaryAt(int utf16Position) const;
+    Q_INVOKABLE bool signatureMatches(const QString& label, const QString& functionName) const;
+    Q_INVOKABLE QVariantMap splitSignature(const QString& label, const QVariantList& parameterLabels,
+                                          int activeParameter) const;
+    Q_INVOKABLE bool isFunctionCallNameAtPosition(int utf16Position) const;
+    Q_INVOKABLE bool isFunctionHoverDocumentation(const QString& text) const;
+    // {found, start, end, text, token}: the word at a UTF-16 position (doc
+    // UTF-16 range) and its hover token, including a preceding '@'.
+    Q_INVOKABLE QVariantMap wordAtUtf16(int utf16Position) const;
+    Q_INVOKABLE bool completionStillApplies(int requestOffsetBytes, int caretUtf16) const;
+    // {action (int), actionName, prefix, inParentheses} from the engine
+    // classifyKeystroke / explicitCompletion decisions.
+    Q_INVOKABLE QVariantMap classifyKeystrokeAtCaret(int utf16Position, const QString& typed,
+                                                     bool modifierOnly, bool controlOrShift,
+                                                     bool otherModifier) const;
+    Q_INVOKABLE QVariantMap explicitCompletionAtCaret(int utf16Position) const;
+    Q_INVOKABLE bool canShowFallbackCompletions() const;
+    Q_INVOKABLE bool languageReady() const;
+    // The local catalog: script completions merged with the C++ keywords.
+    Q_INVOKABLE QVariantList localCatalog() const;
+    // Engine filterCompletions over a candidate list ({insertText,
+    // annotation, kind} maps); returns candidate indices, counting rows.
+    Q_INVOKABLE QVariantList filterCompletionIndices(const QVariantList& candidates, const QString& pattern);
+    // Engine commonCompletionPrefix: {found, text} for a Tab expansion.
+    Q_INVOKABLE QVariantMap commonCompletionPrefixText(const QVariantList& candidates,
+                                                       const QVariantList& visibleIndices,
+                                                       const QString& typedPrefix);
+    // Ordinary coalescible insertion at the caret (Tab common-prefix growth).
+    Q_INVOKABLE bool insertTextAtCaret(int utf16Position, const QString& text);
+    // Commits a completion through Document::cmdCommitCompletion with the
+    // typed filter prefix; returns {committed, requestSignatureHelp,
+    // hasExpansion} and arms the pending Tab expansion in the bridge.
+    Q_INVOKABLE QVariantMap commitCompletion(const QString& insertText, const QString& typedPrefix,
+                                             int selectionStart, int selectionEnd, int cursorPosition);
+    // Applies the armed pending Tab expansion when the caret/selection still
+    // match (the engine checks); a stale expansion is cleared either way.
+    Q_INVOKABLE bool applyPendingExpansion(int selectionStart, int selectionEnd, int cursorPosition);
+    Q_INVOKABLE void clearPendingExpansion();
+    // Built-in hover help HTML for a token on a line (script::helpHtml).
+    Q_INVOKABLE QString builtinHelp(const QString& token, const QString& lineText) const;
+    // Dialect color role for a completion symbol text: "emphasized",
+    // "marker0"/"marker1"/... by block-marker index, or "" for kind colors.
+    Q_INVOKABLE QString completionSymbolRole(const QString& symbol) const;
+    // Language-client requests at a UTF-16 position (no-op without a client).
+    Q_INVOKABLE void requestCompletionAt(int utf16Position, const QString& prefix, bool inParentheses);
+    Q_INVOKABLE void requestSignatureHelpAt(int utf16Position);
+    Q_INVOKABLE void requestHoverAt(int utf16Position);
+
     // Applies engine diagnostics (source byte ranges) to the current
     // document, converting through the native Document. Used by
     // LanguageClient; stored per document slot.
@@ -162,6 +232,11 @@ public:
                                                                    int caretUtf16) const;
 
 signals:
+    void languageClientChanged();
+    void pendingExpansionChanged();
+    void completionReady(const QVariantMap& result);
+    void signatureHelpReady(const QVariantMap& result);
+    void hoverReady(const QVariantMap& result);
     void textDocumentChanged();
     void viewportWidthChanged();
     void paletteChanged();
@@ -225,4 +300,10 @@ private:
     qint64 indentVisitedBlocks_ = 0;
     mutable qint64 decorationMarkerLines_ = 0;
     mutable qint64 decorationOccurrenceLines_ = 0;
+    qint64 assistRowsExamined_ = 0;
+    std::optional<builder::engine::PendingExpansion> pendingExpansion_;
+    mutable std::optional<std::vector<builder::engine::CompletionCandidate>> localCatalogCache_;
+    QMetaObject::Connection clientCompletionConnection_;
+    QMetaObject::Connection clientSignatureConnection_;
+    QMetaObject::Connection clientHoverConnection_;
 };

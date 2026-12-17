@@ -100,6 +100,12 @@ void CodePalette::recompute() {
     semanticFunction_ = anchor("#2b5b84", dark_);     // semantic function/method
     semanticEnumConstant_ = anchor("#9f1239", dark_); // semantic enumConstant/macro
     emphasizedCall_ = anchor("#e5007d", dark_);       // dialect emphasized calls
+    // Completion-kind anchors (legacy CompletionItemDelegate colors).
+    completionFunction_ = anchor("#2b5b84", dark_);   // function/method/constructor
+    completionClass_ = anchor("#115e59", dark_);      // class/struct
+    completionVariable_ = anchor("#334155", dark_);   // variable/field/property
+    completionConstant_ = anchor("#9f1239", dark_);   // constant/enum
+    completionKeyword_ = anchor("#1e3a8a", dark_);    // keyword
 
     // Neutral roles map directly from base roles.
     comment_ = secondaryText_;
