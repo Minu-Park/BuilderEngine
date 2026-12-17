@@ -1,0 +1,5 @@
+#include <cmath>
+int gain = 5; // @interactive-range(0, 10)
+double thresh = 2.5; // @interactive
+auto img = get().image();
+show(img);

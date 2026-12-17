@@ -1,0 +1,5 @@
+// Minimal script
+auto img = get().image();
+if (img.isValid()) {
+    show(img);
+}

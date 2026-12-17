@@ -1,0 +1,5 @@
+// 한국어 주석 😀 이모지
+auto img = get().image(); // 처리 완료 🎉
+int 카운트 = 1; // @interactive
+ int nbspParam = 4; // @interactive
+show(img);

@@ -1,0 +1,21 @@
+marker	@init	@endinit	#2563eb	#eff6ff
+marker	@release	@endrelease	#7c3aed	#f5f3ff
+emphasized	get
+emphasized	checkpoint
+emphasized	show
+emphasized	showWindow
+emphasized	imageCount
+emphasized	addImage
+emphasized	sampleAt
+emphasized	setSample
+emphasized	imageFromMat
+emphasized	rangeFromMat
+emphasized	clone
+emphasized	toPointCloud
+emphasized	mutableData
+emphasized	mutableAt
+emphasized	mutableRgb
+emphasized	mutableRange
+emphasized	mutablePointCloud
+emphasizedCallColor	#e5007d
+directive	@interactive	@interactive(?:-range)?(?:\([^)]*\))?	@interactive-range(	-range()	-1

@@ -1,0 +1,57 @@
+extension=pgscript
+dottedExtension=.pgscript
+fileFilter=Playground Script (*.pgscript)
+defaultTemplate<<<
+// Native Image Script Template
+// Input: get().image()
+// Output: show(Image)
+
+@init
+    // Optional one-time setup after the script DLL is loaded.
+@endinit
+
+auto img = get().image();
+
+show(img);
+
+@release
+    // Optional cleanup before the script DLL is unloaded.
+@endrelease
+>>>
+newScriptTemplate<<<
+// Native Image Script
+// Input: get().image()
+// Output: show(Image)
+
+@init
+    // Optional one-time setup after the script DLL is loaded.
+@endinit
+
+auto img = get().image();
+
+show(img);
+
+@release
+    // Optional cleanup before the script DLL is unloaded.
+@endrelease
+>>>
+ensureDefaultExtension		
+ensureDefaultExtension	   	   
+ensureDefaultExtension	script	script.pgscript
+ensureDefaultExtension	script.pgscript	script.pgscript
+ensureDefaultExtension	script.PGSCRIPT	script.PGSCRIPT
+ensureDefaultExtension	dir/script.pgscript	dir/script.pgscript
+ensureDefaultExtension	dir.with.dot/script	dir.with.dot/script.pgscript
+ensureDefaultExtension	script.pgscript.txt	script.pgscript.txt.pgscript
+displayBaseName		
+displayBaseName	  	  
+displayBaseName	script.pgscript	script
+displayBaseName	/a/b/script.PGSCRIPT	script
+displayBaseName	/a/b/script	script
+displayBaseName	/a/b/	
+displayBaseName	/	
+displayBaseName	relative/path/name.pgscript	name
+displayBaseName	/a/b/.pgscript	
+loadDocument	1	alpha\nbetagamma\nomega
+loadMissing	0	Failed to open file for reading: no-such-file.pgscript
+loadEmptyPath	0	File path is empty.

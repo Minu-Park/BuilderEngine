@@ -1,0 +1,12 @@
+// preamble declaration
+int shared = 10; // @interactive
+#include <array>
+@init
+    int initLocal = shared;
+@endinit
+auto img = get().image();
+++shared;
+show(img);
+@release
+    // cleanup comment
+@endrelease
