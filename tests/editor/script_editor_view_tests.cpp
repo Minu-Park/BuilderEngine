@@ -1,0 +1,721 @@
+// ScriptEditorView (P4c2b): the QML composition over ScriptEditorModel and
+// the embedded CodeEditorView, loaded offscreen in a QQuickView like the
+// other editor tests. Build-dependent slots use a real toolchain and skip
+// without one (the build_client_tests pattern).
+#include "CodeDocumentBridge.h"
+#include "DesignSystem.h"
+#include "LanguageClient.h"
+#include "ScriptEditorModel.h"
+
+#include "builder/engine/toolchain.hpp"
+#include "builder/script/build.hpp"
+#include "builder/script/language.hpp"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QGuiApplication>
+#include <QImage>
+#include <QSignalSpy>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QQuickView>
+#include <QTemporaryDir>
+#include <QTextDocument>
+#include <QtQml/qqmlextensionplugin.h>
+#include <QtTest>
+
+#include <cmath>
+#include <memory>
+#include <optional>
+
+Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
+Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
+
+namespace {
+
+std::optional<builder::script::ScriptEnvironment> detectEnvironment() {
+    builder::engine::LibraryRegistry registry;
+    builder::script::ScriptEnvironment environment = builder::script::detectScriptEnvironment(
+        builder::engine::ToolPaths{}, builder::engine::ToolchainDefaults{}, registry);
+    if (!environment.build.validationError().empty()) {
+        return std::nullopt;
+    }
+    return environment;
+}
+
+struct BuildWatcher {
+    bool done = false;
+    builder::contracts::BuildResult result;
+
+    void watch(ScriptEditorModel* model) {
+        QObject::connect(model, &ScriptEditorModel::buildFinished, model,
+                         [this](const builder::contracts::BuildResult& buildResult) {
+                             result = buildResult;
+                             done = true;
+                         });
+    }
+
+    bool wait(int timeoutMs = 120000) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!done && timer.elapsed() < timeoutMs) {
+            QCoreApplication::processEvents();
+            QTest::qWait(20);
+        }
+        return done;
+    }
+};
+
+QQuickItem* findItem(QObject* root, const char* name) {
+    return root ? root->findChild<QQuickItem*>(QString::fromLatin1(name)) : nullptr;
+}
+
+// View/Repeater delegates are visual children without QObject parents under
+// the view, so findChildren misses them; walk the visual tree instead.
+void collectVisualByObjectName(QQuickItem* item, const QString& name, QList<QQuickItem*>& out) {
+    if (!item) {
+        return;
+    }
+    for (QQuickItem* child : item->childItems()) {
+        if (child->objectName() == name) {
+            out.append(child);
+        }
+        collectVisualByObjectName(child, name, out);
+    }
+}
+
+void clickItem(QQuickView* view, QQuickItem* item) {
+    const QPoint scene = item->mapToScene(QPointF(item->width() / 2.0, item->height() / 2.0)).toPoint();
+    QTest::mouseClick(view, Qt::LeftButton, Qt::NoModifier, scene);
+}
+
+QString comboText(QQuickItem* combo, int index) {
+    QString result;
+    QMetaObject::invokeMethod(combo, "textAt", Qt::DirectConnection, Q_RETURN_ARG(QString, result),
+                              Q_ARG(int, index));
+    return result;
+}
+
+struct ViewHandle {
+    std::unique_ptr<QQuickView> view;
+    QObject* root = nullptr;
+    ScriptEditorModel* model = nullptr;
+    CodeDocumentBridge* bridge = nullptr;
+    QQuickItem* codeEditor = nullptr;
+    QQuickItem* edit = nullptr;
+
+    bool load() {
+        view = std::make_unique<QQuickView>();
+        view->engine()->addImportPath(QStringLiteral(":/qt/qml"));
+        view->setResizeMode(QQuickView::SizeRootObjectToView);
+        view->loadFromModule(QStringLiteral("Builder.Editor"), QStringLiteral("ScriptEditorView"));
+        if (view->status() != QQuickView::Ready) {
+            return false;
+        }
+        view->resize(900, 640);
+        view->show();
+        if (!QTest::qWaitForWindowExposed(view.get())) {
+            return false;
+        }
+        root = view->rootObject();
+        if (!root) {
+            return false;
+        }
+        model = root->property("model").value<ScriptEditorModel*>();
+        bridge = root->property("bridge").value<CodeDocumentBridge*>();
+        codeEditor = root->property("codeEditor").value<QQuickItem*>();
+        edit = codeEditor ? codeEditor->property("textEdit").value<QQuickItem*>() : nullptr;
+        return model && bridge && codeEditor && edit;
+    }
+
+    QString viewText() const {
+        return edit->property("textDocument").value<QQuickTextDocument*>()->textDocument()->toPlainText();
+    }
+
+    void setSource(const std::string& source) {
+        QVERIFY(model->workspace().replaceText(model->workspace().currentId(), source).isOk());
+        QCoreApplication::processEvents();
+    }
+
+    void activateTab(const QString& value) {
+        QQuickItem* tabs = findItem(root, "ProcessingViewTabs");
+        QVERIFY(tabs);
+        QVERIFY(QMetaObject::invokeMethod(tabs, "activated", Q_ARG(QString, value)));
+        QCoreApplication::processEvents();
+    }
+};
+
+QQuickItem* parameterControl(ViewHandle& v, const QString& parameterName, const char* objectName) {
+    QQuickItem* page = findItem(v.root, "ProcessingParameterPage");
+    if (!page) {
+        return nullptr;
+    }
+    QList<QQuickItem*> rows;
+    collectVisualByObjectName(page, QStringLiteral("parameterRow"), rows);
+    for (QQuickItem* row : rows) {
+        if (row->property("parameterName").toString() == parameterName) {
+            QList<QQuickItem*> controls;
+            collectVisualByObjectName(row, QString::fromLatin1(objectName), controls);
+            return controls.isEmpty() ? nullptr : controls.first();
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+class ScriptEditorViewTests : public QObject {
+    Q_OBJECT
+
+    QString capturedErrorTitle_;
+    QString capturedErrorMessage_;
+    int capturedErrorCount_ = 0;
+    double capturedSliderValue_ = 0;
+
+private slots:
+    void captureErrorOccurred(const QString& title, const QString& message) {
+        capturedErrorTitle_ = title;
+        capturedErrorMessage_ = message;
+        ++capturedErrorCount_;
+    }
+
+    void captureSliderValue(double value) { capturedSliderValue_ = value; }
+
+    void initTestCase() { Playground::UI::installDesignSystem(*qApp); }
+
+    void cleanupTestCase() { Playground::UI::resetThemePalette(); }
+
+    void createsAndBindsModelBridge() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QCOMPARE(v.model->bridge(), v.bridge);
+        const QString expected =
+            QString::fromUtf8(builder::script::document::defaultTemplate());
+        QCOMPARE(v.bridge->coreText(), expected);
+        QCOMPARE(v.viewText(), expected);
+        QVERIFY(v.bridge->viewMatchesCore());
+        QCOMPARE(v.model->documents().size(), 1);
+        QCOMPARE(v.model->currentIndex(), 0);
+
+        // Typing in the embedded editor reaches the workspace document.
+        v.edit->forceActiveFocus();
+        QVERIFY(v.edit->hasActiveFocus());
+        v.edit->setProperty("cursorPosition", 0);
+        QTest::keyClick(v.view.get(), 'x');
+        QCoreApplication::processEvents();
+        const QString workspaceText = QString::fromUtf8(
+            v.model->workspace().document(v.model->workspace().currentId())->textView());
+        QVERIFY(workspaceText.startsWith(QLatin1Char('x')));
+        QVERIFY(v.bridge->viewMatchesCore());
+        QVERIFY(v.model->documents().at(0).toMap().value(QStringLiteral("modified")).toBool());
+
+        // A host-assigned model replaces the owned one and binds its bridge.
+        auto external = std::make_unique<ScriptEditorModel>();
+        v.root->setProperty("model", QVariant::fromValue(external.get()));
+        QCoreApplication::processEvents();
+        QCOMPARE(v.root->property("model").value<ScriptEditorModel*>(), external.get());
+        QCOMPARE(external->bridge(), v.bridge);
+        QCOMPARE(v.bridge->coreText(), expected);
+        QVERIFY(v.bridge->viewMatchesCore());
+    }
+
+    void aiPromptButtonCopiesPrompt() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QGuiApplication::clipboard()->setText(QStringLiteral("stale"));
+        QQuickItem* button = findItem(v.root, "ProcessingAiPromptButton");
+        QVERIFY(button);
+        QCOMPARE(button->property("glyph").toString(), QStringLiteral("ai-generated-text"));
+        clickItem(v.view.get(), button);
+        QCoreApplication::processEvents();
+        const QString expected = QString::fromUtf8(
+            builder::script::aiPromptText(builder::script::Capabilities{}).c_str());
+        QCOMPARE(QGuiApplication::clipboard()->text(), expected);
+    }
+
+    void loadToggleAndLimitsRequests() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* toggle = findItem(v.root, "ProcessingEnableToggle");
+        QQuickItem* limits = findItem(v.root, "ProcessingExecutionLimits");
+        QVERIFY(toggle && limits);
+        // Limits sits at the far right, after the load toggle (legacy order).
+        QVERIFY(limits->x() > toggle->x());
+
+        QSignalSpy loadSpy(v.model, &ScriptEditorModel::loadToggleRequested);
+        QSignalSpy limitsSpy(v.model, &ScriptEditorModel::limitsRequested);
+
+        QCOMPARE(toggle->property("glyph").toString(), QStringLiteral("plug-disconnected"));
+        QCOMPARE(toggle->property("tooltip").toString(), QStringLiteral("Load script"));
+        clickItem(v.view.get(), toggle);
+        QCOMPARE(loadSpy.count(), 1);
+        QCOMPARE(loadSpy.at(0).at(0).toBool(), true);
+
+        v.model->setLoaded(true);
+        QCoreApplication::processEvents();
+        QCOMPARE(toggle->property("glyph").toString(), QStringLiteral("plug-connected"));
+        QCOMPARE(toggle->property("tooltip").toString(), QStringLiteral("Unload script"));
+        clickItem(v.view.get(), toggle);
+        QCOMPARE(loadSpy.count(), 2);
+        QCOMPARE(loadSpy.at(1).at(0).toBool(), false);
+
+        clickItem(v.view.get(), limits);
+        QCOMPARE(limitsSpy.count(), 1);
+    }
+
+    void buildButtonFollowsCanBuild() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* build = findItem(v.root, "ProcessingCompileButton");
+        QVERIFY(build);
+        QCOMPARE(build->property("glyph").toString(), QStringLiteral("wrench"));
+        QCOMPARE(build->property("tooltip").toString(), QStringLiteral("Build in Script Editor"));
+        QVERIFY(!build->property("enabled").toBool()); // no environment yet
+
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((scratch.path() + QStringLiteral("/scratch")).toStdString());
+        v.setSource("auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n");
+        QTRY_VERIFY(build->property("enabled").toBool());
+
+        BuildWatcher watcher;
+        watcher.watch(v.model);
+        clickItem(v.view.get(), build);
+        QTRY_VERIFY(v.model->building());
+        QTRY_VERIFY(!build->property("enabled").toBool());
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QTRY_VERIFY(!build->property("enabled").toBool()); // clean again
+    }
+
+    void documentComboAndDelete() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* combo = findItem(v.root, "ProcessingScriptComboBox");
+        QQuickItem* add = findItem(v.root, "ProcessingTabAddBtn");
+        QQuickItem* remove = findItem(v.root, "ProcessingTabDeleteBtn");
+        QVERIFY(combo && add && remove);
+        QCOMPARE(combo->property("count").toInt(), 1);
+        QCOMPARE(comboText(combo, 0), QStringLiteral("Untitled"));
+        QVERIFY(!remove->property("enabled").toBool()); // one document: refused
+
+        clickItem(v.view.get(), add);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.model->documents().size(), 2);
+        QCOMPARE(v.model->currentIndex(), 1);
+        QCOMPARE(combo->property("count").toInt(), 2);
+        QCOMPARE(comboText(combo, 1), QStringLiteral("Untitled 2"));
+        QVERIFY(remove->property("enabled").toBool());
+
+        // The modified marker follows the document title.
+        v.setSource("changed\n");
+        QCOMPARE(comboText(combo, 1), QStringLiteral("Untitled 2*"));
+
+        // Activating another entry switches the presented document.
+        QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 0)));
+        QTRY_COMPARE(v.model->currentIndex(), 0);
+        QTRY_COMPARE(combo->property("currentIndex").toInt(), 0);
+        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Native Image Script Template\n")));
+        QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 1)));
+        QTRY_COMPARE(v.model->currentIndex(), 1);
+        QCOMPARE(v.bridge->coreText(), QStringLiteral("changed\n"));
+
+        clickItem(v.view.get(), remove);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.model->documents().size(), 1);
+        QCOMPARE(v.model->currentIndex(), 0);
+        QVERIFY(!remove->property("enabled").toBool());
+        QCOMPARE(combo->property("count").toInt(), 1);
+    }
+
+    void tabsSwitchPages() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* tabs = findItem(v.root, "ProcessingViewTabs");
+        QQuickItem* pages = findItem(v.root, "ProcessingViewPages");
+        QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
+        QQuickItem* codePage = findItem(v.root, "ProcessingEditorContainer");
+        QQuickItem* parameterPage = findItem(v.root, "ProcessingParameterPage");
+        QVERIFY(tabs && pages && frame && codePage && parameterPage);
+        // Explicitly left-aligned inside the one surface frame.
+        QCOMPARE(tabs->x(), qreal(0));
+        QVERIFY(tabs->width() < frame->width());
+        QCOMPARE(tabs->property("currentValue").toString(), QStringLiteral("code"));
+        QCOMPARE(pages->property("currentIndex").toInt(), 0);
+        QVERIFY(codePage->property("visible").toBool());
+        QVERIFY(!parameterPage->property("visible").toBool());
+
+        v.activateTab(QStringLiteral("parameters"));
+        QCOMPARE(tabs->property("currentValue").toString(), QStringLiteral("parameters"));
+        QCOMPARE(pages->property("currentIndex").toInt(), 1);
+        QVERIFY(parameterPage->property("visible").toBool());
+        QVERIFY(!codePage->property("visible").toBool());
+
+        v.activateTab(QStringLiteral("code"));
+        QCOMPARE(pages->property("currentIndex").toInt(), 0);
+        QVERIFY(codePage->property("visible").toBool());
+    }
+
+    void statusBarCaretSaveAndClangd() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* cursorLabel = findItem(v.root, "EditorStatusCursorPos");
+        QQuickItem* fileTypeLabel = findItem(v.root, "EditorStatusFileType");
+        QQuickItem* saveLabel = findItem(v.root, "EditorStatusSaveStatus");
+        QQuickItem* clangdLabel = findItem(v.root, "EditorStatusClangd");
+        QQuickItem* statusBar = findItem(v.root, "EditorStatusBar");
+        QVERIFY(cursorLabel && fileTypeLabel && saveLabel && clangdLabel && statusBar);
+        QCOMPARE(statusBar->height(), qreal(22));
+        QCOMPARE(fileTypeLabel->property("text").toString(), QStringLiteral("C++"));
+        QCOMPARE(clangdLabel->property("text").toString(), QStringLiteral("clangd"));
+        QCOMPARE(v.bridge->languageState(), QString());
+
+        v.setSource("ab\ncde\nf\n");
+        v.edit->setProperty("cursorPosition", 4);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(cursorLabel->property("text").toString(), QStringLiteral("Ln 2, Col 2"));
+        v.edit->setProperty("cursorPosition", 7);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(cursorLabel->property("text").toString(), QStringLiteral("Ln 3, Col 1"));
+
+        QTRY_COMPARE(saveLabel->property("text").toString(), QStringLiteral("Modified"));
+        QVERIFY(v.model->saveCurrent(dir.filePath(QStringLiteral("status.pgscript")))
+                    .value(QStringLiteral("ok"))
+                    .toBool());
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(saveLabel->property("text").toString(), QStringLiteral("Saved"));
+
+        // A (never started) client publishes its state through the bridge.
+        LanguageClient client(v.bridge, builder::engine::LanguageService::Options{});
+        v.bridge->setLanguageClient(&client);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.bridge->languageState(), QStringLiteral("Offline"));
+        QTRY_COMPARE(clangdLabel->property("text").toString(), QStringLiteral("clangd: Offline"));
+        v.bridge->setLanguageClient(nullptr);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.bridge->languageState(), QString());
+        QTRY_COMPARE(clangdLabel->property("text").toString(), QStringLiteral("clangd"));
+    }
+
+    void saveAndOpenErrorsAreReported() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        capturedErrorCount_ = 0;
+        QVERIFY(QObject::connect(v.root, SIGNAL(errorOccurred(QString, QString)), this,
+                                 SLOT(captureErrorOccurred(QString, QString))));
+
+        // Open error through the host-facing helper.
+        bool opened = true;
+        QVERIFY(QMetaObject::invokeMethod(v.root, "openScriptFile", Qt::DirectConnection,
+                                          Q_RETURN_ARG(bool, opened),
+                                          Q_ARG(QString, dir.filePath(QStringLiteral("missing.pgscript")))));
+        QVERIFY(!opened);
+        QCOMPARE(capturedErrorCount_, 1);
+        QCOMPARE(capturedErrorTitle_, QStringLiteral("Load Error"));
+        QVERIFY(!capturedErrorMessage_.isEmpty());
+
+        // Untitled save asks the host for a path: no error is reported.
+        QVERIFY(QMetaObject::invokeMethod(v.root, "saveCurrentDocument"));
+        QCoreApplication::processEvents();
+        QCOMPARE(capturedErrorCount_, 1);
+
+        // A failing save (destination directory gone) reports its error.
+        const QString subDir = dir.filePath(QStringLiteral("sub"));
+        QVERIFY(QDir().mkpath(subDir));
+        const QString path = subDir + QStringLiteral("/doc.pgscript");
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Text));
+            QVERIFY(file.write("saved text\n") > 0);
+        }
+        QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        v.setSource("modified text\n");
+        QVERIFY(QDir(subDir).removeRecursively());
+        QVERIFY(QMetaObject::invokeMethod(v.root, "saveCurrentDocument"));
+        QCoreApplication::processEvents();
+        QCOMPARE(capturedErrorCount_, 2);
+        QCOMPARE(capturedErrorTitle_, QStringLiteral("Save Error"));
+        QVERIFY(!capturedErrorMessage_.isEmpty());
+    }
+
+    void emptyParametersState() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* label = findItem(v.root, "ProcessingParamEmpty");
+        QQuickItem* repeater = findItem(v.root, "parameterRepeater");
+        QVERIFY(label && repeater);
+        QCOMPARE(repeater->property("count").toInt(), 0);
+        v.activateTab(QStringLiteral("parameters"));
+        QVERIFY(label->property("visible").toBool());
+        QCOMPARE(label->property("text").toString(),
+                 QStringLiteral("Build a script to edit its interactive parameters."));
+        QCOMPARE(label->property("color").value<QColor>(),
+                 Playground::UI::themePalette().value(QStringLiteral("secondaryText")));
+    }
+
+    void consoleRevealColorsAndDoubleClick() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((scratch.path() + QStringLiteral("/scratch")).toStdString());
+        v.setSource("// first\nundefinedProbe;\n");
+
+        QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
+        QQuickItem* consoleList = findItem(v.root, "ProcessingConsoleLog");
+        QVERIFY(consolePane && consoleList);
+        QCOMPARE(v.root->property("consoleCollapsed").toBool(), true);
+        QCOMPARE(consolePane->height(), qreal(0));
+
+        BuildWatcher watcher;
+        watcher.watch(v.model);
+        clickItem(v.view.get(), findItem(v.root, "ProcessingCompileButton"));
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Failed);
+        QCoreApplication::processEvents();
+
+        // Revealed on the first build at about 100 px.
+        QTRY_VERIFY(!v.root->property("consoleCollapsed").toBool());
+        QTRY_VERIFY(consolePane->height() > 70 && consolePane->height() < 150);
+
+        QQuickItem* errorRow = nullptr;
+        QQuickItem* errorText = nullptr;
+        QQuickItem* commandText = nullptr;
+        QList<QQuickItem*> rows;
+        collectVisualByObjectName(consoleList, QStringLiteral("consoleRow"), rows);
+        for (QQuickItem* row : rows) {
+            QList<QQuickItem*> texts;
+            collectVisualByObjectName(row, QStringLiteral("consoleRowText"), texts);
+            QQuickItem* text = texts.isEmpty() ? nullptr : texts.first();
+            if (!text) {
+                continue;
+            }
+            if (row->property("rowStyle").toString() == QStringLiteral("command")) {
+                commandText = text;
+            }
+            if (row->property("rowStyle").toString() == QStringLiteral("error")
+                && row->property("rowLine").toInt() == 2) {
+                errorRow = row;
+                errorText = text;
+            }
+        }
+        QVERIFY2(errorRow && errorText, "no visible error console row for script line 2");
+        QVERIFY(commandText);
+        const QColor errorTextColor = Playground::UI::themePalette().value(QStringLiteral("errorText"));
+        const QColor secondaryColor = Playground::UI::themePalette().value(QStringLiteral("secondaryText"));
+        QCOMPARE(errorText->property("color").value<QColor>(), errorTextColor);
+        QCOMPARE(commandText->property("color").value<QColor>(), secondaryColor);
+        QCOMPARE(errorRow->property("rowFontFamily").toString(),
+                 v.root->property("theme").value<QObject*>()->property("fonts").toMap().value(
+                     QStringLiteral("FONT_MONO")).toString());
+        // 12 px horizontal padding (the SPACE_CONTENT token), none vertical.
+        const qreal padding =
+            v.root->property("theme").value<QObject*>()->property("metrics").toMap().value(
+                QStringLiteral("SPACE_CONTENT")).toDouble();
+        QCOMPARE(errorText->x(), padding);
+        QCOMPARE(errorRow->height(), errorText->property("implicitHeight").toDouble());
+
+        // Double-click reveals the referenced line and focuses the editor.
+        v.edit->setProperty("cursorPosition", 0);
+        QCoreApplication::processEvents();
+        const QPoint scene = errorRow->mapToScene(
+            QPointF(errorRow->width() / 2.0, errorRow->height() / 2.0)).toPoint();
+        QTest::mouseDClick(v.view.get(), Qt::LeftButton, Qt::NoModifier, scene);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.edit->property("cursorPosition").toInt(), 9);
+        QVERIFY(v.edit->hasActiveFocus());
+    }
+
+    void parametersGrid() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((scratch.path() + QStringLiteral("/scratch")).toStdString());
+        v.setSource("bool flag = true; // @interactive\n"
+                    "int gain = 5; // @interactive-range(0, 10)\n"
+                    "double ratio = 0.5; // @interactive-range(0.25, 1.5)\n"
+                    "auto img = get().image();\n"
+                    "if (img.isValid()) {\n    show(img);\n}\n");
+
+        BuildWatcher watcher;
+        watcher.watch(v.model);
+        v.model->build();
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(v.model->parameters().size(), 3);
+
+        v.activateTab(QStringLiteral("parameters"));
+        QTest::qWait(100);
+        QQuickItem* repeater = findItem(v.root, "parameterRepeater");
+        QVERIFY(repeater);
+        QTRY_COMPARE(repeater->property("count").toInt(), 3);
+        QVERIFY(!findItem(v.root, "ProcessingParamEmpty")->property("visible").toBool());
+
+        QSignalSpy requested(v.model, &ScriptEditorModel::parameterValueRequested);
+
+        // Bool: the CheckBox shows the display name; toggling reaches the model.
+        QQuickItem* checkbox = parameterControl(v, QStringLiteral("flag"), "ProcessingParamCheckBox");
+        QVERIFY2(checkbox, "no CheckBox for the bool parameter");
+        QCOMPARE(checkbox->property("text").toString(), QStringLiteral("flag"));
+        QCOMPARE(checkbox->property("checkState").toInt(), static_cast<int>(Qt::Checked));
+        QVERIFY(QMetaObject::invokeMethod(checkbox, "activate"));
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 0.0);
+        QTRY_COMPARE(checkbox->property("checkState").toInt(), static_cast<int>(Qt::Unchecked));
+        QCOMPARE(requested.count(), 1);
+        QCOMPARE(requested.at(0).at(0).toInt(), 0);
+        QCOMPARE(requested.at(0).at(1).toDouble(), 0.0);
+
+        // Numeric int: label + NumericField (int mode) + slider, clamped.
+        QQuickItem* field = parameterControl(v, QStringLiteral("gain"), "ProcessingParamSpinBox");
+        QQuickItem* slider = parameterControl(v, QStringLiteral("gain"), "ProcessingParamSlider");
+        QVERIFY2(field && slider, "no NumericField/slider for the int parameter");
+        QCOMPARE(field->property("valueText").toString(), QStringLiteral("5"));
+        QCOMPARE(field->property("intMode").toBool(), true);
+        QCOMPARE(field->property("minimumText").toString(), QStringLiteral("0"));
+        QCOMPARE(field->property("maximumText").toString(), QStringLiteral("10"));
+        QCOMPARE(slider->property("value").toDouble(), 5.0);
+        QCOMPARE(slider->property("minimum").toDouble(), 0.0);
+        QCOMPARE(slider->property("maximum").toDouble(), 10.0);
+        QCOMPARE(slider->property("decimals").toInt(), 0);
+
+        QVERIFY(QObject::connect(slider, SIGNAL(valueRequested(double)), this,
+                                 SLOT(captureSliderValue(double))));
+        QVERIFY(QMetaObject::invokeMethod(slider, "requestValue", Q_ARG(double, 99.0)));
+        QCoreApplication::processEvents();
+        // The slider itself clamps (the model would clamp a second time).
+        QCOMPARE(capturedSliderValue_, 10.0);
+        QTRY_COMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 10.0);
+        QCOMPARE(requested.at(requested.count() - 1).at(1).toDouble(), 10.0);
+
+        slider->forceActiveFocus();
+        QVERIFY(slider->hasActiveFocus());
+        QTest::keyClick(v.view.get(), Qt::Key_Left);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 9.0);
+        QTest::keyClick(v.view.get(), Qt::Key_PageUp); // +10 steps, clamped
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 10.0);
+
+        // NumericField commits reach the model; out-of-range drafts revert.
+        field->setProperty("text", QStringLiteral("7"));
+        field->setProperty("editing", true);
+        QVERIFY(QMetaObject::invokeMethod(field, "commit"));
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 7.0);
+        field->setProperty("text", QStringLiteral("99"));
+        field->setProperty("editing", true);
+        QVERIFY(QMetaObject::invokeMethod(field, "commit"));
+        QCoreApplication::processEvents();
+        QCOMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 7.0);
+
+        // Decimal parameter: slider steps follow its decimals.
+        QQuickItem* ratioSlider = parameterControl(v, QStringLiteral("ratio"), "ProcessingParamSlider");
+        QVERIFY(ratioSlider);
+        QCOMPARE(ratioSlider->property("decimals").toInt(), 2);
+        QVERIFY(QMetaObject::invokeMethod(ratioSlider, "requestValue", Q_ARG(double, 0.876)));
+        QCoreApplication::processEvents();
+        const double ratio = v.model->parameters().at(2).toMap().value(QStringLiteral("value")).toDouble();
+        QVERIFY2(std::abs(ratio - 0.88) < 1e-9, qPrintable(QStringLiteral("ratio=%1").arg(ratio)));
+    }
+
+    void themeChangeUpdatesViewAndSlider() {
+        // The script editor surface follows a live palette change.
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
+        QVERIFY(frame);
+        const QColor factorySurface = Playground::UI::themePalette().value(QStringLiteral("surface"));
+        QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+        const QColor patchedSurface(QStringLiteral("#123456"));
+        QVERIFY(Playground::UI::setThemePalette({{QStringLiteral("surface"), patchedSurface}}));
+        QTRY_COMPARE(frame->property("color").value<QColor>(), patchedSurface);
+        Playground::UI::resetThemePalette();
+        QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+
+        // The parameter slider follows live track/fill/handle role changes.
+        QQuickView sliderView;
+        sliderView.engine()->addImportPath(QStringLiteral(":/qt/qml"));
+        sliderView.setResizeMode(QQuickView::SizeRootObjectToView);
+        sliderView.loadFromModule(QStringLiteral("Builder.Editor"), QStringLiteral("ParameterSlider"));
+        QVERIFY2(sliderView.status() == QQuickView::Ready, "ParameterSlider failed to load");
+        sliderView.resize(300, 48);
+        sliderView.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&sliderView));
+        QObject* slider = sliderView.rootObject();
+        QVERIFY(slider);
+        slider->setProperty("minimum", 0.0);
+        slider->setProperty("maximum", 10.0);
+        slider->setProperty("value", 5.0);
+        QCoreApplication::processEvents();
+        QObject* track = slider->property("track").value<QObject*>();
+        QObject* fill = slider->property("fill").value<QObject*>();
+        QObject* handle = slider->property("handle").value<QObject*>();
+        QVERIFY(track && fill && handle);
+        const auto palette = Playground::UI::themePalette();
+        QTRY_COMPARE(track->property("color").value<QColor>(),
+                     palette.value(QStringLiteral("progressTrack")));
+        QTRY_COMPARE(fill->property("color").value<QColor>(),
+                     palette.value(QStringLiteral("progressFill")));
+        QTRY_COMPARE(slider->property("handleBorderColor").value<QColor>(),
+                     palette.value(QStringLiteral("controlBorder")));
+
+        const QColor patchedTrack(QStringLiteral("#aa1001"));
+        const QColor patchedFill(QStringLiteral("#aa1002"));
+        const QColor patchedBorder(QStringLiteral("#aa1003"));
+        QVERIFY(Playground::UI::setThemePalette({{QStringLiteral("progressTrack"), patchedTrack},
+                                                 {QStringLiteral("progressFill"), patchedFill},
+                                                 {QStringLiteral("controlBorder"), patchedBorder}}));
+        QTRY_COMPARE(track->property("color").value<QColor>(), patchedTrack);
+        QTRY_COMPARE(fill->property("color").value<QColor>(), patchedFill);
+        QTRY_COMPARE(slider->property("handleBorderColor").value<QColor>(), patchedBorder);
+        Playground::UI::resetThemePalette();
+    }
+
+    void renderScreenshot() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QCoreApplication::processEvents();
+        QTest::qWait(200);
+        const QImage image = v.view->grabWindow();
+        if (image.isNull()) {
+            QSKIP("offscreen grabWindow returned no image");
+        }
+        const QString path = QStringLiteral("/private/tmp/builder-script-editor-view.png");
+        if (!image.save(path)) {
+            QSKIP("could not write the screenshot under /private/tmp");
+        }
+        qDebug() << "ScriptEditorView screenshot:" << path;
+    }
+};
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    ScriptEditorViewTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "script_editor_view_tests.moc"
