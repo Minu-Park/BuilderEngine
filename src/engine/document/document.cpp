@@ -113,10 +113,47 @@ bool hasCloserAfterLine(std::string_view text, const TextLineBounds& line, std::
     return false;
 }
 
-// Legacy expandBlockMarker on a simulated text: at the end of a standalone
-// opener line, insert a body line, plus the closer when none follows yet.
-bool expandMarkerInText(std::string& work, size_t& caret, std::string_view opener,
+// Line-local working copy for the composite commands below. `work` holds the
+// content of document lines [firstLine, lastLine] (without the last line's
+// break), starting at document byte `base`. Commands rewrite only this
+// window, so their cost is bounded by the touched lines, not the document
+// (#1053 §7). Lines after the window are read through the document's line
+// index only when a block-marker closer must be looked up (as the legacy
+// editor did).
+struct TextWindow {
+    const Document* doc = nullptr;
+    size_t base = 0;
+    size_t originalLength = 0;
+    size_t lastLine = 0;
+    std::string work;
+
+    bool closerFollowsWindow(std::string_view closer) const {
+        for (size_t line = lastLine + 1; line < doc->lineCount(); ++line) {
+            if (trimAsciiWhitespace(doc->lineTextView(line)) == closer) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+
+TextWindow makeWindow(const Document& doc, size_t from, size_t to) {
+    TextWindow window;
+    window.doc = &doc;
+    const size_t firstLine = doc.lineForByteOffset(std::min(from, to));
+    window.lastLine = doc.lineForByteOffset(std::max(from, to));
+    window.base = doc.lineInfo(firstLine).byteStart;
+    const size_t end = doc.lineInfo(window.lastLine).byteEnd;
+    window.originalLength = end - window.base;
+    window.work.assign(doc.textView().substr(window.base, window.originalLength));
+    return window;
+}
+
+// Legacy expandBlockMarker on the window: at the end of a standalone opener
+// line, insert a body line, plus the closer when none follows yet.
+bool expandMarkerInText(TextWindow& window, size_t& caret, std::string_view opener,
                         const EditingDialect& dialect, std::string_view lineBreak) {
+    std::string& work = window.work;
     if (opener.empty()) {
         return false;
     }
@@ -139,7 +176,7 @@ bool expandMarkerInText(std::string& work, size_t& caret, std::string_view opene
     insertion += lineBreak;
     insertion += baseIndent;
     const size_t bodyPos = caret + insertion.size();
-    if (!hasCloserAfterLine(work, bounds, closer)) {
+    if (!hasCloserAfterLine(work, bounds, closer) && !window.closerFollowsWindow(closer)) {
         insertion += lineBreak;
         insertion += baseIndent;
         insertion += closer;
@@ -152,7 +189,8 @@ bool expandMarkerInText(std::string& work, size_t& caret, std::string_view opene
 // Legacy moveDirectiveIntoComment on a simulated text. Returns true when a
 // separator was inserted; the caret then lands after the directive's
 // argument prefix when present, else at the line end.
-bool moveDirectiveInText(std::string& work, size_t& caret, const EditingDialect& dialect) {
+bool moveDirectiveInText(TextWindow& window, size_t& caret, const EditingDialect& dialect) {
+    std::string& work = window.work;
     const TextLineBounds bounds = findLineBounds(work, caret);
     const std::string_view line =
         std::string_view(work).substr(bounds.start, bounds.contentEnd - bounds.start);
@@ -260,6 +298,25 @@ SingleReplacement computeSingleReplacement(std::string_view original, std::strin
     result.end = original.size() - suffix;
     result.replacement.assign(modified.substr(prefix, modified.size() - prefix - suffix));
     return result;
+}
+
+// The single edit turning the window's original text into its rewritten
+// text, in document coordinates.
+Edit windowEdit(const TextWindow& window, DocumentVersion expected, Selection before, size_t caret) {
+    const std::string_view original =
+        window.doc->textView().substr(window.base, window.originalLength);
+    const SingleReplacement replacement = computeSingleReplacement(original, window.work);
+    Edit req;
+    req.expected = expected;
+    req.range = ByteRange{window.base + replacement.start, window.base + replacement.end};
+    req.replacementUtf8 = replacement.replacement;
+    req.selectionBefore = before;
+    req.selectionAfter = Selection{window.base + caret, window.base + caret};
+    return req;
+}
+
+bool windowChanged(const TextWindow& window) {
+    return window.doc->textView().substr(window.base, window.originalLength) != window.work;
 }
 
 bool containsLineBreakChar(std::string_view s) noexcept {
@@ -950,17 +1007,10 @@ Result<EditOutcome> Document::cmdEnter(DocumentVersion expected, Selection selec
         const std::string_view lineText = lineTextView(lineIdx);
         const std::string_view trimmed = trimAsciiWhitespace(lineText);
         if (pos == info.byteEnd && !dialect().closerFor(trimmed).empty()) {
-            std::string work(text_);
-            size_t caret = pos;
-            if (expandMarkerInText(work, caret, trimmed, dialect(), lineBreak)) {
-                const SingleReplacement replacement = computeSingleReplacement(text_, work);
-                Edit req;
-                req.expected = expected;
-                req.range = ByteRange{replacement.start, replacement.end};
-                req.replacementUtf8 = replacement.replacement;
-                req.selectionBefore = selection;
-                req.selectionAfter = Selection{caret, caret};
-                return edit(req);
+            TextWindow window = makeWindow(*this, pos, pos);
+            size_t caret = pos - window.base;
+            if (expandMarkerInText(window, caret, trimmed, dialect(), lineBreak)) {
+                return edit(windowEdit(window, expected, selection, caret));
             }
         }
     }
@@ -1205,12 +1255,13 @@ Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected, Sele
         replaceEnd = caretPos;
     }
 
-    std::string work(text_);
-    work.replace(replaceStart, replaceEnd - replaceStart, insertText.data(), insertText.size());
-    size_t caret = replaceStart + insertText.size();
+    TextWindow window = makeWindow(*this, replaceStart, std::max(replaceEnd, selection.cursor));
+    window.work.replace(replaceStart - window.base, replaceEnd - replaceStart, insertText.data(),
+                        insertText.size());
+    size_t caret = replaceStart - window.base + insertText.size();
 
     const std::string lineBreak(defaultLineBreak());
-    const bool markerExpanded = expandMarkerInText(work, caret, insertText, dialect(), lineBreak);
+    const bool markerExpanded = expandMarkerInText(window, caret, insertText, dialect(), lineBreak);
 
     bool requestSignatureHelp = false;
     if (!markerExpanded && insertText.size() >= 2
@@ -1221,7 +1272,7 @@ Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected, Sele
     }
 
     if (startsWithDirectiveToken(insertText, dialect())) {
-        (void)moveDirectiveInText(work, caret, dialect());
+        (void)moveDirectiveInText(window, caret, dialect());
     }
 
     std::optional<PendingExpansion> expansion;
@@ -1229,12 +1280,12 @@ Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected, Sele
         if (!directive.token.empty() && !directive.tabExpansion.empty()
             && insertText == directive.token) {
             expansion = PendingExpansion{directive.tabExpansion, directive.tabExpansionCursorOffset,
-                                         caret, 0};
+                                         window.base + caret, 0};
             break;
         }
     }
 
-    const bool changed = work != text_;
+    const bool changed = windowChanged(window);
     if (expansion.has_value()) {
         expansion->revision = changed ? revision_ + 1 : revision_;
     }
@@ -1246,20 +1297,12 @@ Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected, Sele
     if (!changed) {
         EditOutcome outcome;
         outcome.version = version();
-        outcome.selectionAfter = Selection{caret, caret};
+        outcome.selectionAfter = Selection{window.base + caret, window.base + caret};
         outcome.utf16SelectionAfter = byteSelectionToUtf16(outcome.selectionAfter);
         outcome.changed = false;
         return Result<EditOutcome>::ok(std::move(outcome));
     }
-
-    const SingleReplacement replacement = computeSingleReplacement(text_, work);
-    Edit req;
-    req.expected = expected;
-    req.range = ByteRange{replacement.start, replacement.end};
-    req.replacementUtf8 = replacement.replacement;
-    req.selectionBefore = selection;
-    req.selectionAfter = Selection{caret, caret};
-    return edit(req);
+    return edit(windowEdit(window, expected, selection, caret));
 }
 
 Result<EditOutcome> Document::cmdMoveDirectiveIntoComment(DocumentVersion expected, Selection selection) {
@@ -1273,9 +1316,9 @@ Result<EditOutcome> Document::cmdMoveDirectiveIntoComment(DocumentVersion expect
             "Selection out of bounds",
         });
     }
-    std::string work(text_);
-    size_t caret = selection.cursor;
-    if (!moveDirectiveInText(work, caret, dialect())) {
+    TextWindow window = makeWindow(*this, selection.cursor, selection.cursor);
+    size_t caret = selection.cursor - window.base;
+    if (!moveDirectiveInText(window, caret, dialect())) {
         EditOutcome outcome;
         outcome.version = version();
         outcome.selectionAfter = selection;
@@ -1283,14 +1326,7 @@ Result<EditOutcome> Document::cmdMoveDirectiveIntoComment(DocumentVersion expect
         outcome.changed = false;
         return Result<EditOutcome>::ok(std::move(outcome));
     }
-    const SingleReplacement replacement = computeSingleReplacement(text_, work);
-    Edit req;
-    req.expected = expected;
-    req.range = ByteRange{replacement.start, replacement.end};
-    req.replacementUtf8 = replacement.replacement;
-    req.selectionBefore = selection;
-    req.selectionAfter = Selection{caret, caret};
-    return edit(req);
+    return edit(windowEdit(window, expected, selection, caret));
 }
 
 Result<EditOutcome> Document::cmdApplyExpansion(DocumentVersion expected, Selection selection,
@@ -1313,9 +1349,10 @@ Result<EditOutcome> Document::cmdApplyExpansion(DocumentVersion expected, Select
             "Stale revision",
         });
     }
-    std::string work(text_);
-    work.insert(expansion.caret, expansion.text);
-    size_t caret = expansion.caret + expansion.text.size();
+    TextWindow window = makeWindow(*this, expansion.caret, expansion.caret);
+    std::string& work = window.work;
+    work.insert(expansion.caret - window.base, expansion.text);
+    size_t caret = expansion.caret - window.base + expansion.text.size();
     if (expansion.cursorOffset > 0) {
         for (int i = 0; i < expansion.cursorOffset && caret < work.size(); ++i) {
             caret += detail::decodeUtf8CodePoint(work, caret).byteLength;
@@ -1325,24 +1362,17 @@ Result<EditOutcome> Document::cmdApplyExpansion(DocumentVersion expected, Select
             caret = detail::previousCodePointStart(work, caret);
         }
     }
-    (void)moveDirectiveInText(work, caret, dialect());
+    (void)moveDirectiveInText(window, caret, dialect());
 
-    if (work == text_) {
+    if (!windowChanged(window)) {
         EditOutcome outcome;
         outcome.version = version();
-        outcome.selectionAfter = Selection{caret, caret};
+        outcome.selectionAfter = Selection{window.base + caret, window.base + caret};
         outcome.utf16SelectionAfter = byteSelectionToUtf16(outcome.selectionAfter);
         outcome.changed = false;
         return Result<EditOutcome>::ok(std::move(outcome));
     }
-    const SingleReplacement replacement = computeSingleReplacement(text_, work);
-    Edit req;
-    req.expected = expected;
-    req.range = ByteRange{replacement.start, replacement.end};
-    req.replacementUtf8 = replacement.replacement;
-    req.selectionBefore = selection;
-    req.selectionAfter = Selection{caret, caret};
-    return edit(req);
+    return edit(windowEdit(window, expected, selection, caret));
 }
 
 Result<EditOutcome> Document::undo(DocumentVersion expected) {
