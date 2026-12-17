@@ -1,8 +1,10 @@
 # Forbidden-dependency policy (Minu-Park/Playground#1053 §2).
 #   ALL : no Qt at all (document/language core, contracts)
 #   GUI : no Qt GUI/Widgets/Quick/QML (Engine aggregate)
-# Every policy also forbids Playground application/session code, the
-# GraphicsViewer, VTK, the BuilderEditor and the legacy CodeEditor widget.
+#   EDITOR : Qt Quick presentation; no Qt Widgets and no PlaygroundUI link
+#            (the host owns the single Playground.UI plugin) (BuilderEditor)
+# Every policy also forbids Playground targets, the GraphicsViewer, VTK and
+# the legacy CodeEditor widget; ALL and GUI also forbid the BuilderEditor.
 # Checked once all targets exist, over the transitive
 # LINK_LIBRARIES/INTERFACE_LINK_LIBRARIES closure.
 
@@ -38,11 +40,15 @@ function(_builder_engine_check target level)
     _builder_engine_collect(${target} deps)
     # Patterns live here: the deferred call runs in the top-level directory
     # scope, where variables of this file's including directory are not set.
-    set(patterns "^Playground" "GraphicsViewer" "^VTK::" "^vtk" "BuilderEngineEditor" "^BuilderEngine::Editor$" "^CodeEditor(::|$)")
+    set(patterns "^Playground" "GraphicsViewer" "^VTK::" "^vtk" "^CodeEditor(::|$)")
+    set(editor_patterns "BuilderEngineEditor" "^BuilderEngine::Editor$")
     if(level STREQUAL "ALL")
-        list(APPEND patterns "^Qt6?::")
+        list(APPEND patterns ${editor_patterns} "^Qt6?::")
     elseif(level STREQUAL "GUI")
-        list(APPEND patterns "^Qt6?::(Gui|Widgets|Quick|Qml|QuickWidgets|QuickControls2|OpenGL|OpenGLWidgets)$")
+        list(APPEND patterns ${editor_patterns}
+            "^Qt6?::(Gui|Widgets|Quick|Qml|QuickWidgets|QuickControls2|OpenGL|OpenGLWidgets)$")
+    elseif(level STREQUAL "EDITOR")
+        list(APPEND patterns "^Qt6?::(Widgets|QuickWidgets|OpenGLWidgets)$")
     else()
         message(FATAL_ERROR "Unknown dependency policy level '${level}'")
     endif()

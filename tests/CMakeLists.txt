@@ -93,11 +93,23 @@ add_test(NAME policy_sources_qt_free
             -P ${CMAKE_CURRENT_SOURCE_DIR}/policy/CheckQtFreeSources.cmake)
 
 # The dependency policy rejects a forbidden link at configure time.
-add_test(NAME policy_rejects_gui_link
-    COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/policy-violation
-            -DQT_DIR=${Qt6_DIR}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/policy/ExpectPolicyViolation.cmake)
+function(builder_engine_add_policy_violation name violation expected)
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_COMMAND} -DSOURCE=${PROJECT_SOURCE_DIR}
+                -DWORK=${CMAKE_CURRENT_BINARY_DIR}/policy-${violation}
+                -DVIOLATION=${violation}
+                "-DEXPECTED=${expected}"
+                "-DPREFIX_PATH=${CMAKE_PREFIX_PATH}" -DQT_DIR=${Qt6_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/policy/ExpectPolicyViolation.cmake)
+endfunction()
+builder_engine_add_policy_violation(policy_rejects_gui_link engine-gui
+    "Dependency policy \\(GUI\\): BuilderEngineEngine must not depend on Qt6::Gui")
+if(BUILDER_ENGINE_BUILD_EDITOR)
+    builder_engine_add_policy_violation(policy_rejects_editor_widgets editor-widgets
+        "Dependency policy \\(EDITOR\\): BuilderEngineEditor must not depend on Qt6::Widgets")
+    builder_engine_add_policy_violation(policy_rejects_editor_sdk_link editor-sdk
+        "Dependency policy \\(EDITOR\\): BuilderEngineEditor must not depend on Playground::UIQml")
+endif()
 
 # Relocated install consumed by a fresh project without source or build tree.
 add_test(NAME installed_consumer
@@ -110,3 +122,7 @@ add_test(NAME installed_consumer
             -DCONSUMER=${CMAKE_CURRENT_SOURCE_DIR}/consumer
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunInstalledConsumer.cmake)
 set_tests_properties(installed_consumer PROPERTIES TIMEOUT 600)
+
+if(BUILDER_ENGINE_BUILD_EDITOR)
+    add_subdirectory(editor)
+endif()
