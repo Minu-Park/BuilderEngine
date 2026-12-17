@@ -3,6 +3,8 @@ import Builder.Editor
 import Playground.UI 1.0 as Ui
 
 // Code surface: a TextEdit projection over the native document (Engine).
+// Colors come from the Builder.Editor palette derived from Ui.Theme base
+// roles, so a live theme change recolors without reloading text.
 FocusScope {
     id: root
 
@@ -10,22 +12,43 @@ FocusScope {
     property alias textEdit: edit
     property alias flickable: flick
     property alias gutter: gutter
-    // Exposed read-only presentation handles for the Gate 2 theme-authority
-    // test; behavior is unchanged.
+    property alias decorations: decorations
+    property alias editorPalette: editorPalette
+    // Exposed read-only presentation handles for theme-authority tests.
     property alias background: backgroundRect
     readonly property var theme: Ui.Theme
 
     implicitWidth: 640
     implicitHeight: 480
 
+    CodePalette {
+        id: editorPalette
+        text: Ui.Theme.colors.text
+        secondaryText: Ui.Theme.colors.secondaryText
+        disabledText: Ui.Theme.colors.disabledText
+        surface: Ui.Theme.colors.surface
+        workspace: Ui.Theme.colors.workspace
+        border: Ui.Theme.colors.border
+        selection: Ui.Theme.colors.selection
+        selectionAccent: Ui.Theme.colors.selectionAccent
+        error: Ui.Theme.colors.error
+        errorText: Ui.Theme.colors.errorText
+        warning: Ui.Theme.colors.warning
+        warningText: Ui.Theme.colors.warningText
+        success: Ui.Theme.colors.success
+        hover: Ui.Theme.colors.hover
+        itemHover: Ui.Theme.colors.itemHover
+    }
+
     Rectangle {
         id: backgroundRect
         anchors.fill: parent
-        color: Ui.Theme.colors.surface
+        color: editorPalette.surface
     }
 
     CodeDocumentBridge {
         id: bridge
+        palette: editorPalette
         textDocument: edit.textDocument
         viewportWidth: edit.width - edit.leftPadding - edit.rightPadding
         onSelectionRequested: (anchor, cursor) => {
@@ -42,12 +65,35 @@ FocusScope {
         anchors.left: parent.left
         width: implicitWidth
         textDocument: edit.textDocument
+        documentBridge: bridge
         contentY: flick.contentY
+        caretPosition: edit.cursorPosition
+        readOnly: edit.readOnly
         font: edit.font
-        backgroundColor: Ui.Theme.colors.surface
-        borderColor: Ui.Theme.colors.border
-        lineNumberColor: Ui.Theme.colors.secondaryText
-        continuationColor: Ui.Theme.colors.disabledText
+        backgroundColor: editorPalette.surface
+        borderColor: editorPalette.border
+        lineNumberColor: editorPalette.gutterLineNumber
+        continuationColor: editorPalette.gutterContinuation
+        currentLineColor: editorPalette.gutterCurrent
+        errorColor: editorPalette.errorUnderline
+        errorLineColor: editorPalette.errorLine
+        marker0Background: editorPalette.marker0Line
+        marker1Background: editorPalette.marker1Line
+    }
+
+    // Behind the Flickable: full-width decorations for the visible rows.
+    CodeDecorations {
+        id: decorations
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.left: gutter.right
+        anchors.right: parent.right
+        textDocument: edit.textDocument
+        documentBridge: bridge
+        editorPalette: editorPalette
+        contentY: flick.contentY
+        caretPosition: edit.cursorPosition
+        readOnly: edit.readOnly
     }
 
     Flickable {
@@ -80,9 +126,9 @@ FocusScope {
             textFormat: TextEdit.PlainText
             selectByMouse: true
             persistentSelection: true
-            color: Ui.Theme.colors.text
-            selectionColor: Ui.Theme.colors.selection
-            selectedTextColor: Ui.Theme.colors.text
+            color: editorPalette.text
+            selectionColor: editorPalette.selection
+            selectedTextColor: editorPalette.text
             font.family: Ui.Theme.fonts.FONT_MONO
             font.pixelSize: 13
             tabStopDistance: fontMetrics.advanceWidth(" ") * 4

@@ -172,6 +172,16 @@ public:
     // Multi-line block comment entry state per line (maintained incrementally for tokenizer).
     bool lineStartsInBlockComment(size_t lineIndex) const noexcept;
 
+    // Block-marker region of a line under the dialect (line backgrounds):
+    // the index into dialect().blockMarkers of the marker whose opener or
+    // closer the line is; else of the lowest-indexed marker open at the line
+    // (opened above and not closed yet); else kNoMarker. Maintained
+    // incrementally like the block-comment state: an edit revisits lines only
+    // until the open-marker state at a line start settles, so ordinary typing
+    // costs O(1) lines. setDialect() recomputes it. At most 32 markers count.
+    static constexpr size_t kNoMarker = static_cast<size_t>(-1);
+    size_t lineMarkerRegion(size_t lineIndex) const noexcept;
+
 private:
     struct LineEntry {
         size_t byteStart = 0;
@@ -202,7 +212,12 @@ private:
                                    size_t removedUtf16, std::string_view insertedUtf8,
                                    size_t insertedUtf16, bool mayChangeLines);
     void rebuildBlockCommentStatesFrom(size_t startLine);
+    void rebuildMarkerStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll = false);
     static bool computeLineEndBlockCommentState(std::string_view lineText, bool startsInComment) noexcept;
+    // Test-only access to the incremental marker revisit count (how many
+    // lines the last marker-state rebuild examined). Not part of the public
+    // contract; declared here so tests can prove O(1) revisits on edits.
+    friend size_t markerRevisitsForTest(const Document& document);
 
     DocumentId id_{};
     uint64_t revision_ = 0;
@@ -210,6 +225,10 @@ private:
     size_t utf16Length_ = 0;
     std::vector<LineEntry> lines_;
     std::vector<uint8_t> lineStartsInBlockComment_;
+    // Open-marker bitmask at each line start (bit i: marker i open). At most
+    // 32 markers count; see lineMarkerRegion().
+    std::vector<uint32_t> lineMarkerOpen_;
+    size_t markerRevisits_ = 0;
     std::vector<UndoTransaction> undoStack_;
     std::vector<UndoTransaction> redoStack_;
     std::shared_ptr<const EditingDialect> dialect_;

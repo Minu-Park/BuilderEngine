@@ -1,11 +1,14 @@
 #include "CodeDocumentBridge.h"
 
 #include "CodeHighlighter.h"
+#include "CodePalette.h"
+#include "LanguageClient.h"
 
 #include "builder/script/language.hpp"
 
 #include <QFontMetricsF>
 #include <QKeySequence>
+#include <QSet>
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextDocument>
@@ -36,10 +39,60 @@ bool matchesBinding(QKeySequence::StandardKey standard, const QKeySequence& pres
 CodeDocumentBridge::CodeDocumentBridge(QObject* parent)
     : QObject(parent)
     , dialect_(std::make_shared<const builder::engine::EditingDialect>(builder::script::dialect().editing)) {
+    palette_ = new CodePalette(this);
+    ownsPalette_ = true;
+    connect(palette_.data(), &CodePalette::paletteChanged, this, &CodeDocumentBridge::paletteChanged);
+    memberAccessResolver_ = builder::script::memberAccessResolver();
     slots_.push_back(Slot{createCoreDocument(QString()), {}});
 }
 
 CodeDocumentBridge::~CodeDocumentBridge() = default;
+
+const Document& CodeDocumentBridge::coreDocument() const { return doc(); }
+
+LanguageClient* CodeDocumentBridge::languageClient() const { return languageClient_.data(); }
+
+void CodeDocumentBridge::setPalette(CodePalette* palette) {
+    if (palette_ == palette) {
+        return;
+    }
+    CodePalette* old = palette_.data();
+    const bool owned = ownsPalette_;
+    if (old) {
+        disconnect(old, nullptr, this, nullptr);
+    }
+    palette_ = palette;
+    ownsPalette_ = false;
+    if (owned && old) {
+        delete old;
+    }
+    if (palette_) {
+        connect(palette_, &CodePalette::paletteChanged, this, &CodeDocumentBridge::paletteChanged);
+    }
+    if (highlighter_) {
+        highlighter_->setPalette(palette_.data());
+    }
+    emit paletteChanged();
+}
+
+void CodeDocumentBridge::onPaletteChanged() { emit paletteChanged(); }
+
+void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
+    languageClient_ = client;
+    if (client) {
+        notifyLanguageClient();
+    }
+}
+
+void CodeDocumentBridge::setMemberAccessResolver(builder::engine::MemberAccessResolver resolver) {
+    memberAccessResolver_ = std::move(resolver);
+}
+
+void CodeDocumentBridge::notifyLanguageClient() {
+    if (languageClient_) {
+        languageClient_->onBridgeDocumentChanged();
+    }
+}
 
 Document& CodeDocumentBridge::doc() { return *workspace_.findDocument(slots_[current_].id); }
 const Document& CodeDocumentBridge::doc() const { return *workspace_.findDocument(slots_[current_].id); }
@@ -74,6 +127,8 @@ void CodeDocumentBridge::resetStats() {
     fullLoadCount_ = 0;
     maxForwardedUnits_ = 0;
     indentVisitedBlocks_ = 0;
+    decorationMarkerLines_ = 0;
+    decorationOccurrenceLines_ = 0;
     emit statsChanged();
 }
 
@@ -95,6 +150,7 @@ void CodeDocumentBridge::setTextDocument(QQuickTextDocument* document) {
         connect(view_, &QTextDocument::contentsChange, this, &CodeDocumentBridge::onContentsChange);
         highlighter_ = new CodeHighlighter(view_);
         highlighter_->setDialect(dialect_);
+        highlighter_->setPalette(palette_.data());
         projectFull();
     }
     emit textDocumentChanged();
@@ -150,6 +206,8 @@ bool CodeDocumentBridge::handleKey(int key, int modifiers, const QString& text,
         result = doc().cmdEnter(doc().version(), selection);
     } else if (text == QStringLiteral("}")) {
         result = doc().cmdClosingBrace(doc().version(), selection);
+    } else if (text == QStringLiteral(".") || text == QStringLiteral(">")) {
+        result = doc().cmdMemberAccess(doc().version(), selection, text.at(0).toLatin1(), memberAccessResolver_);
     } else {
         return false;
     }
@@ -185,6 +243,9 @@ void CodeDocumentBridge::applyOutcome(const EditOutcome& outcome, bool moveSelec
         cursor.endEditBlock();
         applying_ = false;
         emit revisionChanged();
+        notifyLanguageClient();
+    } else if (outcome.changed) {
+        notifyLanguageClient();
     }
     if (moveSelection) {
         emit selectionRequested(static_cast<int>(outcome.utf16SelectionAfter.anchor),
@@ -294,6 +355,30 @@ void CodeDocumentBridge::onContentsChange(int position, int charsRemoved, int ch
     markIndentDirty(editStart, editStart + static_cast<int>(inserted.size()));
     emit revisionChanged();
     emit statsChanged();
+    // Ordinary typed text: queued once after the key (legacy keyPressEvent
+    // end), move a directive on the caret line into a trailing comment.
+    directiveCaretUtf16_ = editStart + static_cast<int>(inserted.size());
+    if (!directiveMoveQueued_) {
+        directiveMoveQueued_ = true;
+        QMetaObject::invokeMethod(this, [this] {
+            directiveMoveQueued_ = false;
+            maybeMoveDirective();
+        }, Qt::QueuedConnection);
+    }
+    notifyLanguageClient();
+}
+
+void CodeDocumentBridge::maybeMoveDirective() {
+    if (applying_ || directiveCaretUtf16_ < 0) {
+        return;
+    }
+    Document& d = doc();
+    const size_t caretUtf16 = std::min(static_cast<size_t>(directiveCaretUtf16_), d.utf16Length());
+    const size_t caretByte = std::min(d.utf16ToByte(caretUtf16), d.byteLength());
+    auto result = d.cmdMoveDirectiveIntoComment(d.version(), Selection{caretByte, caretByte});
+    if (result.isOk() && result.value().changed) {
+        applyOutcome(result.value());
+    }
 }
 
 void CodeDocumentBridge::resyncFromView() {
@@ -303,7 +388,9 @@ void CodeDocumentBridge::resyncFromView() {
     edit.expected = d.version();
     edit.range = ByteRange{0, d.byteLength()};
     edit.replacementUtf8 = view_->toPlainText().toStdString();
-    (void)d.edit(edit);
+    if (d.edit(edit).isOk()) {
+        notifyLanguageClient();
+    }
     ++resyncCount_;
     emit revisionChanged();
     emit statsChanged();
@@ -327,13 +414,34 @@ void CodeDocumentBridge::projectFull() {
     ++fullLoadCount_;
     emit revisionChanged();
     emit statsChanged();
+    notifyLanguageClient();
+}
+
+void CodeDocumentBridge::resetPresentationForCurrentSlot() {
+    diagnostics_ = diagnosticsBySlot_[current_];
+    semanticTokens_.clear();
+    if (highlighter_) {
+        std::vector<CodeHighlighter::Range> ranges;
+        ranges.reserve(diagnostics_.size());
+        for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+            ranges.push_back(CodeHighlighter::Range{static_cast<int>(diagnostic.utf16Start),
+                                                    static_cast<int>(diagnostic.utf16End)});
+        }
+        highlighter_->setDiagnostics(std::move(ranges));
+        highlighter_->clearSemanticTokens();
+    }
+    emit diagnosticsChanged();
+    emit semanticTokensChanged();
 }
 
 void CodeDocumentBridge::loadText(const QString& text) {
     const DocumentId old = slots_[current_].id;
     slots_[current_] = Slot{createCoreDocument(text), {}};
     workspace_.removeDocument(old);
+    diagnosticsBySlot_.erase(current_);
+    resetPresentationForCurrentSlot();
     projectFull();
+    notifyLanguageClient();
     emit selectionRequested(0, 0);
 }
 
@@ -349,7 +457,9 @@ void CodeDocumentBridge::switchToDocument(int slot, int selectionStart, int sele
     const size_t anchor = static_cast<size_t>(cursorPosition == selectionStart ? selectionEnd : selectionStart);
     slots_[current_].selection = Utf16Selection{anchor, static_cast<size_t>(cursorPosition)};
     current_ = slot;
+    resetPresentationForCurrentSlot();
     projectFull();
+    notifyLanguageClient();
     emit currentSlotChanged();
     emit selectionRequested(static_cast<int>(slots_[current_].selection.anchor),
                             static_cast<int>(slots_[current_].selection.cursor));
@@ -451,4 +561,246 @@ void CodeDocumentBridge::updateAllIndents() {
     }
     batch.endEditBlock();
     applying_ = false;
+}
+
+int CodeDocumentBridge::markerRegionAtLine(int line) const {
+    if (line < 0 || static_cast<size_t>(line) >= doc().lineCount()) {
+        return -1;
+    }
+    const size_t region = doc().lineMarkerRegion(static_cast<size_t>(line));
+    return region == Document::kNoMarker ? -1 : static_cast<int>(region);
+}
+
+bool CodeDocumentBridge::isErrorLine(int line) const {
+    if (line < 0) {
+        return false;
+    }
+    for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+        if (diagnostic.severity == static_cast<int>(builder::contracts::Severity::Error)
+            && static_cast<int>(doc().lineForUtf16Offset(diagnostic.utf16Start)) == line) {
+            return true;
+        }
+    }
+    return false;
+}
+
+namespace {
+
+QString severityName(int severity) {
+    switch (static_cast<builder::contracts::Severity>(severity)) {
+    case builder::contracts::Severity::Error:
+        return QStringLiteral("error");
+    case builder::contracts::Severity::Warning:
+        return QStringLiteral("warning");
+    case builder::contracts::Severity::Information:
+        return QStringLiteral("information");
+    case builder::contracts::Severity::Hint:
+        return QStringLiteral("hint");
+    }
+    return QStringLiteral("error");
+}
+
+QVariantMap diagnosticMap(const CodeDocumentBridge::DiagnosticPresentation& diagnostic) {
+    return QVariantMap{{QStringLiteral("start"), static_cast<qint64>(diagnostic.utf16Start)},
+                       {QStringLiteral("end"), static_cast<qint64>(diagnostic.utf16End)},
+                       {QStringLiteral("severity"), diagnostic.severity},
+                       {QStringLiteral("severityName"), severityName(diagnostic.severity)},
+                       {QStringLiteral("message"), diagnostic.message},
+                       {QStringLiteral("code"), diagnostic.code},
+                       {QStringLiteral("source"), diagnostic.source}};
+}
+
+} // namespace
+
+QVariantMap CodeDocumentBridge::diagnosticAt(int utf16Position) const {
+    if (utf16Position < 0) {
+        return {};
+    }
+    const size_t position = static_cast<size_t>(utf16Position);
+    for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+        const bool contains = position >= diagnostic.utf16Start
+            && (position < diagnostic.utf16End
+                || (diagnostic.utf16Start == diagnostic.utf16End && position == diagnostic.utf16Start));
+        if (contains) {
+            return diagnosticMap(diagnostic);
+        }
+    }
+    return {};
+}
+
+QVariantList CodeDocumentBridge::diagnostics() const {
+    QVariantList result;
+    result.reserve(static_cast<qsizetype>(diagnostics_.size()));
+    for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+        result.push_back(diagnosticMap(diagnostic));
+    }
+    return result;
+}
+
+QVariantList CodeDocumentBridge::semanticTokens() const {
+    QVariantList result;
+    result.reserve(static_cast<qsizetype>(semanticTokens_.size()));
+    for (const SemanticPresentation& token : semanticTokens_) {
+        result.push_back(QVariantMap{{QStringLiteral("start"), static_cast<qint64>(token.utf16Start)},
+                                     {QStringLiteral("end"), static_cast<qint64>(token.utf16End)},
+                                     {QStringLiteral("type"), token.type}});
+    }
+    return result;
+}
+
+void CodeDocumentBridge::applyDiagnostics(const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+    const Document& document = doc();
+    const size_t byteLength = document.byteLength();
+    diagnostics_.clear();
+    diagnostics_.reserve(diagnostics.size());
+    for (const auto& diagnostic : diagnostics) {
+        const size_t startByte = std::min(diagnostic.range.start, byteLength);
+        const size_t endByte = std::clamp(diagnostic.range.end, startByte, byteLength);
+        DiagnosticPresentation presentation;
+        presentation.utf16Start = document.byteToUtf16(startByte);
+        presentation.utf16End = document.byteToUtf16(endByte);
+        presentation.severity = static_cast<int>(diagnostic.severity);
+        presentation.message = QString::fromUtf8(diagnostic.message.data(),
+                                                   static_cast<qsizetype>(diagnostic.message.size()));
+        presentation.code = QString::fromUtf8(diagnostic.code.data(),
+                                                static_cast<qsizetype>(diagnostic.code.size()));
+        presentation.source = QString::fromUtf8(diagnostic.source.data(),
+                                                  static_cast<qsizetype>(diagnostic.source.size()));
+        diagnostics_.push_back(std::move(presentation));
+    }
+    diagnosticsBySlot_[current_] = diagnostics_;
+    emit diagnosticsChanged();
+}
+
+void CodeDocumentBridge::clearDiagnostics() {
+    diagnostics_.clear();
+    diagnosticsBySlot_.erase(current_);
+    semanticTokens_.clear();
+    if (highlighter_) {
+        highlighter_->clearDiagnostics();
+        highlighter_->clearSemanticTokens();
+    }
+    emit diagnosticsChanged();
+    emit semanticTokensChanged();
+}
+
+void CodeDocumentBridge::flushDiagnosticsToHighlighter() {
+    if (!highlighter_) {
+        return;
+    }
+    std::vector<CodeHighlighter::Range> ranges;
+    ranges.reserve(diagnostics_.size());
+    for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+        ranges.push_back(CodeHighlighter::Range{static_cast<int>(diagnostic.utf16Start),
+                                                static_cast<int>(diagnostic.utf16End)});
+    }
+    highlighter_->setDiagnostics(std::move(ranges));
+}
+
+void CodeDocumentBridge::applySemanticTokens(const std::vector<SemanticPresentation>& tokens) {
+    semanticTokens_ = tokens;
+    if (highlighter_) {
+        std::vector<CodeHighlighter::SemanticTokenRange> ranges;
+        ranges.reserve(tokens.size());
+        for (const SemanticPresentation& token : tokens) {
+            ranges.push_back(CodeHighlighter::SemanticTokenRange{static_cast<int>(token.utf16Start),
+                                                                  static_cast<int>(token.utf16End),
+                                                                  token.type.toStdString()});
+        }
+        highlighter_->setSemanticTokens(std::move(ranges));
+    }
+    emit semanticTokensChanged();
+}
+
+void CodeDocumentBridge::clearSemanticTokens() {
+    semanticTokens_.clear();
+    if (highlighter_) {
+        highlighter_->clearSemanticTokens();
+    }
+    emit semanticTokensChanged();
+}
+
+std::vector<CodeDocumentBridge::DecorationLineInfo> CodeDocumentBridge::decorationLines(
+    int firstLine, int lastLine, int caretUtf16, bool suppressCurrent) const {
+    const Document& document = doc();
+    const int first = std::max(0, firstLine);
+    const int last = std::min(lastLine, static_cast<int>(document.lineCount()) - 1);
+    std::vector<DecorationLineInfo> result;
+    if (last < first) {
+        return result;
+    }
+    const int caretLine = caretUtf16 >= 0
+        ? static_cast<int>(document.lineForUtf16Offset(
+              std::min(static_cast<size_t>(caretUtf16), document.utf16Length())))
+        : -1;
+    QSet<int> errorLines;
+    for (const DiagnosticPresentation& diagnostic : diagnostics_) {
+        if (diagnostic.severity == static_cast<int>(builder::contracts::Severity::Error)) {
+            errorLines.insert(static_cast<int>(document.lineForUtf16Offset(diagnostic.utf16Start)));
+        }
+    }
+    result.reserve(static_cast<size_t>(last - first + 1));
+    for (int line = first; line <= last; ++line) {
+        ++decorationMarkerLines_;
+        DecorationLineInfo info;
+        info.line = line;
+        info.marker = markerRegionAtLine(line);
+        info.error = errorLines.contains(line);
+        info.current = !suppressCurrent && line == caretLine;
+        result.push_back(info);
+    }
+    return result;
+}
+
+std::vector<builder::contracts::Utf16Range> CodeDocumentBridge::occurrencesInLines(
+    int firstLine, int lastLine, int caretUtf16) const {
+    std::vector<builder::contracts::Utf16Range> result;
+    if (caretUtf16 < 0) {
+        return result;
+    }
+    const Document& document = doc();
+    const size_t caretByte = std::min(
+        document.utf16ToByte(std::min(static_cast<size_t>(caretUtf16), document.utf16Length())),
+        document.byteLength());
+    const size_t caretLine = document.lineForByteOffset(caretByte);
+    const std::string_view caretLineText = document.lineTextView(caretLine);
+    const size_t positionInLine = caretByte - document.lineInfo(caretLine).byteStart;
+    const builder::contracts::ByteRange wordRange = builder::engine::wordAt(caretLineText, positionInLine);
+    if (wordRange.start >= wordRange.end || wordRange.end > caretLineText.size()) {
+        return result;
+    }
+    const std::string_view word = caretLineText.substr(wordRange.start, wordRange.end - wordRange.start);
+
+    const int first = std::max(0, firstLine);
+    const int last = std::min(lastLine, static_cast<int>(document.lineCount()) - 1);
+    if (last < first) {
+        return result;
+    }
+    // Bounded slice: only the visible lines are scanned for occurrences.
+    std::string slice;
+    std::vector<std::pair<size_t, size_t>> segments; // (document byte start, slice byte start)
+    for (int line = first; line <= last; ++line) {
+        ++decorationOccurrenceLines_;
+        segments.emplace_back(document.lineInfo(static_cast<size_t>(line)).byteStart, slice.size());
+        const std::string_view text = document.lineTextView(static_cast<size_t>(line));
+        slice.append(text.data(), text.size());
+        slice.push_back('\n');
+    }
+    const std::vector<builder::contracts::ByteRange> occurrences = builder::engine::wordOccurrences(slice, word);
+    result.reserve(occurrences.size());
+    for (const builder::contracts::ByteRange& range : occurrences) {
+        size_t segment = 0;
+        for (size_t i = 0; i < segments.size(); ++i) {
+            if (segments[i].second <= range.start) {
+                segment = i;
+            } else {
+                break;
+            }
+        }
+        const size_t startByte = segments[segment].first + (range.start - segments[segment].second);
+        const size_t endByte = segments[segment].first + (range.end - segments[segment].second);
+        result.push_back(builder::contracts::Utf16Range{document.byteToUtf16(startByte),
+                                                        document.byteToUtf16(endByte)});
+    }
+    return result;
 }

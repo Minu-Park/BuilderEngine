@@ -336,6 +336,7 @@ Document::Document(DocumentId id, std::string initialUtf8)
     , text_(std::move(initialUtf8)) {
     rebuildLineIndex();
     rebuildBlockCommentStatesFrom(0);
+    rebuildMarkerStatesFrom(0, lines_.size(), true);
 }
 
 DocumentSnapshot Document::snapshot() const {
@@ -349,6 +350,7 @@ DocumentSnapshot Document::snapshot() const {
 
 void Document::setDialect(std::shared_ptr<const EditingDialect> dialect) {
     dialect_ = std::move(dialect);
+    rebuildMarkerStatesFrom(0, lines_.size(), true);
 }
 
 const EditingDialect& Document::dialect() const noexcept {
@@ -453,6 +455,31 @@ bool Document::lineStartsInBlockComment(size_t lineIndex) const noexcept {
         return false;
     }
     return lineStartsInBlockComment_[lineIndex] != 0;
+}
+
+size_t Document::lineMarkerRegion(size_t lineIndex) const noexcept {
+    if (lineIndex >= lines_.size()) {
+        return kNoMarker;
+    }
+    const EditingDialect& dialect = this->dialect();
+    const size_t count = std::min<size_t>(32, dialect.blockMarkers.size());
+    if (count == 0) {
+        return kNoMarker;
+    }
+    // Marker lines take their own marker (lowest matching index, as legacy).
+    const std::string_view trimmed = trimAsciiWhitespace(lineTextView(lineIndex));
+    for (size_t i = 0; i < count; ++i) {
+        if (trimmed == dialect.blockMarkers[i].open || trimmed == dialect.blockMarkers[i].close) {
+            return i;
+        }
+    }
+    const uint32_t openMask = lineIndex < lineMarkerOpen_.size() ? lineMarkerOpen_[lineIndex] : 0;
+    for (size_t i = 0; i < count; ++i) {
+        if ((openMask & (uint32_t{1} << i)) != 0) {
+            return i;
+        }
+    }
+    return kNoMarker;
 }
 
 Result<EditOutcome> Document::checkVersion(DocumentVersion expected) const {
@@ -601,6 +628,17 @@ void Document::updateLineIndexAfterPatch(size_t startByte, size_t removedLen,
                 lineStartsInBlockComment_.begin() + static_cast<ptrdiff_t>(scanStartLine + (oldCount - newCount)));
         }
     }
+    if (lineMarkerOpen_.size() >= afterOldLine) {
+        if (newCount > oldCount) {
+            lineMarkerOpen_.insert(
+                lineMarkerOpen_.begin() + static_cast<ptrdiff_t>(scanStartLine),
+                newCount - oldCount, 0);
+        } else if (oldCount > newCount) {
+            lineMarkerOpen_.erase(
+                lineMarkerOpen_.begin() + static_cast<ptrdiff_t>(scanStartLine),
+                lineMarkerOpen_.begin() + static_cast<ptrdiff_t>(scanStartLine + (oldCount - newCount)));
+        }
+    }
 }
 
 bool Document::computeLineEndBlockCommentState(std::string_view lineText, bool startsInComment) noexcept {
@@ -664,6 +702,55 @@ bool Document::computeLineEndBlockCommentState(std::string_view lineText, bool s
     return inBlockComment;
 }
 
+void Document::rebuildMarkerStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll) {
+    if (lines_.empty()) {
+        lineMarkerOpen_.clear();
+        return;
+    }
+    if (lineMarkerOpen_.size() != lines_.size()) {
+        lineMarkerOpen_.assign(lines_.size(), 0);
+        startLine = 0;
+        forceAll = true;
+    }
+    const EditingDialect& dialect = this->dialect();
+    const size_t count = std::min<size_t>(32, dialect.blockMarkers.size());
+    if (count == 0) {
+        std::fill(lineMarkerOpen_.begin(), lineMarkerOpen_.end(), uint32_t{0});
+        return;
+    }
+    // The entry mask of the first recomputed line may be a shifted placeholder
+    // after a line-count change, so recompute it from the line before unless
+    // rebuilding from the top (whose entry is always zero).
+    if (!forceAll && startLine > 0) {
+        --startLine;
+    }
+    if (startLine == 0) {
+        lineMarkerOpen_[0] = 0;
+    }
+    for (size_t line = startLine; line < lines_.size(); ++line) {
+        ++markerRevisits_;
+        uint32_t exitMask = lineMarkerOpen_[line];
+        const std::string_view trimmed = trimAsciiWhitespace(lineTextView(line));
+        for (size_t i = 0; i < count; ++i) {
+            if (trimmed == dialect.blockMarkers[i].open) {
+                exitMask |= (uint32_t{1} << i);
+                break;
+            }
+            if (trimmed == dialect.blockMarkers[i].close) {
+                exitMask &= ~(uint32_t{1} << i);
+                break;
+            }
+        }
+        if (line + 1 >= lines_.size()) {
+            break;
+        }
+        if (!forceAll && line >= settleAfterLine && exitMask == lineMarkerOpen_[line + 1]) {
+            break;
+        }
+        lineMarkerOpen_[line + 1] = exitMask;
+    }
+}
+
 void Document::rebuildBlockCommentStatesFrom(size_t startLine) {
     if (lineStartsInBlockComment_.size() != lines_.size()) {
         lineStartsInBlockComment_.assign(lines_.size(), 0);
@@ -710,6 +797,8 @@ TextPatch Document::applyAtomicChange(size_t startByte, size_t endByte, std::str
     text_.replace(startByte, removedLen, replacement.data(), replacement.size());
     updateLineIndexAfterPatch(startByte, removedLen, removedUtf16, replacement, insertedUtf16, mayChangeLines);
     rebuildBlockCommentStatesFrom(firstAffectedLine > 0 ? firstAffectedLine - 1 : 0);
+    rebuildMarkerStatesFrom(firstAffectedLine > 0 ? firstAffectedLine - 1 : 0,
+                            lineForByteOffset(startByte + replacement.size()));
 
     return TextPatch{
         ByteRange{startByte, endByte},
@@ -1471,6 +1560,10 @@ const Document* Workspace::findDocument(DocumentId id) const noexcept {
 
 bool Workspace::removeDocument(DocumentId id) {
     return documents_.erase(id) > 0;
+}
+
+size_t markerRevisitsForTest(const Document& document) {
+    return document.markerRevisits_;
 }
 
 } // namespace builder::engine
