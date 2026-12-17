@@ -227,9 +227,82 @@ static `Playground.UI` plugin and theme authority.
 | Test | Checks |
 | --- | --- |
 | `bridge_tests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
-| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, resyncs and full reloads. Counts must match across sizes and stay within the touched lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
+| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `theme_authority_tests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
+| `language_presentation_tests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
+
+### Language presentation
+
+`LanguageClient` (`src/editor/LanguageClient.h`, C++ only, not
+QML-instantiable) owns one `engine::LanguageService` for one
+`CodeDocumentBridge`. The host constructs it with
+`LanguageService::Options` minus callbacks (the client installs its own),
+attaches it with `CodeDocumentBridge::setLanguageClient`, and calls
+`start()`; without a client the QML view works unchanged. The bridge
+notifies the client after every edit. Document sync sends the full text
+with a service revision mapped monotonically from (document slot, native
+revision), coalesced to at most once per event-loop turn and flushed
+before any request; switching documents sends the new document.
+`onAnalysisInvalidated` clears diagnostics and semantic tokens
+immediately. After each published analysis the client requests semantic
+tokens after 20 ms and applies diagnostics and tokens to the highlighter
+after a 150 ms render debounce (the legacy cadence), rehighlighting only
+blocks whose ranges changed. Completion, signature-help and hover
+requests are exposed as C++ APIs whose results arrive through GUI-thread
+signals (`completionReady`, `signatureHelpReady`, `hoverReady` as
+variant maps); the popup/signature/hover UI itself is the next stage.
+
+Threading: a dedicated worker thread owns the service — `start()` (which
+blocks on clangd `initialize`), every `setDocument` (so the document
+builder never runs on the GUI thread), every request and the destructor
+run there. The GUI thread never blocks on clangd. Service callbacks
+arrive on the service's internal thread and are marshaled with
+`QMetaObject::invokeMethod(<client context>, ..., Qt::QueuedConnection)`,
+so nothing is delivered after the client is destroyed. The client
+destructor signals the worker to destroy the service and detaches from
+the thread, returning promptly; the service is destroyed on the worker
+thread. Every delivered result is dropped unless its service revision is
+the current mapped revision for the bridge's current document slot;
+byte ranges convert through the native document (`byteToUtf16`).
+
+Presentation follows the legacy editor: a red wave underline over each
+diagnostic range (a `QSyntaxHighlighter` format, never a document edit,
+in the palette error color) plus a soft error-line background and the
+error color in the gutter, semantic tokens overlaid on the lexical
+highlighting by the `CppHighlighter` type rules, and `CodeDecorations`
+(full-width backgrounds for the visible rows behind the text) for
+block-marker regions (native `lineMarkerRegion`, earlier markers win),
+the current line (unless read-only), error lines and caret-word
+occurrences computed only over the visible lines with the engine
+`wordAt`/`wordOccurrences`. The gutter additionally bolds the current
+line number and paints marker/error row backgrounds. The bridge keeps a
+per-document diagnostics list (UTF-16 ranges, severity, message) with
+`diagnosticAt(position)` for tooltips.
+
+The editor palette (`CodePalette`) derives every editor color from
+`Ui.Theme` base roles; the view binds the base roles and live theme
+changes re-apply without reloading text. Neutral roles map directly;
+hue roles use the legacy QCodeEditor colors as light-theme anchors and
+are lightened on dark surfaces (surface relative luminance < 0.5).
+Semantic tokens use the marker semantic anchors noted below.
+
+| Editor role | Derivation |
+| --- | --- |
+| Keyword, string, number, preprocessor, function call, namespace/type | Legacy anchors `#1E3A8A`, `#B56917`, `#B45309`, `#097969`, `#2B5B84`, `#115E59` (keyword/function/namespace/preprocessor bold); lightened on dark surfaces |
+| Emphasized call | Legacy `#E5007D`, bold; lightened on dark |
+| Comment, gutter line number | `secondaryText` |
+| Comment directive | Comment color, bold (`CommentDirective::highlightPattern`) |
+| Marker 0 accent / line, marker 1 accent / line | `#2563EB` / `#EFF6FF`, `#7C3AED` / `#F5F3FF`; accents lightened on dark, line backgrounds become a dark tint of the accent (`surface` blended 28% toward it). Further marker indices rotate the marker-0 hue |
+| Semantic class/type/namespace/enum | `#115E59`, bold; lightened on dark |
+| Semantic function/method | `#2B5B84`, bold (emphasized calls use the emphasized color); lightened on dark |
+| Semantic enumConstant/macro | `#9F1239`, bold; lightened on dark |
+| Current line | `surface` tinted 55% toward `hover` (fallback `itemHover`) |
+| Word occurrence | `selection` at 35% alpha |
+| Error line background | `surface` tinted 16% toward `error` |
+| Error underline, gutter error number | `error` |
+| Gutter current number | `selectionAccent`, bold |
+| Gutter continuation `\|` | `disabledText` |
 
 ## Member-access correction
 
@@ -243,7 +316,13 @@ the dialect's `memberAccessTypes` (`cv::Mat`). It scans the text before the
 caret once, without copying, skipping comments and literals, and takes the
 last `T name`, `const T& name` (value) or `T* name` (pointer) declaration.
 Anything it cannot classify, such as `T* a, b`, qualified or member names,
-and typing inside comments or strings, is left uncorrected.
+and typing inside comments or strings, is left uncorrected. The editor
+bridge routes `.` and `>` keystrokes through `cmdMemberAccess` with a
+bridge-configurable resolver (default `builder::script::memberAccessResolver()`);
+after ordinary typed text has been inserted by the `TextEdit`, it queues
+`cmdMoveDirectiveIntoComment` once (as the legacy editor did at the end of
+`keyPressEvent`), so a completed directive token moves behind `//` as its
+own undo step after the typing step.
 
 ## Editing dialect and completion assistance
 

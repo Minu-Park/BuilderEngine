@@ -61,6 +61,16 @@ checked byte-for-byte by goldens generated from the original PG code
 | Dialect commands in `src/engine/document/document.cpp`, dialect token spans in `src/engine/document/tokenizer.cpp` | `expandBlockMarker` (~2169-2211), `insertCompletion` / `moveDirectiveIntoComment` (~2213-2470), highlighter dialect rules (~440-505) | `cmdEnter` marker expansion, `cmdCommitCompletion`, `cmdMoveDirectiveIntoComment` and `cmdApplyExpansion` replace the previous hard-coded `@init`/`@release` handling; tokenizer `BlockMarker`/`EmphasizedCall` spans come from the document dialect. |
 | `src/engine/document/unicode_case_tables.inc`, `tools/unicode-case/` | Generated with Qt 6.12.1 (Homebrew `/opt/homebrew`) `QChar::toLower` / `QChar::toCaseFolded` (`char32_t` overloads) | Sorted pair tables for every code point whose simple mapping differs from the input; the generator is a standalone project (see `tools/unicode-case/README.md`) and is not part of the default build. |
 
+## Language presentation (P4b2)
+
+| Destination | Source (`Minu-Park/CodeEditor` `QCodeEditor.h`, `dcca47b7`) | Notes |
+| --- | --- | --- |
+| `src/editor/LanguageClient.cpp` (diagnostics/semantic delivery, 20 ms token request, 150 ms render debounce, invalidation clearing) | `setLanguageService` handlers (~1012-1173), render-debounce timer (~981-989) | Signals became the Qt-free service callbacks marshaled to the GUI thread by the client; revision mapping and dropping replace the legacy position checks. Completion/signature/hover arrive as variant-map signals for the next stage's UI. |
+| `src/editor/CodePalette.cpp` (legacy light-theme anchors) | `CppHighlighter` colors (~363-505) and semantic colors (~568-592) | Colors became derived palette roles (see the table in `docs/architecture.md`); dark surfaces lighten the anchors. |
+| `src/editor/CodeHighlighter.cpp` (semantic-token overlay rules, directive pattern) | `CppHighlighter::highlightBlock` semantic overlay (~551-598), directive rules (~492-505) | Same override rules over the native tokenizer spans; only changed blocks rehighlight. |
+| `src/editor/CodeDecorations.cpp`, `CodeGutter.cpp` (marker/current/error/occurrence presentation) | `highlightCurrentLine` (~1267-1421), gutter painting (~1423-1495) | ExtraSelections became a painted item behind the text over visible rows only; marker regions come from native `Document::lineMarkerRegion` and occurrences from the engine word helpers over the visible lines. |
+| `CodeDocumentBridge` (`.`/`>` routing, queued directive move) | `keyPressEvent` end (~1722-1884) | `.`/`>` run native `cmdMemberAccess` with the script resolver; after ordinary inserted text the bridge queues `cmdMoveDirectiveIntoComment` once, as the legacy editor ran it at the end of `keyPressEvent`. |
+
 ## Code written for BuilderEngine
 
 These files are new code written for this repository. They grew out of the
