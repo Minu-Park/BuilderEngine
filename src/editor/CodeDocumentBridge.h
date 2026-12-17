@@ -33,6 +33,7 @@ class CodeDocumentBridge : public QObject {
     Q_PROPERTY(int resyncCount READ resyncCount NOTIFY statsChanged)
     Q_PROPERTY(int fullLoadCount READ fullLoadCount NOTIFY statsChanged)
     Q_PROPERTY(int maxForwardedUnits READ maxForwardedUnits NOTIFY statsChanged)
+    Q_PROPERTY(qint64 indentVisitedBlocks READ indentVisitedBlocks NOTIFY statsChanged)
 
 public:
     explicit CodeDocumentBridge(QObject* parent = nullptr);
@@ -47,6 +48,8 @@ public:
     int resyncCount() const { return resyncCount_; }
     int fullLoadCount() const { return fullLoadCount_; }
     int maxForwardedUnits() const { return maxForwardedUnits_; }
+    // Blocks whose hanging indent was recomputed since resetStats().
+    qint64 indentVisitedBlocks() const { return indentVisitedBlocks_; }
 
     // Returns true when the key was consumed as a native command.
     Q_INVOKABLE bool handleKey(int key, int modifiers, const QString& text,
@@ -65,8 +68,6 @@ public:
     Q_INVOKABLE bool viewMatchesCore() const;
     Q_INVOKABLE void resetStats();
     Q_INVOKABLE qint64 highlightedBlocks() const;
-    // Last command split: native core time vs view projection time (ms).
-    Q_INVOKABLE QVariantList lastCommandTiming() const { return {lastCoreMs_, lastViewMs_, lastIndentMs_}; }
 
 signals:
     void textDocumentChanged();
@@ -111,5 +112,5 @@ private:
     int resyncCount_ = 0;
     int fullLoadCount_ = 0;
     int maxForwardedUnits_ = 0;
-    double lastCoreMs_ = 0, lastViewMs_ = 0, lastIndentMs_ = 0;
+    qint64 indentVisitedBlocks_ = 0;
 };

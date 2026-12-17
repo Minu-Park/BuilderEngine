@@ -113,8 +113,6 @@ QVariantList CodeGutter::visibleRows() const {
 }
 
 void CodeGutter::paint(QPainter* painter) {
-    QElapsedTimer timer;
-    timer.start();
     painter->fillRect(boundingRect(), backgroundColor_);
     painter->setFont(font_);
     const QFontMetricsF metrics(font_);
@@ -129,6 +127,5 @@ void CodeGutter::paint(QPainter* painter) {
     painter->setPen(borderColor_);
     painter->drawLine(QPointF(width() - 0.5, 0), QPointF(width() - 0.5, height()));
     paintedRows_ = rows;
-    lastPaintMs_ = timer.nsecsElapsed() / 1e6;
     emit painted();
 }

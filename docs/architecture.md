@@ -223,7 +223,7 @@ static `Playground.UI` plugin and theme authority.
 | Test | Checks |
 | --- | --- |
 | `bridge_tests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
-| `work_counter_tests` | Deterministic per-keystroke work at several document sizes: glyph nodes rebuilt, highlighted blocks, UTF-16 units forwarded, resyncs. No wall-clock or memory thresholds |
+| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, resyncs and full reloads. Counts must match across sizes and stay within the touched lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `theme_authority_tests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 

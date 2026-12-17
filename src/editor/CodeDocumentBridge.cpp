@@ -2,7 +2,6 @@
 
 #include "CodeHighlighter.h"
 
-#include <QElapsedTimer>
 #include <QFontMetricsF>
 #include <QKeySequence>
 #include <QTextBlock>
@@ -62,6 +61,7 @@ void CodeDocumentBridge::resetStats() {
     resyncCount_ = 0;
     fullLoadCount_ = 0;
     maxForwardedUnits_ = 0;
+    indentVisitedBlocks_ = 0;
     emit statsChanged();
 }
 
@@ -81,9 +81,7 @@ void CodeDocumentBridge::setTextDocument(QQuickTextDocument* document) {
         // Connect before the highlighter so the core is current when any
         // later contentsChange receiver runs.
         connect(view_, &QTextDocument::contentsChange, this, &CodeDocumentBridge::onContentsChange);
-        if (!qEnvironmentVariableIsSet("SPIKE_NO_HIGHLIGHT")) {
-            highlighter_ = new CodeHighlighter(view_);
-        }
+        highlighter_ = new CodeHighlighter(view_);
         projectFull();
     }
     emit textDocumentChanged();
@@ -131,7 +129,6 @@ bool CodeDocumentBridge::handleKey(int key, int modifiers, const QString& text,
     }
     const Selection selection = byteSelection(selectionStart, selectionEnd, cursorPosition);
     Result<EditOutcome> result = Result<EditOutcome>::err(EditError{});
-    QElapsedTimer coreTimer; coreTimer.start();
     if (key == Qt::Key_Backtab || (key == Qt::Key_Tab && (mods & Qt::ShiftModifier))) {
         result = doc().cmdShiftTab(doc().version(), selection);
     } else if (key == Qt::Key_Tab) {
@@ -143,7 +140,6 @@ bool CodeDocumentBridge::handleKey(int key, int modifiers, const QString& text,
     } else {
         return false;
     }
-    lastCoreMs_ = coreTimer.nsecsElapsed() / 1e6;
     if (result.isOk()) {
         applyOutcome(result.value());
     }
@@ -155,7 +151,6 @@ void CodeDocumentBridge::applyOutcome(const EditOutcome& outcome, bool moveSelec
     if (outcome.changed && view_) {
         int dirtyFrom = INT_MAX;
         int dirtyTo = 0;
-        QElapsedTimer viewTimer; viewTimer.start();
         applying_ = true;
         QTextCursor cursor(view_);
         cursor.beginEditBlock();
@@ -172,13 +167,10 @@ void CodeDocumentBridge::applyOutcome(const EditOutcome& outcome, bool moveSelec
             dirtyFrom = std::min(dirtyFrom, start);
             dirtyTo = std::max(dirtyTo, start + static_cast<int>(patch.insertedUtf16Length));
         }
-        lastViewMs_ = viewTimer.nsecsElapsed() / 1e6;
-        viewTimer.restart();
         // Same edit block: one relayout/notification for text and formats.
         updateIndent(dirtyFrom, dirtyTo);
         cursor.endEditBlock();
         applying_ = false;
-        lastIndentMs_ = viewTimer.nsecsElapsed() / 1e6;
         emit revisionChanged();
     }
     if (moveSelection) {
@@ -188,9 +180,7 @@ void CodeDocumentBridge::applyOutcome(const EditOutcome& outcome, bool moveSelec
 }
 
 bool CodeDocumentBridge::undo() {
-    QElapsedTimer t; t.start();
     auto result = doc().undo(doc().version());
-    lastCoreMs_ = t.nsecsElapsed() / 1e6;
     if (result.isErr()) {
         return false;
     }
@@ -199,9 +189,7 @@ bool CodeDocumentBridge::undo() {
 }
 
 bool CodeDocumentBridge::redo() {
-    QElapsedTimer t; t.start();
     auto result = doc().redo(doc().version());
-    lastCoreMs_ = t.nsecsElapsed() / 1e6;
     if (result.isErr()) {
         return false;
     }
@@ -316,7 +304,7 @@ void CodeDocumentBridge::projectFull() {
     // Load through the TextEdit's own text property so QQuickTextEdit keeps
     // its node/viewport bookkeeping (QTextDocument::setPlainText bypasses it).
     QObject* textEdit = quickDocument_ ? quickDocument_->parent() : nullptr;
-    if (textEdit && !qEnvironmentVariableIsSet("SPIKE_DOC_SETPLAINTEXT")) {
+    if (textEdit) {
         textEdit->setProperty("text", coreText());
     } else {
         view_->setPlainText(coreText());
@@ -382,10 +370,7 @@ void CodeDocumentBridge::flushIndent() {
 }
 
 bool CodeDocumentBridge::updateBlockIndent(const QTextBlock& block, qreal advance, qreal limit) {
-    static const bool disabled = qEnvironmentVariableIsSet("SPIKE_NO_INDENT");
-    if (disabled) {
-        return false;
-    }
+    ++indentVisitedBlocks_;
     const QString text = block.text();
     int columns = 0;
     int index = 0;

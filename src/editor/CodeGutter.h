@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QColor>
-#include <QElapsedTimer>
 #include <QFont>
 #include <QPointer>
 #include <QQuickPaintedItem>
@@ -23,7 +22,6 @@ class CodeGutter : public QQuickPaintedItem {
     Q_PROPERTY(QColor backgroundColor MEMBER backgroundColor_ NOTIFY colorsChanged)
     Q_PROPERTY(QColor borderColor MEMBER borderColor_ NOTIFY colorsChanged)
     Q_PROPERTY(int paintedRows READ paintedRows NOTIFY painted)
-    Q_PROPERTY(qreal lastPaintMs READ lastPaintMs NOTIFY painted)
 
 public:
     explicit CodeGutter(QQuickItem* parent = nullptr);
@@ -36,7 +34,6 @@ public:
     QFont font() const { return font_; }
     void setFont(const QFont& font);
     int paintedRows() const { return paintedRows_; }
-    qreal lastPaintMs() const { return lastPaintMs_; }
 
     // Rows visible for the current contentY: (y, label) pairs, for tests.
     Q_INVOKABLE QVariantList visibleRows() const;
@@ -62,5 +59,4 @@ private:
     QColor borderColor_ = QColor(0xe0, 0xe0, 0xe0);
     int digits_ = 0;
     int paintedRows_ = 0;
-    qreal lastPaintMs_ = 0.0;
 };
