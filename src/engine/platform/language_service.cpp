@@ -138,9 +138,9 @@ struct WrapperPosition {
     int character = 0;  // LSP units (UTF-8 bytes or UTF-16 units, negotiated)
 };
 
-// Source byte offset -> wrapper position. Contract semantics: the wrapper
-// column is entry.wrapperColumnOffset + (source column - sourceColumnStart),
-// in UTF-8 bytes, converted to the negotiated LSP encoding per line.
+// Source byte offset -> wrapper position. As in CodeEditor, the wrapper
+// column is entry.wrapperColumnOffset + source column (UTF-8 bytes; the
+// offset may be negative), converted to the negotiated LSP encoding per line.
 bool sourceOffsetToWrapper(const std::string& source, const AnalysisDocument& analysis, bool useUtf8Encoding,
                            std::size_t offset, WrapperPosition* out) {
     if (!out || offset > source.size()) return false;
@@ -161,7 +161,7 @@ bool sourceOffsetToWrapper(const std::string& source, const AnalysisDocument& an
         return false;
     }
     const long long wrapperColumnBytes =
-        static_cast<long long>(entry->wrapperColumnOffset) + (column - entry->sourceColumnStart);
+        static_cast<long long>(entry->wrapperColumnOffset) + column;
     if (wrapperColumnBytes < 0) return false;
 
     long long character = wrapperColumnBytes;
@@ -197,10 +197,8 @@ bool wrapperSpanToSource(const std::string& source, const AnalysisDocument& anal
     int sourceLine = -1;
     const auto entry = entryForWrapperLine(analysis, wrapperLine, &sourceLine);
     if (!entry) return false;
-    const long long sourceColumn = static_cast<long long>(entry->sourceColumnStart)
-                                   + (*startBytes - entry->wrapperColumnOffset);
-    const long long sourceEndColumn = static_cast<long long>(entry->sourceColumnStart)
-                                      + (*endBytes - entry->wrapperColumnOffset);
+    const long long sourceColumn = *startBytes - entry->wrapperColumnOffset;
+    const long long sourceEndColumn = *endBytes - entry->wrapperColumnOffset;
     if (sourceColumn < entry->sourceColumnStart || sourceColumn < 0) return false;
     if (entry->sourceColumnLength >= 0
         && sourceEndColumn > static_cast<long long>(entry->sourceColumnStart) + entry->sourceColumnLength) {
@@ -274,33 +272,23 @@ QString sanitizeInsertText(const QString& text) {
     return result.trimmed();
 }
 
+// CodeEditor kind names, shared with the script catalog so the editor can
+// merge and semantically sort both lists with one vocabulary.
 QString completionKindName(int kind) {
     switch (kind) {
-    case 1: return QStringLiteral("text");
-    case 2: return QStringLiteral("method");
-    case 3: return QStringLiteral("function");
-    case 4: return QStringLiteral("constructor");
-    case 5: return QStringLiteral("field");
-    case 6: return QStringLiteral("variable");
-    case 7: return QStringLiteral("class");
-    case 8: return QStringLiteral("interface");
-    case 9: return QStringLiteral("module");
-    case 10: return QStringLiteral("property");
-    case 11: return QStringLiteral("unit");
-    case 12: return QStringLiteral("value");
-    case 13: return QStringLiteral("enum");
-    case 14: return QStringLiteral("keyword");
-    case 15: return QStringLiteral("snippet");
-    case 16: return QStringLiteral("color");
-    case 17: return QStringLiteral("file");
-    case 18: return QStringLiteral("reference");
-    case 19: return QStringLiteral("folder");
-    case 20: return QStringLiteral("enumMember");
-    case 21: return QStringLiteral("constant");
-    case 22: return QStringLiteral("struct");
-    case 23: return QStringLiteral("event");
-    case 24: return QStringLiteral("operator");
-    case 25: return QStringLiteral("typeParameter");
+    case 2: return QStringLiteral("Method");
+    case 3: return QStringLiteral("Function");
+    case 4: return QStringLiteral("Constructor");
+    case 5: return QStringLiteral("Field");
+    case 6: return QStringLiteral("Variable");
+    case 7: return QStringLiteral("Class");
+    case 10: return QStringLiteral("Property");
+    case 13: return QStringLiteral("Enum");
+    case 14: return QStringLiteral("Keyword");
+    case 20: return QStringLiteral("Enum");
+    case 21: return QStringLiteral("Constant");
+    case 22: return QStringLiteral("Struct");
+    case 24: return QStringLiteral("Operator");
     default: return {};
     }
 }

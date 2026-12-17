@@ -447,8 +447,12 @@ void sourceMapChecks() {
                     outLines.push_back("int wrapper() {");
                     opened = true;
                 }
-                document.sourceMap[i] = SourceMapEntry{static_cast<int>(outLines.size()), indent->load(), 0, -1};
-                outLines.push_back(pad + line);
+                // A "SKIP " prefix is not part of the analysis text: the
+                // entry starts at source column 5, and (as in CodeEditor)
+                // wrapper column = wrapperColumnOffset + source column.
+                const int skipped = line.rfind("SKIP ", 0) == 0 ? 5 : 0;
+                document.sourceMap[i] = SourceMapEntry{static_cast<int>(outLines.size()), indent->load() - skipped, skipped, -1};
+                outLines.push_back(pad + line.substr(static_cast<std::size_t>(skipped)));
             }
         }
         if (!opened) outLines.push_back("int wrapper() {");
@@ -471,7 +475,8 @@ void sourceMapChecks() {
     const std::string source =
         "#include <vector>\n"
         "int helper(int value) { return value; }\n"
-        "/* \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80 */ int x = helper(3); undefined_symbol2; std::vec\n";
+        "/* \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80 */ int x = helper(3); undefined_symbol2; std::vec\n"
+        "SKIP int y = undefined_three;\n";
     CHECK(source.find("helper(3)") != std::string::npos);
     service.setDocument(source, 1);
     CHECK(builderCalls->load() == 1);
@@ -488,6 +493,18 @@ void sourceMapChecks() {
                     && d.message.find("undefined_symbol2") != std::string::npos) {
                     return true;
                 }
+            }
+            return false;
+        },
+        20000));
+
+    // A partial-line entry (sourceColumnStart > 0) maps back exactly too.
+    const std::size_t threePos = source.find("undefined_three");
+    CHECK(fixture.inbox.waitFor(
+        1,
+        [threePos](const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+            for (const builder::contracts::Diagnostic& d : diagnostics) {
+                if (d.range.start == threePos && d.range.end == threePos + std::strlen("undefined_three")) return true;
             }
             return false;
         },
@@ -577,7 +594,7 @@ void completionFilterAndCrashChecks() {
     CHECK(!hasItem(completion, "push_back"));
     bool sawCallSyntax = false;
     for (const CompletionItem& item : completion.items) {
-        if ((item.insertText == "pop_back()" || item.label == "pop_back") && item.callSyntax) sawCallSyntax = true;
+        if ((item.insertText == "pop_back()" || item.label == "pop_back") && item.callSyntax && item.kind == "Method") sawCallSyntax = true;
     }
     CHECK(sawCallSyntax);
 

@@ -82,7 +82,8 @@ answers `positionEncoding: utf-8`); when a server picks UTF-16 instead, each
 line is converted between UTF-8 bytes and UTF-16 units with the `utf.hpp`
 helpers, endpoint by endpoint, so Korean text and emoji (surrogate pairs)
 map exactly in both directions. Through the source map, the wrapper column
-of a source column is `wrapperColumnOffset + (column - sourceColumnStart)`;
+of a source column is `wrapperColumnOffset + column` (the CodeEditor and
+script codegen convention; the offset may be negative);
 an empty source map is the identity. `refreshDocument()` rebuilds the
 analysis document from the current source and resynchronizes under the same
 host revision.

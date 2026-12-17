@@ -33,11 +33,13 @@
 namespace builder::engine {
 
 // Maps one source line to a span of a generated analysis-document line. The
-// vector index is the source line (0-based). Columns are UTF-8 bytes.
-// `sourceColumnLength` < 0 means "to the end of the source line".
+// vector index is the source line (0-based). Columns are UTF-8 bytes. Within
+// [sourceColumnStart, sourceColumnStart + sourceColumnLength], wrapper column
+// = wrapperColumnOffset + source column (the offset may be negative). A
+// negative `sourceColumnLength` means "to the end of the source line".
 struct SourceMapEntry {
     int wrapperLine = -1;
-    int wrapperColumnOffset = -1;  // wrapper column of sourceColumnStart
+    int wrapperColumnOffset = -1;  // wrapper column minus source column
     int sourceColumnStart = 0;
     int sourceColumnLength = -1;
     bool isValid() const { return wrapperLine >= 0; }
@@ -70,7 +72,7 @@ struct CompletionItem {
     std::string insertText;  // sanitized, ready to insert
     std::string label;       // display text
     std::string annotation;  // e.g. signature or type
-    std::string kind;        // "function", "variable", "class", ...
+    std::string kind;        // CodeEditor/catalog names: "Function", "Method", "Class", ... (may be empty)
     bool callSyntax = false; // insert as a call (function-like kind)
 };
 
