@@ -21,6 +21,9 @@ builder_editor_add_test(bridge_tests)
 builder_editor_add_test(work_counter_tests)
 # One Playground.UI theme authority shared by several QML engines.
 builder_editor_add_test(theme_authority_tests)
+# Language presentation (P4b2): diagnostics, semantic tokens, decorations,
+# palette, member-access/directive keys and clangd teardown (real clangd).
+builder_editor_add_test(language_presentation_tests)
 
 # Exactly one static Playground.UI plugin registration in the host binary,
 # none inside the editor archive. On Windows CMAKE_NM is empty and a linked

@@ -11,6 +11,7 @@
 // debug category) is logged as a diagnostic only: it depends on the font
 // atlas and the render loop, and varies between runs on Windows.
 #include "doc_gen.hpp"
+#include "CodeDecorations.h"
 #include "CodeDocumentBridge.h"
 #include "DesignSystem.h"
 
@@ -51,6 +52,11 @@ struct Counters {
     qint64 tabHighlightedBlocks = 0;
     qint64 tabChangedBlocks = 0;
     qint64 tabIndentBlocks = 0;
+    // Decoration work for one explicit refresh (visible lines only).
+    qint64 decorationLines = 0;
+    qint64 decorationMarkerLines = 0;
+    qint64 decorationOccurrenceLines = 0;
+    qint64 caretDecorationLines = 0;
 };
 } // namespace
 
@@ -68,6 +74,7 @@ class WorkCounterTests : public QObject {
         auto* root = view.rootObject();
         auto* edit = root->property("textEdit").value<QQuickItem*>();
         auto* bridge = root->property("bridge").value<CodeDocumentBridge*>();
+        auto* decorations = root->property("decorations").value<CodeDecorations*>();
         QTextDocument* viewDocument =
             edit->property("textDocument").value<QQuickTextDocument*>()->textDocument();
         edit->forceActiveFocus();
@@ -109,6 +116,22 @@ class WorkCounterTests : public QObject {
         c.highlightedBlocks = (bridge->highlightedBlocks() - hl0) / keys;
         c.forwardedUnits = bridge->maxForwardedUnits();
 
+        // Decoration work bounded by the visible lines: one explicit
+        // refresh after the typing burst (incident paints are excluded by
+        // resetting the counters first), then one caret move + refresh.
+        bridge->resetStats();
+        QCoreApplication::processEvents();
+        (void)decorations->refreshDecorations();
+        c.decorationMarkerLines = bridge->decorationMarkerLines();
+        c.decorationOccurrenceLines = bridge->decorationOccurrenceLines();
+        c.decorationLines = bridge->decorationLinesExamined();
+        bridge->resetStats();
+        edit->setProperty("cursorPosition", pos + 24);
+        QCoreApplication::processEvents();
+        bridge->resetStats();
+        (void)decorations->refreshDecorations();
+        c.caretDecorationLines = bridge->decorationLinesExamined();
+
         // 50-line block indent as one command.
         const QStringList all = bridge->coreText().split(u'\n');
         int end = 0; for (int i = 0; i < 50; ++i) end += all[i].size() + 1;
@@ -144,10 +167,12 @@ private slots:
         const Counters large = measure(10000);
         for (const auto& [name, c] : {std::pair{"1k ", small}, std::pair{"10k", large}}) {
             qInfo("%s: changed/key=%lld indent/key=%lld hl/key=%lld fwd=%d | tab: changed=%lld indent=%lld hl=%lld"
+                  " | deco lines=%lld (marker=%lld occ=%lld) caretDeco=%lld"
                   " | diagnostic glyph nodes/key=%d tab=%d",
                   name, c.changedBlocksPerKey, c.indentBlocksPerKey, c.highlightedBlocks, c.forwardedUnits,
-                  c.tabChangedBlocks, c.tabIndentBlocks, c.tabHighlightedBlocks, c.glyphNodesPerKey,
-                  c.tabGlyphNodes);
+                  c.tabChangedBlocks, c.tabIndentBlocks, c.tabHighlightedBlocks, c.decorationLines,
+                  c.decorationMarkerLines, c.decorationOccurrenceLines, c.caretDecorationLines,
+                  c.glyphNodesPerKey, c.tabGlyphNodes);
         }
         // Typing one character touches one line: one changed block, one
         // highlighted block, at most one indent recomputation, one unit.
@@ -168,6 +193,18 @@ private slots:
         QCOMPARE(large.tabChangedBlocks, small.tabChangedBlocks);
         QCOMPARE(large.tabIndentBlocks, small.tabIndentBlocks);
         QCOMPARE(large.tabHighlightedBlocks, small.tabHighlightedBlocks);
+        // Decorations examine only visible lines for markers and
+        // occurrences, per keystroke refresh and per caret move: equal at
+        // 1k and 10k lines and bounded by the viewport (a few dozen rows),
+        // never by the document size.
+        QVERIFY(small.decorationLines > 0);
+        QVERIFY(small.decorationLines <= 200);
+        QVERIFY(small.decorationOccurrenceLines <= 200);
+        QCOMPARE(large.decorationLines, small.decorationLines);
+        QCOMPARE(large.decorationMarkerLines, small.decorationMarkerLines);
+        QCOMPARE(large.decorationOccurrenceLines, small.decorationOccurrenceLines);
+        QVERIFY(small.caretDecorationLines > 0);
+        QCOMPARE(large.caretDecorationLines, small.caretDecorationLines);
         // No keystroke or command fell back to a resync or a full reload.
         QCOMPARE(small.resyncs + large.resyncs, 0);
         QCOMPARE(small.fullLoads + large.fullLoads, 0);
