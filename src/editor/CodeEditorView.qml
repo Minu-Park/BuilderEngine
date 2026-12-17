@@ -763,6 +763,7 @@ FocusScope {
             textMargin: 0
             focus: true
             activeFocusOnPress: true
+            activeFocusOnTab: true
             wrapMode: TextEdit.Wrap
             textFormat: TextEdit.PlainText
             selectByMouse: true
@@ -773,6 +774,8 @@ FocusScope {
             font.family: Ui.Theme.fonts.FONT_MONO
             font.pixelSize: 13
             tabStopDistance: fontMetrics.advanceWidth(" ") * 4
+            Accessible.name: qsTr("Script editor")
+            Accessible.role: Accessible.EditableText
 
             FontMetrics {
                 id: fontMetrics
