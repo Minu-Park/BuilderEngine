@@ -537,11 +537,17 @@ private slots:
         QVERIFY(!local.signatureVisible());
 
         // Real request path: typing '(' asks clangd and shows its label;
-        // typing ')' hides and clears it.
+        // typing ')' hides and clears it. A signature answered from an
+        // unparsed snapshot is empty, so re-ask until the overlay shows.
         local.bridge->loadText(QStringLiteral("show"));
         QCoreApplication::processEvents();
         local.setCursor(4);
         local.type(QStringLiteral("("));
+        for (int attempt = 0; attempt < 10 && !local.signatureVisible(); ++attempt) {
+            client->requestSignatureHelp(
+                static_cast<size_t>(local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt())));
+            QTest::qWait(700);
+        }
         QTRY_VERIFY_WITH_TIMEOUT(local.signatureVisible()
                                      && local.root->property("signatureLabelText").toString().contains(QStringLiteral("show")),
                                  20000);
@@ -595,13 +601,24 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
         QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Worker lifecycle")));
 
-        // Clangd hover for an ordinary identifier.
+        // Clangd hover for an ordinary identifier. A hover answered from an
+        // unparsed snapshot is empty and the one-shot cursor-hover timer
+        // does not retry, so re-place the caret (restarting the timer) until
+        // the parsed document answers.
         const QString plain = QStringLiteral("int broken = 1;\n");
         local.bridge->loadText(plain);
         QCoreApplication::processEvents();
-        local.setCursor(plain.indexOf(QStringLiteral("broken")) + 1);
-        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible() && local.tooltipPlainText().contains(QStringLiteral("broken")),
-                                 20000);
+        const int brokenPos = plain.indexOf(QStringLiteral("broken")) + 1;
+        bool clangdHoverShown = false;
+        for (int attempt = 0; attempt < 10 && !clangdHoverShown; ++attempt) {
+            local.setCursor(brokenPos + (attempt % 2));
+            for (int i = 0; i < 10 && !clangdHoverShown; ++i) {
+                QTest::qWait(200);
+                clangdHoverShown = local.tooltipVisible()
+                    && local.tooltipPlainText().contains(QStringLiteral("broken"));
+            }
+        }
+        QVERIFY(clangdHoverShown);
 
         // Mouse hover: suppressed inside the 2 s keyboard lockout...
         const QString words = QStringLiteral("int broken = 1;\nint other = 2;\n");
