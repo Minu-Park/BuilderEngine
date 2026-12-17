@@ -110,7 +110,6 @@ private:
     bool started_ = false;
     std::uint64_t nextServiceRevision_ = 0;
     std::uint64_t currentServiceRevision_ = 0;
-    std::unordered_map<std::uint64_t, int> revisionSlots_;
     int syncedSlot_ = -1;
     std::uint64_t syncedDocumentId_ = 0;
     std::uint64_t syncedNativeRevision_ = 0;

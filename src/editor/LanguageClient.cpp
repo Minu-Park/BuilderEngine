@@ -2,6 +2,7 @@
 
 #include "CodeDocumentBridge.h"
 
+#include <QCoreApplication>
 #include <QVariantList>
 
 #include <algorithm>
@@ -55,13 +56,83 @@ struct LanguageClient::Core {
     bool workerDone = false;
     std::atomic<bool> closed{false};
     std::thread thread;
+    // Posting to the GUI thread and closing are serialized: a poster checks
+    // `closed` and posts while holding postMutex, and the destructor sets
+    // `closed` under it. A post that won the race is queued before the
+    // QObject destructor runs, which discards it; no post happens after.
+    std::mutex postMutex;
+    LanguageClient* owner = nullptr;
 };
+
+namespace {
+
+// Workers whose client is gone but which may still be shutting clangd down.
+// The client never waits for them (no GUI-thread wait); they are reaped when
+// another client retires and joined once at QCoreApplication teardown, so no
+// worker outlives Qt.
+struct RetiredWorker {
+    std::shared_ptr<LanguageClient::Core> core;
+    std::thread thread;
+};
+
+struct RetiredWorkers {
+    std::mutex mutex;
+    std::vector<RetiredWorker> workers;
+};
+
+RetiredWorkers& retiredWorkers() {
+    static RetiredWorkers* instance = new RetiredWorkers();
+    return *instance;
+}
+
+bool workerFinished(const LanguageClient::Core& core) {
+    std::lock_guard<std::mutex> lock(const_cast<std::mutex&>(core.mutex));
+    return core.workerDone;
+}
+
+void joinRetiredWorkers() {
+    std::vector<RetiredWorker> workers;
+    {
+        std::lock_guard<std::mutex> lock(retiredWorkers().mutex);
+        workers.swap(retiredWorkers().workers);
+    }
+    for (RetiredWorker& worker : workers) {
+        if (worker.thread.joinable()) {
+            worker.thread.join();
+        }
+    }
+}
+
+void retireWorker(std::shared_ptr<LanguageClient::Core> core, std::thread thread) {
+    static std::once_flag registered;
+    std::call_once(registered, [] { qAddPostRoutine(joinRetiredWorkers); });
+    std::vector<RetiredWorker> finished;
+    {
+        std::lock_guard<std::mutex> lock(retiredWorkers().mutex);
+        auto& workers = retiredWorkers().workers;
+        for (auto it = workers.begin(); it != workers.end();) {
+            if (workerFinished(*it->core)) {
+                finished.push_back(std::move(*it));
+                it = workers.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        workers.push_back(RetiredWorker{std::move(core), std::move(thread)});
+    }
+    for (RetiredWorker& worker : finished) {
+        worker.thread.join(); // its work is done; join returns promptly
+    }
+}
+
+} // namespace
 
 LanguageClient::LanguageClient(CodeDocumentBridge* bridge, LanguageService::Options options, QObject* parent)
     : QObject(parent)
     , core_(std::make_shared<Core>())
     , bridge_(bridge)
     , baseOptions_(std::move(options)) {
+    core_->owner = this;
     semanticTimer_.setSingleShot(true);
     semanticTimer_.setInterval(20); // legacy: tokens 20 ms after a refresh
     connect(&semanticTimer_, &QTimer::timeout, this, [this] { requestSemanticTokens(); });
@@ -75,14 +146,18 @@ LanguageClient::~LanguageClient() {
     // destruction returns promptly and never blocks the GUI thread on
     // clangd shutdown. Queued deliveries to this (dying) context are
     // discarded by Qt once it is destroyed.
-    core_->closed.store(true);
+    {
+        std::lock_guard<std::mutex> lock(core_->postMutex);
+        core_->closed.store(true);
+        core_->owner = nullptr;
+    }
     {
         std::lock_guard<std::mutex> lock(core_->mutex);
         core_->shutdown = true;
     }
     core_->cv.notify_all();
     if (core_->thread.joinable()) {
-        core_->thread.detach();
+        retireWorker(core_, std::move(core_->thread));
     }
 }
 
@@ -109,20 +184,21 @@ QString LanguageClient::stateName() const {
 
 namespace {
 
-// Marshals a service-thread callback to the GUI thread through the client
-// context object; discarded automatically if the client dies first.
+// Marshals a service-thread callback to the GUI thread. `fn` receives the
+// client and runs on the GUI thread only while the client is alive.
 template <typename Fn>
-void marshalToGui(const std::weak_ptr<LanguageClient::Core>& weakCore, const QPointer<LanguageClient>& context,
-                  Fn&& fn) {
+void marshalToGui(const std::weak_ptr<LanguageClient::Core>& weakCore, Fn&& fn) {
     auto core = weakCore.lock();
-    if (!core || core->closed.load()) {
+    if (!core) {
         return;
     }
-    QObject* object = context.data();
-    if (!object) {
+    std::lock_guard<std::mutex> lock(core->postMutex);
+    LanguageClient* owner = core->owner;
+    if (core->closed.load() || owner == nullptr) {
         return;
     }
-    QMetaObject::invokeMethod(object, std::forward<Fn>(fn), Qt::QueuedConnection);
+    QMetaObject::invokeMethod(
+        owner, [owner, fn = std::forward<Fn>(fn)]() mutable { fn(owner); }, Qt::QueuedConnection);
 }
 
 QVariantMap completionMap(const builder::engine::Completion& result) {
@@ -173,29 +249,28 @@ void LanguageClient::start() {
 
     LanguageService::Options options = std::move(baseOptions_);
     const std::weak_ptr<Core> weakCore(core_);
-    const QPointer<LanguageClient> context(this);
-    options.onDiagnostics = [weakCore, context](std::uint64_t revision,
+    options.onDiagnostics = [weakCore](std::uint64_t revision,
                                                 std::vector<builder::contracts::Diagnostic> diagnostics) mutable {
-        marshalToGui(weakCore, context,
-                     [object = context.data(), revision, diagnostics = std::move(diagnostics)]() mutable {
+        marshalToGui(weakCore,
+                     [revision, diagnostics = std::move(diagnostics)](LanguageClient* object) mutable {
                          static_cast<LanguageClient*>(object)->deliverDiagnostics(revision, std::move(diagnostics));
                      });
     };
-    options.onStateChanged = [weakCore, context](builder::engine::LanguageServiceState state,
+    options.onStateChanged = [weakCore](builder::engine::LanguageServiceState state,
                                                  const std::string& detail) {
-        marshalToGui(weakCore, context, [object = context.data(), state = static_cast<int>(state),
-                                         detail = QString::fromStdString(detail)] {
+        marshalToGui(weakCore, [state = static_cast<int>(state),
+                                         detail = QString::fromStdString(detail)](LanguageClient* object) {
             static_cast<LanguageClient*>(object)->deliverState(state, detail);
         });
     };
-    options.onAnalysisInvalidated = [weakCore, context](std::uint64_t revision) {
-        marshalToGui(weakCore, context, [object = context.data(), revision] {
+    options.onAnalysisInvalidated = [weakCore](std::uint64_t revision) {
+        marshalToGui(weakCore, [revision](LanguageClient* object) {
             static_cast<LanguageClient*>(object)->deliverAnalysisInvalidated(revision);
         });
     };
 
     std::shared_ptr<Core> core = core_;
-    core_->thread = std::thread([core, context, options = std::move(options)]() mutable {
+    core_->thread = std::thread([core, options = std::move(options)]() mutable {
         std::string error;
         std::unique_ptr<LanguageService> service = LanguageService::start(std::move(options), &error);
         if (!service) {
@@ -203,8 +278,7 @@ void LanguageClient::start() {
                 std::lock_guard<std::mutex> lock(core->mutex);
                 core->workerDone = true;
             }
-            marshalToGui(std::weak_ptr<Core>(core), context, [object = context.data(),
-                                                              error = QString::fromStdString(error)] {
+            marshalToGui(std::weak_ptr<Core>(core), [error = QString::fromStdString(error)](LanguageClient* object) {
                 static_cast<LanguageClient*>(object)->deliverState(static_cast<int>(State::Failed), error);
             });
             // Complete queued requests as Unavailable.
@@ -314,19 +388,22 @@ void LanguageClient::flushDocumentSync() {
         }, true);
     }
     currentServiceRevision_ = serviceRevision;
-    revisionSlots_[serviceRevision] = slot;
     syncedSlot_ = slot;
     syncedDocumentId_ = documentId;
     syncedNativeRevision_ = nativeRevision;
     syncValid_ = posted;
 }
 
+// A result applies only to the text it was computed for: the newest synced
+// revision, and the bridge still showing exactly that synced text (same
+// slot, document and native revision). An edit not yet flushed, or a
+// document switch, makes every older result stale.
 bool LanguageClient::belongsToCurrent(std::uint64_t serviceRevision) const {
     if (serviceRevision != currentServiceRevision_ || !bridge_) {
         return false;
     }
-    const auto it = revisionSlots_.find(serviceRevision);
-    return it != revisionSlots_.end() && it->second == bridge_->currentSlot();
+    return syncedSlot_ == bridge_->currentSlot() && syncedDocumentId_ == bridge_->currentDocumentId()
+        && syncedNativeRevision_ == bridge_->revision();
 }
 
 void LanguageClient::deliverState(int state, const QString& detail) {
@@ -449,9 +526,8 @@ void LanguageClient::requestCompletion(std::size_t offset, const std::string& pr
         return;
     }
     const std::weak_ptr<Core> weakCore(core_);
-    const QPointer<LanguageClient> context(this);
-    auto done = [weakCore, context](builder::engine::Completion result) mutable {
-        marshalToGui(weakCore, context, [object = context.data(), result = std::move(result)]() mutable {
+    auto done = [weakCore](builder::engine::Completion result) mutable {
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
             static_cast<LanguageClient*>(object)->deliverCompletion(std::move(result));
         });
     };
@@ -487,9 +563,8 @@ void LanguageClient::requestSignatureHelp(std::size_t offset) {
         return;
     }
     const std::weak_ptr<Core> weakCore(core_);
-    const QPointer<LanguageClient> context(this);
-    auto done = [weakCore, context](builder::engine::SignatureHelp result) mutable {
-        marshalToGui(weakCore, context, [object = context.data(), result = std::move(result)]() mutable {
+    auto done = [weakCore](builder::engine::SignatureHelp result) mutable {
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
             static_cast<LanguageClient*>(object)->deliverSignatureHelp(std::move(result));
         });
     };
@@ -525,9 +600,8 @@ void LanguageClient::requestHover(std::size_t offset) {
         return;
     }
     const std::weak_ptr<Core> weakCore(core_);
-    const QPointer<LanguageClient> context(this);
-    auto done = [weakCore, context](builder::engine::Hover result) mutable {
-        marshalToGui(weakCore, context, [object = context.data(), result = std::move(result)]() mutable {
+    auto done = [weakCore](builder::engine::Hover result) mutable {
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
             static_cast<LanguageClient*>(object)->deliverHover(std::move(result));
         });
     };
@@ -555,11 +629,10 @@ void LanguageClient::requestSemanticTokens() {
         return;
     }
     const std::weak_ptr<Core> weakCore(core_);
-    const QPointer<LanguageClient> context(this);
-    auto done = [weakCore, context](builder::engine::SemanticTokens result) mutable {
-        marshalToGui(weakCore, context,
-                     [object = context.data(), revision = result.revision, tokens = std::move(result.tokens),
-                      status = static_cast<int>(result.status)]() mutable {
+    auto done = [weakCore](builder::engine::SemanticTokens result) mutable {
+        marshalToGui(weakCore,
+                     [revision = result.revision, tokens = std::move(result.tokens),
+                      status = static_cast<int>(result.status)](LanguageClient* object) mutable {
                          static_cast<LanguageClient*>(object)->deliverSemanticTokens(
                              revision, std::move(tokens), status);
                      });
