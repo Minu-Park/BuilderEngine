@@ -1,0 +1,636 @@
+import QtQuick
+import QtQuick.Layouts
+import Builder.Editor
+import Playground.UI 1.0 as Ui
+
+// Script editor composition (Qt Quick port of the Playground Script Editor
+// authoring UI): execution toolbar, page tabs over the code and interactive
+// parameters pages, the embedded code surface with its status bar, and the
+// console split below it. Host dialogs and execution stay with the host:
+// file-open and Load/Unload/Limits surface as model requests, and save/open
+// failures surface as errorOccurred for the host to present. Every color
+// comes from Ui.Theme (the code surface derives its palette the same way).
+Rectangle {
+    id: root
+
+    signal errorOccurred(string title, string message)
+
+    // The model this view presents; the owned one is replaced when the host
+    // assigns its own. Its bridge is the embedded editor's bridge.
+    property ScriptEditorModel model: ownedModel
+    property string currentPage: "code"
+    // SplitView ratio, caller-owned: 1 keeps the console collapsed.
+    property real splitFraction: 1.0
+    readonly property bool consoleCollapsed: splitFraction >= 0.999
+    // About 100 DIP of console on the first build, as legacy.
+    readonly property real consoleRevealHeight: 100
+    readonly property var theme: Ui.Theme
+
+    property alias codeEditor: editorView
+    property alias bridge: editorView.bridge
+    property alias documentCombo: fileCombo
+    property alias pageTabs: viewTabs
+    property alias pages: viewPages
+    property alias consoleList: consoleView
+    property alias editorFrame: editorFrame
+
+    implicitWidth: 640
+    implicitHeight: 560
+    color: Ui.Theme.colors.surface
+
+    ScriptEditorModel {
+        id: ownedModel
+    }
+
+    onModelChanged: root.attachModelBridge()
+
+    Component.onCompleted: root.attachModelBridge()
+
+    function attachModelBridge() {
+        if (model && editorView.bridge)
+            model.bridge = editorView.bridge
+    }
+
+    function documentEntries() {
+        var entries = []
+        if (!model)
+            return entries
+        var documents = model.documents
+        for (var i = 0; i < documents.length; ++i) {
+            var label = String(documents[i].title)
+            if (documents[i].modified)
+                label += "*"
+            entries.push({ "value": String(documents[i].id), "label": label })
+        }
+        return entries
+    }
+
+    function currentDocumentId() {
+        if (!model)
+            return ""
+        var documents = model.documents
+        var index = model.currentIndex
+        return index >= 0 && index < documents.length ? String(documents[index].id) : ""
+    }
+
+    function saveCurrentDocument() {
+        if (!model)
+            return
+        var result = model.saveCurrent()
+        if (result && !result.ok && result.message)
+            root.errorOccurred(qsTr("Save Error"), String(result.message))
+    }
+
+    function openScriptFile(path: string): bool {
+        if (!model || !path)
+            return false
+        var result = model.openFile(path)
+        if (!result.ok) {
+            root.errorOccurred(qsTr("Load Error"), String(result.message || ""))
+            return false
+        }
+        return true
+    }
+
+    function revealConsole() {
+        if (!consoleCollapsed)
+            return
+        var usable = editorSplit.height - editorSplit.handleSize
+        if (usable > consoleRevealHeight)
+            splitFraction = 1 - consoleRevealHeight / usable
+        else if (usable > 0)
+            splitFraction = 0.5
+        else
+            splitFraction = 0.75
+    }
+
+    function consoleColor(style) {
+        switch (style) {
+        case "error":
+            return Ui.Theme.colors.errorText
+        case "warning":
+            return Ui.Theme.colors.warningText
+        case "success":
+            return Ui.Theme.colors.success
+        case "command":
+            return Ui.Theme.colors.secondaryText
+        default:
+            return Ui.Theme.colors.text
+        }
+    }
+
+    function parameterAt(index) {
+        if (!model || index < 0 || index >= model.parameters.length)
+            return null
+        return model.parameters[index]
+    }
+
+    function parameterValue(index) {
+        var parameter = parameterAt(index)
+        return parameter ? Number(parameter.value) : 0
+    }
+
+    function formatParameterValue(parameter) {
+        if (!parameter)
+            return ""
+        var decimals = Number(parameter.decimals)
+        return decimals === 0 ? String(Math.round(Number(parameter.value)))
+                              : Number(parameter.value).toFixed(decimals)
+    }
+
+    function formatParameterBound(bound, decimals) {
+        var places = Number(decimals)
+        return places === 0 ? String(Math.round(Number(bound))) : Number(bound).toFixed(places)
+    }
+
+    // "Ln N, Col M" of the caret, as legacy (logical lines, 1-based).
+    readonly property string caretStatus: {
+        var edit = editorView.textEdit
+        if (!edit)
+            return "Ln 1, Col 1"
+        var text = String(edit.text || "").replace(/\r\n|\r/g, "\n").replace(/\u2029/g, "\n")
+        var lines = text.substring(0, Math.max(0, edit.cursorPosition)).split("\n")
+        return "Ln " + lines.length + ", Col " + (lines[lines.length - 1].length + 1)
+    }
+
+    Connections {
+        target: root.model
+        function onBuildStateChanged() {
+            if (root.model && root.model.building)
+                root.revealConsole()
+        }
+        function onBuildFinished(result) {
+            root.revealConsole()
+        }
+    }
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: Ui.Theme.metrics["SPACE_TIGHT"]
+
+        // --- Execution toolbar: icons only, text in tooltips/names ---------
+        RowLayout {
+            objectName: "ProcessingToolBar"
+            Layout.fillWidth: true
+            Layout.leftMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+            Layout.rightMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+            Layout.topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+            spacing: Ui.Theme.metrics["SPACE_ROW"]
+
+            Ui.GlyphButton {
+                id: aiPromptButton
+                objectName: "ProcessingAiPromptButton"
+                glyph: "ai-generated-text"
+                tooltip: qsTr("Copy AI Guide Prompt to Clipboard")
+                onClicked: {
+                    if (root.model)
+                        root.model.copyAiPrompt()
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            Ui.GlyphButton {
+                id: buildButton
+                objectName: "ProcessingCompileButton"
+                glyph: "wrench"
+                tooltip: qsTr("Build in Script Editor")
+                enabled: root.model ? root.model.canBuild : false
+                onClicked: {
+                    if (root.model)
+                        root.model.build()
+                }
+            }
+
+            Ui.GlyphButton {
+                id: loadToggleButton
+                objectName: "ProcessingEnableToggle"
+                glyph: root.model && root.model.loaded ? "plug-connected" : "plug-disconnected"
+                tooltip: root.model && root.model.loaded ? qsTr("Unload script") : qsTr("Load script")
+                onClicked: {
+                    if (root.model)
+                        root.model.requestLoadToggle()
+                }
+            }
+
+            Ui.GlyphButton {
+                id: limitsButton
+                objectName: "ProcessingExecutionLimits"
+                glyph: "setting"
+                tooltip: qsTr("Script execution limits")
+                onClicked: {
+                    if (root.model)
+                        root.model.requestLimits()
+                }
+            }
+        }
+
+        // --- One surface frame: page tabs, rule, then the page stack -------
+        Rectangle {
+            id: editorFrame
+            objectName: "ProcessingEditorSurface"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            color: Ui.Theme.colors.surface
+            border.width: Ui.Theme.metrics["CONTROL_BORDER_WIDTH"]
+            border.color: Ui.Theme.colors.border
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                Ui.TabBar {
+                    id: viewTabs
+                    objectName: "ProcessingViewTabs"
+                    Layout.alignment: Qt.AlignLeft
+                    model: [
+                        { "label": qsTr("Code Editor"), "value": "code" },
+                        { "label": qsTr("Interactive Parameters"), "value": "parameters" }
+                    ]
+                    textRole: "label"
+                    valueRole: "value"
+                    currentValue: root.currentPage
+                    Accessible.name: qsTr("Script views")
+                    onActivated: (value) => { root.currentPage = value }
+                }
+
+                Ui.Separator {
+                    objectName: "ProcessingViewSeparator"
+                    Layout.fillWidth: true
+                    lineRole: "border"
+                    orientation: Qt.Horizontal
+                }
+
+                StackLayout {
+                    id: viewPages
+                    objectName: "ProcessingViewPages"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    currentIndex: root.currentPage === "parameters" ? 1 : 0
+
+                    // --- Code page ------------------------------------------
+                    Item {
+                        id: codePage
+                        objectName: "ProcessingEditorContainer"
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            spacing: 0
+
+                            RowLayout {
+                                objectName: "ProcessingTabBar"
+                                Layout.fillWidth: true
+                                spacing: Ui.Theme.metrics["SPACE_TIGHT"]
+
+                                Ui.ComboBox {
+                                    id: fileCombo
+                                    objectName: "ProcessingScriptComboBox"
+                                    Layout.preferredWidth: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"] * 10
+                                    Layout.minimumWidth: 0
+                                    Layout.alignment: Qt.AlignVCenter
+                                    model: root.documentEntries()
+                                    textRole: "label"
+                                    valueRole: "value"
+                                    currentIdentity: root.currentDocumentId()
+                                    Accessible.name: qsTr("Script documents")
+                                    onValueActivated: (value) => {
+                                        if (!root.model)
+                                            return
+                                        var documents = root.model.documents
+                                        for (var i = 0; i < documents.length; ++i) {
+                                            if (String(documents[i].id) === String(value)) {
+                                                root.model.select(i)
+                                                break
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Item {
+                                    Layout.fillWidth: true
+                                }
+
+                                Ui.GlyphButton {
+                                    objectName: "ProcessingTabAddBtn"
+                                    glyph: "plus-math"
+                                    density: "compact"
+                                    tooltip: qsTr("New Script")
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onClicked: {
+                                        if (root.model)
+                                            root.model.newScript()
+                                    }
+                                }
+
+                                Ui.GlyphButton {
+                                    id: deleteScriptButton
+                                    objectName: "ProcessingTabDeleteBtn"
+                                    glyph: "minus"
+                                    density: "compact"
+                                    tooltip: qsTr("Delete Current Script")
+                                    enabled: root.model ? root.model.canRemove : false
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onClicked: {
+                                        if (root.model)
+                                            root.model.removeCurrent()
+                                    }
+                                }
+
+                                Ui.GlyphButton {
+                                    objectName: "ProcessingTabLoadBtn"
+                                    glyph: "opened-folder"
+                                    density: "compact"
+                                    tooltip: qsTr("Load Script (.pgscript)")
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onClicked: {
+                                        if (root.model)
+                                            root.model.requestOpen()
+                                    }
+                                }
+
+                                Ui.GlyphButton {
+                                    objectName: "ProcessingTabSaveBtn"
+                                    glyph: "save"
+                                    density: "compact"
+                                    tooltip: qsTr("Save Script (.pgscript)")
+                                    Layout.alignment: Qt.AlignVCenter
+                                    onClicked: root.saveCurrentDocument()
+                                }
+                            }
+
+                            Ui.SplitView {
+                                id: editorSplit
+                                objectName: "ProcessingEditorSplitter"
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.minimumWidth: 0
+                                Layout.minimumHeight: 0
+                                orientation: Qt.Vertical
+                                firstFraction: root.splitFraction
+                                onResizeRequested: (fraction) => { root.splitFraction = fraction }
+
+                                first: Item {
+                                    objectName: "ProcessingEditorPane"
+
+                                    ColumnLayout {
+                                        anchors.fill: parent
+                                        spacing: 0
+
+                                        CodeEditorView {
+                                            id: editorView
+                                            objectName: "ProcessingCodeEditor"
+                                            Layout.fillWidth: true
+                                            Layout.fillHeight: true
+                                            Layout.minimumHeight: 0
+                                        }
+
+                                        Rectangle {
+                                            id: editorStatusBar
+                                            objectName: "EditorStatusBar"
+                                            Layout.fillWidth: true
+                                            // 22 DIP: the FIELD_CONTENT_HEIGHT token.
+                                            Layout.preferredHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
+                                            Layout.maximumHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
+                                            color: Ui.Theme.colors.surface
+
+                                            ColumnLayout {
+                                                anchors.fill: parent
+                                                spacing: 0
+
+                                                Ui.Separator {
+                                                    Layout.fillWidth: true
+                                                    lineRole: "border"
+                                                    orientation: Qt.Horizontal
+                                                }
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.fillHeight: true
+                                                    Layout.leftMargin: Ui.Theme.metrics["SPACE_ROW"]
+                                                    Layout.rightMargin: Ui.Theme.metrics["SPACE_ROW"]
+                                                    spacing: Ui.Theme.metrics["SPACE_CONTENT"]
+
+                                                    Ui.Label {
+                                                        objectName: "EditorStatusCursorPos"
+                                                        text: root.caretStatus
+                                                        inkRole: "secondaryText"
+                                                    }
+
+                                                    Ui.Label {
+                                                        objectName: "EditorStatusFileType"
+                                                        text: "C++"
+                                                        inkRole: "secondaryText"
+                                                    }
+
+                                                    Ui.Label {
+                                                        objectName: "EditorStatusSaveStatus"
+                                                        text: root.model ? root.model.saveStatus : ""
+                                                        inkRole: "secondaryText"
+                                                    }
+
+                                                    Item {
+                                                        Layout.fillWidth: true
+                                                    }
+
+                                                    Ui.Label {
+                                                        objectName: "EditorStatusClangd"
+                                                        text: editorView.bridge.languageState !== ""
+                                                              ? "clangd: " + editorView.bridge.languageState
+                                                              : "clangd"
+                                                        inkRole: "secondaryText"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                second: Item {
+                                    objectName: "ProcessingConsoleContainer"
+
+                                    ListView {
+                                        id: consoleView
+                                        objectName: "ProcessingConsoleLog"
+                                        anchors.fill: parent
+                                        clip: true
+                                        model: root.model ? root.model.console : null
+                                        onCountChanged: positionViewAtEnd()
+
+                                        delegate: Item {
+                                            id: consoleRow
+                                            objectName: "consoleRow"
+                                            required property string text
+                                            required property string style
+                                            required property int line
+                                            required property int index
+                                            property string rowStyle: style
+                                            property int rowLine: line
+                                            readonly property string rowFontFamily: consoleRowText.font.family
+                                            width: consoleView.width
+                                            height: consoleRowText.implicitHeight
+
+                                            Text {
+                                                id: consoleRowText
+                                                objectName: "consoleRowText"
+                                                x: Ui.Theme.metrics["SPACE_CONTENT"]
+                                                width: parent.width - 2 * Ui.Theme.metrics["SPACE_CONTENT"]
+                                                text: consoleRow.text
+                                                color: root.consoleColor(consoleRow.style)
+                                                font.family: Ui.Theme.fonts.FONT_MONO
+                                                font.pixelSize: Ui.Theme.fonts["FONT_BODY"]
+                                                elide: Text.ElideRight
+                                            }
+
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                onDoubleClicked: {
+                                                    if (root.model && root.model.revealConsoleLine(consoleRow.index)) {
+                                                        editorView.textEdit.forceActiveFocus()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Connections {
+                                        target: root.model ? root.model.console : null
+                                        function onCountChanged() {
+                                            consoleView.positionViewAtEnd()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // --- Interactive parameters page -------------------------
+                    Item {
+                        id: parameterPage
+                        objectName: "ProcessingParameterPage"
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: Ui.Theme.metrics["SPACE_CONTENT"]
+                            spacing: Ui.Theme.metrics["SPACE_ROW"]
+
+                            Ui.Label {
+                                objectName: "ProcessingParamEmpty"
+                                visible: !root.model || root.model.parameters.length === 0
+                                Layout.alignment: Qt.AlignLeft | Qt.AlignTop
+                                text: qsTr("Build a script to edit its interactive parameters.")
+                                inkRole: "secondaryText"
+                            }
+
+                            GridLayout {
+                                objectName: "ProcessingInteractiveGridLayout"
+                                visible: root.model && root.model.parameters.length > 0
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignTop
+                                columns: 3
+                                columnSpacing: Ui.Theme.metrics["SPACE_ROW"]
+                                rowSpacing: Ui.Theme.metrics["SPACE_TIGHT"]
+
+                                Repeater {
+                                    id: parameterRepeater
+                                    objectName: "parameterRepeater"
+                                    // A stable count keeps delegates (and their
+                                    // focus/drag state) alive across value edits.
+                                    model: root.model ? root.model.parameters.length : 0
+
+                                    delegate: RowLayout {
+                                        id: parameterRow
+                                        objectName: "parameterRow"
+                                        required property int index
+                                        Layout.columnSpan: 3
+                                        Layout.fillWidth: true
+                                        spacing: Ui.Theme.metrics["SPACE_ROW"]
+
+                                        readonly property var parameter: root.parameterAt(index)
+                                        readonly property string parameterName: parameter ? String(parameter.name) : ""
+                                        readonly property bool isBool: parameter ? Boolean(parameter.isBool) : false
+
+                                        Ui.Label {
+                                            objectName: "ProcessingParamNameLabel"
+                                            visible: !parameterRow.isBool
+                                            Layout.alignment: Qt.AlignVCenter
+                                            text: parameterRow.parameter ? String(parameterRow.parameter.displayName) : ""
+                                        }
+
+                                        Ui.CheckBox {
+                                            objectName: "ProcessingParamCheckBox"
+                                            visible: parameterRow.isBool
+                                            Layout.alignment: Qt.AlignVCenter
+                                            text: parameterRow.parameter ? String(parameterRow.parameter.displayName) : ""
+                                            checkState: parameterRow.parameter && Number(parameterRow.parameter.value) >= 0.5
+                                                        ? Qt.Checked : Qt.Unchecked
+                                            onToggleIntent: (state) => {
+                                                if (root.model)
+                                                    root.model.setParameterValue(parameterRow.index,
+                                                                                 state === Qt.Checked ? 1 : 0)
+                                            }
+                                        }
+
+                                        Ui.NumericField {
+                                            objectName: "ProcessingParamSpinBox"
+                                            visible: !parameterRow.isBool
+                                            Layout.alignment: Qt.AlignVCenter
+                                            Layout.preferredWidth: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"] * 6
+                                            Layout.minimumWidth: 0
+                                            valueText: parameterRow.parameter
+                                                       ? root.formatParameterValue(parameterRow.parameter) : ""
+                                            intMode: !parameterRow.parameter || Number(parameterRow.parameter.decimals) === 0
+                                            decimals: parameterRow.parameter ? Number(parameterRow.parameter.decimals) : 0
+                                            minimumText: parameterRow.parameter
+                                                         ? root.formatParameterBound(parameterRow.parameter.minimum,
+                                                                                     parameterRow.parameter.decimals) : ""
+                                            maximumText: parameterRow.parameter
+                                                         ? root.formatParameterBound(parameterRow.parameter.maximum,
+                                                                                     parameterRow.parameter.decimals) : ""
+                                            stepText: parameterRow.parameter && Number(parameterRow.parameter.decimals) === 0
+                                                      ? "1" : "0.1"
+                                            placeholderText: parameterRow.parameter
+                                                             ? String(parameterRow.parameter.displayName) : ""
+                                            onCommitRequested: (text) => {
+                                                if (root.model)
+                                                    root.model.setParameterValue(parameterRow.index, Number(text))
+                                            }
+                                            onStepRequested: (delta) => {
+                                                if (root.model)
+                                                    root.model.setParameterValue(parameterRow.index,
+                                                                                 root.parameterValue(parameterRow.index) + Number(delta))
+                                            }
+                                        }
+
+                                        ParameterSlider {
+                                            objectName: "ProcessingParamSlider"
+                                            visible: !parameterRow.isBool
+                                            Layout.alignment: Qt.AlignVCenter
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            minimum: parameterRow.parameter ? Number(parameterRow.parameter.minimum) : 0
+                                            maximum: parameterRow.parameter ? Number(parameterRow.parameter.maximum) : 1
+                                            decimals: parameterRow.parameter ? Number(parameterRow.parameter.decimals) : 0
+                                            value: parameterRow.parameter ? Number(parameterRow.parameter.value) : 0
+                                            Accessible.name: parameterRow.parameter
+                                                           ? String(parameterRow.parameter.displayName) : ""
+                                            onValueRequested: (requestedValue) => {
+                                                if (root.model)
+                                                    root.model.setParameterValue(parameterRow.index, requestedValue)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Item {
+                                Layout.fillHeight: true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

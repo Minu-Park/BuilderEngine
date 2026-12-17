@@ -252,6 +252,7 @@ static `Playground.UI` plugin and theme authority.
 | `bridge_attached_tests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `script_editor_model_tests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `build_client_tests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
+| `script_editor_view_tests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests, AI-prompt clipboard copy), the document combo (`*` marker, activation switching, delete enablement), page tabs, the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
 | `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
 ### Language presentation
@@ -546,6 +547,34 @@ and fill `parameters` from the built source; console lines reference their
 build's document for click-to-source (`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.
+
+`ScriptEditorView` (QML, `Builder.Editor`) composes the model over one
+embedded `CodeEditorView`: it binds a host-assigned `model` (creating its own
+by default) and sets the model's `bridge` to the embedded editor's bridge, so
+editor-first Tab handling inside the code surface is unchanged while the
+toolbar stays keyboard-reachable outside it. The icon-only execution toolbar
+(build gated on `canBuild`, AI-prompt clipboard copy through
+`ScriptEditorModel::copyAiPrompt`, the load/unload state toggle naming the
+next command, limits at the far right) sits directly above one surface frame
+holding the left-aligned page tabs, the 1 px `border` rule below them and the
+page stack — there is no usage banner and no second inset frame. The code
+page carries the file toolbar (document combo with the `*` modified marker,
+new/delete/open/save), the editor, a 22 DIP status bar (caret Ln/Col from the
+text caret, `C++`, `saveStatus`, and the clangd state from the bridge's
+read-only `languageState`, empty without a client), and below them a vertical
+`Ui.SplitView` whose console starts collapsed and reveals about 100 px on the
+first build; console rows take their colors from `Ui.Theme` roles by style,
+auto-scroll on append, and double-click reveals the referenced line and
+focuses the editor. The parameters page is a grid over `model.parameters`
+with no group title or border: bools are caller-owned `Ui.CheckBox`es
+(`toggleIntent` calls `setParameterValue`), numerics pair a label and a
+`Ui.NumericField` (int mode at zero decimals) with the module-local
+`ParameterSlider` (caller-owned `value`, `valueRequested` on drag/keys,
+quantized and clamped steps by decimals, styled only from theme roles), and
+an empty build shows a `secondaryText` hint instead. Save and open failures
+are reported through the view's `errorOccurred(title, message)` signal for the
+host to present; dialogs themselves stay with the host (`requestOpen`,
+`saveAsRequested`).
 
 ## Platform notes
 
