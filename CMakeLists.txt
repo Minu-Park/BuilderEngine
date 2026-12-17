@@ -50,6 +50,7 @@ add_library(builder_engine_script OBJECT
     src/engine/script/script_document.cpp
     src/engine/script/script_catalog.cpp
     src/engine/script/script_analysis.cpp
+    src/engine/script/member_access.cpp
     src/engine/script/script_build.cpp
     src/engine/script/build_log.cpp
     src/engine/script/wrapper_codegen.cpp

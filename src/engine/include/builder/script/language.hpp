@@ -8,6 +8,7 @@
 //
 // Text is UTF-8. Columns are UTF-8 byte columns (0-based) unless stated.
 
+#include "builder/engine/document.hpp"
 #include "builder/engine/toolchain.hpp"
 
 #include <string>
@@ -102,9 +103,20 @@ struct Dialect {
     std::vector<std::string> emphasizedCalls;
     std::string emphasizedCallRole;  // "script.call.emphasized"
     std::vector<CommentDirective> commentDirectives;
+    // Types whose declared variables get '.' / '->' correction (#1059).
+    std::vector<std::string> memberAccessTypes;  // {"cv::Mat"}
 };
 
 Dialect dialect();
+
+// Member-access resolver for engine::Document::cmdMemberAccess. Scans `text`
+// before `offset` (comments and string literals excluded) for the last
+// declaration of `identifier` with a dialect member-access type:
+// `T name`, `const T& name`, `T &name` -> Value; `T* name`, `T *name`,
+// `const T* name` -> Pointer. Unknown when there is none, when `offset` is
+// inside a comment or string, or for anything more complex (`T* a, b`).
+engine::MemberAccessKind memberAccessKind(std::string_view text, std::string_view identifier, std::size_t offset);
+engine::MemberAccessResolver memberAccessResolver();
 
 // True for wrapper-internal names that must not surface as completions
 // (generated helpers, ABI entry points).

@@ -415,6 +415,7 @@ Dialect dialect() {
     interactive.tabExpansion = "-range()";
     interactive.tabExpansionCursorOffset = -1;
     result.commentDirectives = {interactive};
+    result.memberAccessTypes = {"cv::Mat"};
     return result;
 }
 
