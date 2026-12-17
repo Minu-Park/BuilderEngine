@@ -172,6 +172,16 @@ public:
     // Multi-line block comment entry state per line (maintained incrementally for tokenizer).
     bool lineStartsInBlockComment(size_t lineIndex) const noexcept;
 
+    // Block-marker region of a line under the dialect (line backgrounds):
+    // the index into dialect().blockMarkers of the marker whose opener or
+    // closer the line is; else of the lowest-indexed marker open at the line
+    // (opened above and not closed yet); else kNoMarker. Maintained
+    // incrementally like the block-comment state: an edit revisits lines only
+    // until the open-marker state at a line start settles, so ordinary typing
+    // costs O(1) lines. setDialect() recomputes it. At most 32 markers count.
+    static constexpr size_t kNoMarker = static_cast<size_t>(-1);
+    size_t lineMarkerRegion(size_t lineIndex) const noexcept;
+
 private:
     struct LineEntry {
         size_t byteStart = 0;
