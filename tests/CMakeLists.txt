@@ -34,6 +34,10 @@ add_executable(completion_tests engine/completion_tests.cpp)
 target_link_libraries(completion_tests PRIVATE BuilderEngine::Engine)
 builder_engine_add_test(completion_tests)
 
+add_executable(workspace_tests engine/workspace_tests.cpp)
+target_link_libraries(workspace_tests PRIVATE BuilderEngine::Engine Threads::Threads)
+builder_engine_add_test(workspace_tests)
+
 # Script tests compare the Qt-free implementation byte-for-byte against the
 # PG goldens and compile the generated source with the real toolchain.
 add_executable(script_tests engine/script_tests.cpp)
