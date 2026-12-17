@@ -14,7 +14,7 @@ set_target_properties(BuilderEngineEditor PROPERTIES EXPORT_NAME Editor OUTPUT_N
 qt_add_qml_module(BuilderEngineEditor
     URI Builder.Editor
     VERSION 1.0
-    QML_FILES CodeEditorView.qml
+    QML_FILES CodeEditorView.qml ScriptEditorView.qml ParameterSlider.qml
     SOURCES
         CodeDocumentBridge.h CodeDocumentBridge.cpp
         CodeGutter.h CodeGutter.cpp

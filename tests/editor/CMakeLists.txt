@@ -35,6 +35,9 @@ builder_editor_add_test(bridge_attached_tests)
 builder_editor_add_test(script_editor_model_tests)
 # BuildClient and the model build flow (P4c2) with a real toolchain.
 builder_editor_add_test(build_client_tests)
+# ScriptEditorView composition (P4c2b): toolbar, tabs, combo, status bar,
+# console and the parameters grid over a real build where needed.
+builder_editor_add_test(script_editor_view_tests)
 
 # Exactly one static Playground.UI plugin registration in the host binary,
 # none inside the editor archive. On Windows CMAKE_NM is empty and a linked

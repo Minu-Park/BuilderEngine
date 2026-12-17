@@ -56,6 +56,9 @@ class CodeDocumentBridge : public QObject {
     Q_PROPERTY(int diagnosticCount READ diagnosticCount NOTIFY diagnosticsChanged)
     Q_PROPERTY(qint64 assistRowsExamined READ assistRowsExamined NOTIFY statsChanged)
     Q_PROPERTY(bool hasPendingExpansion READ hasPendingExpansion NOTIFY pendingExpansionChanged)
+    // Language-client state name ("Offline"/"Starting"/"Ready"/"Failed"),
+    // or empty when no client is attached (host status-bar presentation).
+    Q_PROPERTY(QString languageState READ languageState NOTIFY languageStateChanged)
 
 public:
     struct DiagnosticPresentation {
@@ -112,6 +115,7 @@ public:
     // with no client attached.
     void setLanguageClient(LanguageClient* client);
     LanguageClient* languageClient() const;
+    QString languageState() const;
 
     // Member-access ('.' / '->') resolver for cmdMemberAccess; defaults to
     // the script dialect resolver, like the editing dialect.
@@ -149,6 +153,10 @@ public:
     // Moves the caret to the start of a 0-based logical line of the current
     // document (clamped) through selectionRequested.
     Q_INVOKABLE void revealLine(int line);
+    // 1-based {line, column} of a UTF-16 position in the current document
+    // (clamped; column in UTF-16 units within the logical line, as legacy
+    // QTextCursor::columnNumber). O(log lines): no text copy.
+    Q_INVOKABLE QVariantMap lineColumnAt(int utf16Position) const;
 
     // Build diagnostics (source "compiler") for `document`, kept apart from
     // the language client's diagnostics and presented together with them
@@ -284,6 +292,7 @@ signals:
     // The presented document changed (attach, detach, slot switch).
     void currentDocumentChanged();
     void languageClientChanged();
+    void languageStateChanged();
     void pendingExpansionChanged();
     void completionReady(const QVariantMap& result);
     void signatureHelpReady(const QVariantMap& result);
@@ -376,4 +385,5 @@ private:
     QMetaObject::Connection clientCompletionConnection_;
     QMetaObject::Connection clientSignatureConnection_;
     QMetaObject::Connection clientHoverConnection_;
+    QMetaObject::Connection clientStateConnection_;
 };

@@ -78,6 +78,10 @@ const Document& CodeDocumentBridge::coreDocument() const { return doc(); }
 
 LanguageClient* CodeDocumentBridge::languageClient() const { return languageClient_.data(); }
 
+QString CodeDocumentBridge::languageState() const {
+    return languageClient_ ? languageClient_->stateName() : QString();
+}
+
 void CodeDocumentBridge::setPalette(CodePalette* palette) {
     if (palette_ == palette) {
         return;
@@ -110,6 +114,7 @@ void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
     disconnect(clientCompletionConnection_);
     disconnect(clientSignatureConnection_);
     disconnect(clientHoverConnection_);
+    disconnect(clientStateConnection_);
     languageClient_ = client;
     if (client) {
         clientCompletionConnection_ =
@@ -118,9 +123,12 @@ void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
             connect(client, &LanguageClient::signatureHelpReady, this, &CodeDocumentBridge::signatureHelpReady);
         clientHoverConnection_ =
             connect(client, &LanguageClient::hoverReady, this, &CodeDocumentBridge::hoverReady);
+        clientStateConnection_ =
+            connect(client, &LanguageClient::stateChanged, this, &CodeDocumentBridge::languageStateChanged);
         notifyLanguageClient();
     }
     emit languageClientChanged();
+    emit languageStateChanged();
 }
 
 void CodeDocumentBridge::setMemberAccessResolver(builder::engine::MemberAccessResolver resolver) {
@@ -286,6 +294,16 @@ void CodeDocumentBridge::revealLine(int line) {
     const int clamped = std::clamp(line, 0, last);
     const size_t offset = document.lineInfo(static_cast<size_t>(clamped)).utf16Start;
     emit selectionRequested(static_cast<int>(offset), static_cast<int>(offset));
+}
+
+QVariantMap CodeDocumentBridge::lineColumnAt(int utf16Position) const {
+    const Document& document = doc();
+    const size_t position = std::min(static_cast<size_t>(std::max(utf16Position, 0)), document.utf16Length());
+    const size_t line = document.lineForUtf16Offset(position);
+    const LineInfo info = document.lineInfo(line);
+    const size_t column = position > info.utf16Start ? std::min(position, info.utf16End) - info.utf16Start : 0;
+    return QVariantMap{{QStringLiteral("line"), static_cast<int>(line) + 1},
+                       {QStringLiteral("column"), static_cast<int>(column) + 1}};
 }
 
 void CodeDocumentBridge::applyBuildDiagnostics(const Document& document, std::uint64_t revision,
