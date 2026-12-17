@@ -51,6 +51,11 @@ target_link_libraries(language_tests PRIVATE BuilderEngine::Engine Threads::Thre
 builder_engine_add_test(language_tests)
 set_tests_properties(language_tests PROPERTIES TIMEOUT 300)
 
+add_executable(script_language_tests engine/script_language_tests.cpp)
+target_link_libraries(script_language_tests PRIVATE BuilderEngine::Engine Threads::Threads)
+builder_engine_add_test(script_language_tests)
+set_tests_properties(script_language_tests PROPERTIES TIMEOUT 300)
+
 # Internal platform-layer tests (std-only TUs against private headers).
 foreach(t process_tests lsp_tests)
     add_executable(${t} engine/${t}.cpp)
