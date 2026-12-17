@@ -1,0 +1,725 @@
+// Toolchain tests: std-only TU against the public API (no Qt, no
+// QCoreApplication), linking BuilderEngine::Engine. The registry and compile
+// plan cases port the legacy CodeEditor tests (docs/provenance.md); the
+// fingerprint, change-handler, real-compile and cancellation cases cover the
+// new contract behaviour.
+#include "builder/engine/toolchain.hpp"
+#include "test_support.hpp"
+
+#include <algorithm>
+#include <iostream>
+
+using namespace builder::engine;
+namespace fs = std::filesystem;
+
+namespace {
+
+bool contains(const std::string& haystack, const std::string& needle) {
+    return haystack.find(needle) != std::string::npos;
+}
+
+bool containsArg(const std::vector<std::string>& args, const std::string& needle) {
+    return std::find(args.begin(), args.end(), needle) != args.end();
+}
+
+std::size_t countArg(const std::vector<std::string>& args, const std::string& needle) {
+    return static_cast<std::size_t>(std::count(args.begin(), args.end(), needle));
+}
+
+bool endsWith(const std::string& text, const std::string& suffix) {
+    return text.size() >= suffix.size()
+        && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool startsWith(const std::string& text, const std::string& prefix) {
+    return text.size() >= prefix.size() && text.compare(0, prefix.size(), prefix) == 0;
+}
+
+// ASCII temp dir (the unicode one is reserved for the real-compile cases).
+fs::path makeTempDir(const char* tag) {
+    const fs::path dir = fs::temp_directory_path()
+        / ("builder-toolchain-" + std::string(tag) + "-" + std::to_string(currentProcessIdForTests()));
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    return dir;
+}
+
+void createEmptyFile(const fs::path& path) {
+    writeFile(path, "");
+}
+
+Library makeLibrary(const fs::path& root) {
+    Library library;
+    library.id = "Demo";
+    library.displayName = "Demo";
+    library.includeDir = utf8Path(root);
+    library.libraryDir = utf8Path(root);
+    return library;
+}
+
+// Creates the platform link/runtime files for a one-library fixture and
+// returns the library entry referencing them.
+Library makePortableLibrary(const fs::path& root, const char* id, const char* name) {
+    const fs::path includeDir = root / "include";
+    const fs::path libraryDir = root / "lib";
+    const fs::path runtimeDir = root / "bin";
+    fs::create_directories(includeDir);
+    fs::create_directories(libraryDir);
+    fs::create_directories(runtimeDir);
+    writeFile(includeDir / "demo.h", "#pragma once\n");
+#if defined(_WIN32)
+    createEmptyFile(libraryDir / "demo.lib");
+    createEmptyFile(runtimeDir / "demo.dll");
+#elif defined(__APPLE__)
+    createEmptyFile(libraryDir / "libdemo.dylib");
+#else
+    createEmptyFile(libraryDir / "libdemo.so");
+#endif
+    Library library;
+    library.id = id;
+    library.displayName = name;
+    library.includeDir = utf8Path(includeDir);
+    library.libraryDir = utf8Path(libraryDir);
+    library.runtimeDir = utf8Path(runtimeDir);
+    library.libraries = {"demo"};
+    library.signatureHeaders = {"demo.h"};
+    return library;
+}
+
+void registryPersistsConfiguredEntries() {
+    const fs::path dir = makeTempDir("persist");
+    const fs::path settingsPath = dir / "editor.ini";
+    const Library library = makePortableLibrary(dir, "Demo", "Demo Library");
+
+    {
+        LibraryRegistry registry(utf8Path(settingsPath));
+        CHECK(registry.settingsFilePath() == utf8Path(settingsPath));
+        registry.addOrUpdate(library);
+        CHECK(registry.isAvailable("Demo"));
+    }
+
+    // The INI keys are exactly the legacy CodeEditor ones. QSettings' INI
+    // writer puts the first key component in a [CodeEditor] section and
+    // flattens the remaining '/'-separated components with '\'
+    // (e.g. CodeEditor/Libraries/Demo/DisplayName -> Libraries\Demo\DisplayName).
+    const std::string text = readFile(settingsPath);
+    CHECK(contains(text, "[CodeEditor]"));
+    CHECK(contains(text, "Libraries\\List="));
+    CHECK(contains(text, "Libraries\\Demo\\DisplayName=Demo Library"));
+    CHECK(contains(text, "Libraries\\Demo\\IncludeDir="));
+    CHECK(contains(text, "Libraries\\Demo\\LibraryDir="));
+    CHECK(contains(text, "Libraries\\Demo\\RuntimeDir="));
+    CHECK(contains(text, "Libraries\\Demo\\Libraries=demo"));
+    CHECK(contains(text, "Libraries\\Demo\\SignatureHeaders=demo.h"));
+    CHECK(!contains(text, "RuntimeLibraries"));
+
+    LibraryRegistry reloaded(utf8Path(settingsPath));
+    const auto restored = reloaded.library("Demo");
+    CHECK(restored.has_value());
+    if (restored) {
+        CHECK(restored->displayName == "Demo Library");
+        CHECK(restored->includeDir == library.includeDir);
+        CHECK(restored->libraryDir == library.libraryDir);
+        CHECK(restored->runtimeDir == library.runtimeDir);
+        CHECK(restored->libraries == library.libraries);
+        CHECK(restored->signatureHeaders == library.signatureHeaders);
+        CHECK(restored->available);
+    }
+    CHECK(reloaded.libraryIds() == std::vector<std::string>{"Demo"});
+
+    // Last browse directory persists under the legacy key without a revision.
+    const std::uint64_t before = reloaded.revision();
+    reloaded.setLastBrowseDirectory(utf8Path(dir / "somewhere" / ".." / "target"));
+    CHECK(reloaded.revision() == before);
+    CHECK(!reloaded.lastBrowseDirectory().empty());
+    CHECK(contains(readFile(settingsPath), "[CodeEditor]"));
+    CHECK(contains(readFile(settingsPath), "LastBrowseDirectory="));
+
+    fs::remove_all(dir);
+}
+
+void registryIgnoresPredecessorKeys() {
+    const fs::path dir = makeTempDir("predecessor");
+    const fs::path settingsPath = dir / "editor.ini";
+    writeFile(settingsPath,
+              "[RuntimeLibraries]\n"
+              "List=Old\n"
+              "\n"
+              "[RuntimeLibraries/Old]\n"
+              "DisplayName=Old\n");
+
+    LibraryRegistry registry(utf8Path(settingsPath));
+    CHECK(registry.libraryIds().empty());
+    CHECK(!registry.library("Old").has_value());
+
+    // The canonical key now exists (the legacy loadDefaults persisted it).
+    const std::string text = readFile(settingsPath);
+    CHECK(contains(text, "[CodeEditor]"));
+    CHECK(contains(text, "Libraries\\List="));
+
+    fs::remove_all(dir);
+}
+
+void registryWithoutSettingsPathRemainsInMemory() {
+    const fs::path dir = makeTempDir("memory");
+    LibraryRegistry registry;
+    CHECK(registry.settingsFilePath().empty());
+
+    Library library = makeLibrary(dir);
+    library.id = "Transient";
+    registry.setLibraries({library});
+    CHECK(contains(registry.libraryIds()[0], "Transient"));
+    CHECK(registry.lastBrowseDirectory().empty());
+    registry.setLastBrowseDirectory("/somewhere/else");
+    CHECK(registry.lastBrowseDirectory().empty()); // no path: nothing persists
+
+    // A fresh in-memory registry starts empty, and load() clears (legacy
+    // initialize({}) behaviour).
+    LibraryRegistry fresh;
+    CHECK(fresh.libraryIds().empty());
+    registry.load();
+    CHECK(registry.libraryIds().empty());
+
+    fs::remove_all(dir);
+}
+
+void registryKeepsLinkAndRuntimeSearchSeparate() {
+    const fs::path scratch = makeTempDir("separate");
+    const fs::path first = scratch / "first";
+    const fs::path second = scratch / "second";
+    fs::create_directories(first);
+    fs::create_directories(second);
+
+#if defined(_WIN32)
+    const std::string secondName = "second.LiB";
+    const std::string firstLinkFile = "first-1.lib";
+    const std::string secondLinkFile = "libsecond.LiB";
+    const std::string wrongLinkFile = "libsecond-other.LiB";
+#elif defined(__APPLE__)
+    const std::string secondName = "second";
+    const std::string firstLinkFile = "libfirst-1.dylib";
+    const std::string secondLinkFile = "libsecond.a";
+    const std::string wrongLinkFile = "libsecond.dll";
+#else
+    const std::string secondName = "second";
+    const std::string firstLinkFile = "libfirst-1.so";
+    const std::string secondLinkFile = "libsecond.a";
+    const std::string wrongLinkFile = "libsecond.dll";
+#endif
+    createEmptyFile(first / firstLinkFile);
+    // A matching directory in the first search location is not a binary.
+    fs::create_directories(first / secondLinkFile);
+    createEmptyFile(second / secondLinkFile);
+    createEmptyFile(second / wrongLinkFile);
+
+    Library library;
+    library.includeDir = utf8Path(scratch);
+    library.libraryDir = " " + utf8Path(first) + " | " + utf8Path(second) + " ";
+    library.libraries = {"first", secondName};
+#if defined(_WIN32)
+    const fs::path runtime = scratch / "runtime";
+    fs::create_directories(runtime);
+    const std::string secondRuntimeFile = "libsecond-1.dll";
+    createEmptyFile(runtime / "first-1.dll");
+    createEmptyFile(runtime / secondRuntimeFile);
+    library.runtimeDir = " " + utf8Path(runtime) + " ";
+#else
+    library.runtimeDir = utf8Path(scratch / "not-a-runtime-directory");
+#endif
+
+    {
+        const auto valid = validateLibrary(library);
+        if (!valid.ok) std::cerr << "unexpected validation failure: " << valid.errorDetail << "\n";
+        CHECK(valid.ok);
+    }
+
+    fs::remove(second / secondLinkFile);
+#if defined(_WIN32)
+    fs::remove(runtime / secondRuntimeFile);
+    // Neither an identically named file in a link directory nor a directory
+    // in the runtime path satisfies the runtime DLL check.
+    createEmptyFile(second / secondRuntimeFile);
+    fs::create_directories(runtime / secondRuntimeFile);
+#endif
+    const auto missingLink = validateLinkLibraries(library);
+    CHECK(!missingLink.ok);
+    CHECK(contains(missingLink.errorDetail, ".LiB") || contains(missingLink.errorDetail, secondName)
+          || contains(missingLink.errorDetail, "second"));
+    CHECK(validateLibrary(library).errorDetail == missingLink.errorDetail);
+
+    library.includeDir = utf8Path(scratch / "not-an-include-directory");
+    const auto missingPath = validateLibraryPaths(library);
+    CHECK(!missingPath.ok);
+    CHECK(validateLibrary(library).errorDetail == missingPath.errorDetail);
+
+    library.includeDir = utf8Path(scratch);
+    createEmptyFile(second / secondLinkFile);
+#if defined(_WIN32)
+    const auto missingRuntime = validateRuntimeLibraries(library);
+    CHECK(!missingRuntime.ok);
+    CHECK(contains(missingRuntime.errorDetail, secondName));
+    CHECK(missingRuntime.errorDetail != missingLink.errorDetail);
+    CHECK(validateLibrary(library).errorDetail == missingRuntime.errorDetail);
+#else
+    CHECK(validateLibrary(library).ok);
+#endif
+
+    fs::remove_all(scratch);
+}
+
+void compilePlanUsesCompilerSpecificStandardFlag(const char* argv0) {
+    const fs::path scratch = makeTempDir("plan");
+    const fs::path sourcePath = scratch / "unit.cpp";
+    writeFile(sourcePath, "extern \"C\" int probe() { return 0; }\n");
+
+    CompileRequest request;
+    request.scratchDir = utf8Path(scratch);
+    request.sourceFileName = "unit.cpp";
+    request.extraIncludeDirs = {utf8Path(scratch), utf8Path(scratch)};
+
+    // GNU-like plan. `prepare` only validates that the path is executable; the
+    // plan is not launched here. Reuse this test binary so the contract is
+    // portable across hosts without assuming /usr/bin/c++.
+    BuildEnvironment gnuLike;
+    gnuLike.compilerPath = utf8Path(fs::absolute(pathFromUtf8(argv0)));
+    gnuLike.compilerId = "Clang";
+    gnuLike.sharedLibrarySuffix = ".dylib";
+    gnuLike.extraIncludeDirs = {utf8Path(scratch)};
+
+    std::string error;
+    const auto gnuPlan = prepareCompile(gnuLike, request, &error);
+    CHECK(gnuPlan.has_value());
+    if (!error.empty()) std::cerr << "gnu plan error: " << error << "\n";
+    if (gnuPlan) {
+        CHECK(containsArg(gnuPlan->arguments, "-std=c++20"));
+        CHECK(!containsArg(gnuPlan->arguments, "-std:c++20"));
+        CHECK(countArg(gnuPlan->arguments, "-I" + utf8Path(scratch)) == 1);
+        CHECK(startsWith(gnuPlan->outputFileName, "libunit_"));
+        CHECK(endsWith(gnuPlan->outputFileName, ".dylib"));
+    }
+
+    // MSVC-like plan (cl.exe through the vcvars batch when one is found; the
+    // standard flag then lives in the batch file, not the plan arguments).
+    BuildEnvironment msvcLike;
+    msvcLike.compilerPath = "cl";
+    msvcLike.compilerId = "MSVC";
+    msvcLike.sharedLibrarySuffix = ".dll";
+
+    const auto msvcPlan = prepareCompile(msvcLike, request, &error);
+    CHECK(msvcPlan.has_value());
+    if (msvcPlan) {
+        if (msvcPlan->compilerPath == "cmd.exe") {
+            const std::string batch = readFile(pathFromUtf8(msvcPlan->arguments.back()));
+            CHECK(contains(batch, "/std:c++20"));
+        } else {
+            CHECK(containsArg(msvcPlan->arguments, "/std:c++20"));
+        }
+        CHECK(startsWith(msvcPlan->outputFileName, "unit_"));
+        CHECK(endsWith(msvcPlan->outputFileName, ".dll"));
+    }
+
+    // clang-cl takes the MSVC argument dialect plus the Windows SDK wiring.
+    BuildEnvironment clangClLike;
+    clangClLike.compilerPath = "clang-cl.exe";
+    clangClLike.compilerId = "Clang";
+    clangClLike.sharedLibrarySuffix = ".dll";
+    clangClLike.systemIncludeDirs = {utf8Path(scratch)};
+    clangClLike.systemLibDirs = {utf8Path(scratch)};
+
+    const auto clangClPlan = prepareCompile(clangClLike, request, &error);
+    CHECK(clangClPlan.has_value());
+    if (clangClPlan) {
+        CHECK(containsArg(clangClPlan->arguments, "/std:c++20"));
+#if defined(_WIN32)
+        CHECK(containsArg(clangClPlan->arguments, "-fuse-ld=lld"));
+        CHECK(containsArg(clangClPlan->arguments, "-imsvc"));
+        CHECK(containsArg(clangClPlan->arguments, "/LIBPATH:" + utf8Path(scratch)));
+#endif
+    }
+
+    fs::remove_all(scratch);
+}
+
+void toolPathsDoNotAssumeConsumerLayout(const char* argv0) {
+    const fs::path dir = makeTempDir("toolpaths");
+    // The host passes the compiler path explicitly, even with spaces in it.
+    const fs::path compiler = dir / "consumer compiler.exe";
+    std::error_code ec;
+    fs::copy_file(pathFromUtf8(argv0), compiler, ec);
+    CHECK(!ec);
+
+    LibraryRegistry registry;
+    ToolPaths tools;
+    tools.compiler = utf8Path(compiler);
+    tools.languageServer = utf8Path(dir / "language server.exe");
+    tools.windowsSdk = utf8Path(dir / "SDK packages");
+
+    const BuildEnvironment env = detectBuildEnvironment(tools, ToolchainDefaults{}, registry);
+    CHECK(env.compilerPath == tools.compiler);
+    CHECK(env.validationError().empty());
+
+    // With nothing configured, discovery follows PATH/platform candidates; it
+    // never points into the consumer/test layout above.
+    const BuildEnvironment discovered = detectBuildEnvironment(ToolPaths{}, ToolchainDefaults{}, registry);
+    CHECK(!discovered.compilerPath.empty());
+    CHECK(discovered.compilerPath != tools.compiler);
+    CHECK(!contains(discovered.compilerPath, utf8Path(dir)));
+
+    // Missing-toolchain guidance is neutral unless the host supplies its own
+    // install route through the hint.
+    const WindowsToolchain missing;
+    const std::string neutral = windowsToolchainError(missing, ToolPaths{});
+    CHECK(contains(neutral, "Windows SDK C++ headers and libraries"));
+    CHECK(contains(neutral, "visualstudio.microsoft.com"));
+    CHECK(!contains(neutral, "application setup"));
+
+    ToolPaths hinted;
+    hinted.toolchainInstallHint = "Install them from the consumer's maintenance menu.";
+    const std::string hintedError = windowsToolchainError(missing, hinted);
+    CHECK(endsWith(hintedError, hinted.toolchainInstallHint));
+    CHECK(!contains(hintedError, "visualstudio.microsoft.com"));
+
+    fs::remove_all(dir);
+}
+
+void changeHandlerAndRevisionFireExactlyOnRealChanges() {
+    const fs::path dir = makeTempDir("handler");
+    const fs::path includeDir = dir / "include";
+    const fs::path libraryDir = dir / "lib";
+    const fs::path runtimeDir = dir / "bin";
+    fs::create_directories(includeDir);
+    fs::create_directories(libraryDir);
+    fs::create_directories(runtimeDir);
+    writeFile(includeDir / "sig.h", "#pragma once\n");
+
+    Library library;
+    library.id = "Demo";
+    library.displayName = "Demo";
+    library.includeDir = utf8Path(includeDir);
+    library.libraryDir = utf8Path(libraryDir);
+    library.runtimeDir = utf8Path(runtimeDir);
+    library.signatureHeaders = {"sig.h"};
+
+    LibraryRegistry registry;
+    int calls = 0;
+    std::vector<std::string> lastChanged;
+    bool lastWasWholeReplacement = false;
+    registry.setChangeHandler([&](const std::vector<std::string>& changedIds) {
+        ++calls;
+        lastChanged = changedIds;
+        lastWasWholeReplacement = changedIds.empty();
+    });
+
+    CHECK(registry.revision() == 0);
+    registry.addOrUpdate(library);
+    CHECK(registry.revision() == 1);
+    CHECK(calls == 1);
+    CHECK(lastChanged == std::vector<std::string>{"Demo"});
+    CHECK(registry.isAvailable("Demo"));
+
+    registry.addOrUpdate(library); // identical: no-op
+    CHECK(registry.revision() == 1);
+    CHECK(calls == 1);
+
+    Library changed = library;
+    changed.displayName = "Demo Renamed";
+    registry.addOrUpdate(changed);
+    CHECK(registry.revision() == 2);
+    CHECK(calls == 2);
+    CHECK(lastChanged == std::vector<std::string>{"Demo"});
+
+    registry.remove("NoSuchLibrary"); // absent: no-op
+    CHECK(registry.revision() == 2);
+    CHECK(calls == 2);
+
+    registry.resolveAll(); // no availability flip: no-op
+    CHECK(registry.revision() == 2);
+    CHECK(calls == 2);
+
+    registry.setLibraries({changed}); // same content: no-op
+    CHECK(registry.revision() == 2);
+    CHECK(calls == 2);
+
+    Library other = changed;
+    other.id = "Other";
+    registry.setLibraries({changed, other});
+    CHECK(registry.revision() == 3);
+    CHECK(calls == 3);
+    CHECK(lastWasWholeReplacement);
+
+    registry.setLibraries({changed, other}); // same again: no-op
+    CHECK(registry.revision() == 3);
+    CHECK(calls == 3);
+
+    registry.clear();
+    CHECK(registry.revision() == 4);
+    CHECK(calls == 4);
+    CHECK(lastWasWholeReplacement);
+    CHECK(registry.libraryIds().empty());
+
+    registry.clear(); // already empty: no-op
+    CHECK(registry.revision() == 4);
+    CHECK(calls == 4);
+
+    // Availability flips are changes too.
+    registry.addOrUpdate(library);
+    CHECK(registry.revision() == 5);
+    CHECK(calls == 5);
+    fs::remove_all(libraryDir);
+    registry.resolveAll();
+    CHECK(registry.revision() == 6);
+    CHECK(calls == 6);
+    CHECK(lastChanged == std::vector<std::string>{"Demo"});
+    CHECK(!registry.isAvailable("Demo"));
+    fs::create_directories(libraryDir);
+    registry.resolveAll();
+    CHECK(registry.revision() == 7);
+    CHECK(calls == 7);
+    CHECK(registry.isAvailable("Demo"));
+
+    // Browsing state is not an entry change (persisted registry variant).
+    const fs::path settingsPath = dir / "handler.ini";
+    LibraryRegistry persisted(utf8Path(settingsPath));
+    int persistedCalls = 0;
+    persisted.setChangeHandler([&](const std::vector<std::string>&) { ++persistedCalls; });
+    persisted.setLastBrowseDirectory(utf8Path(dir));
+    CHECK(persisted.revision() == 0);
+    CHECK(persistedCalls == 0);
+    CHECK(!persisted.lastBrowseDirectory().empty());
+
+    fs::remove_all(dir);
+}
+
+void fingerprintIsStableAndSensitive() {
+    BuildEnvironment base;
+    base.compilerPath = "/opt/llvm/bin/clang++";
+    base.compilerId = "Clang";
+    base.sharedLibrarySuffix = ".so";
+    base.extraIncludeDirs = {"/opt/project/include"};
+
+    Library library;
+    library.id = "Demo";
+    library.displayName = "Demo";
+    library.includeDir = "/opt/demo/include";
+    library.libraryDir = "/opt/demo/lib";
+    library.runtimeDir = "/opt/demo/bin";
+    library.libraries = {"demo"};
+    library.signatureHeaders = {"demo.h"};
+    library.available = true;
+    base.libraries = {library};
+
+    const auto reference = environmentFingerprint(base);
+    CHECK(environmentFingerprint(base) == reference);
+    CHECK(environmentFingerprint(base, "abi-v1") == environmentFingerprint(base, "abi-v1"));
+    CHECK(environmentFingerprint(base, "abi-v1").value != reference.value);
+
+    BuildEnvironment mutated = base;
+
+    mutated = base;
+    mutated.compilerPath = "/usr/bin/clang++";
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.compilerId = "GNU";
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.libraries[0].libraryDir = "/opt/demo/other-lib";
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.libraries[0].libraries.push_back("extra");
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.libraries[0].includeDir = "/opt/demo/other-include";
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    Library second = library;
+    second.id = "Second";
+    mutated.libraries.push_back(second);
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.sharedLibrarySuffix = ".dylib";
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+
+    mutated = base;
+    mutated.extraIncludeDirs.push_back("/opt/another/include");
+    CHECK(environmentFingerprint(mutated).value != reference.value);
+}
+
+// Real detection + planning + compile of a shared library whose scratch
+// directory contains a space, Korean text and an emoji.
+void realCompileBuildsSharedLibrary() {
+    const fs::path dir = unicodeTempDir("toolchain-compile");
+    const fs::path src = dir / "unit.cpp";
+    writeFile(src,
+              "#if defined(_WIN32)\n"
+              "#define EXPORT __declspec(dllexport)\n"
+              "#else\n"
+              "#define EXPORT __attribute__((visibility(\"default\")))\n"
+              "#endif\n"
+              "extern \"C\" EXPORT int probe() { return 42; }\n");
+
+    LibraryRegistry registry;
+    const BuildEnvironment env = detectBuildEnvironment(ToolPaths{}, ToolchainDefaults{}, registry);
+    const std::string validation = env.validationError();
+    if (!validation.empty()) std::cerr << "validation: " << validation << " (compiler: " << env.compilerPath << ")\n";
+    CHECK(validation.empty());
+
+    CompileRequest request;
+    request.scratchDir = utf8Path(dir);
+    request.sourceFileName = "unit.cpp";
+    std::string error;
+    const auto plan = prepareCompile(env, request, &error);
+    CHECK(plan.has_value());
+    if (!error.empty()) std::cerr << "prepare error: " << error << "\n";
+
+    if (plan) {
+        const CompileOutcome outcome = compile(*plan, CancelToken(), std::chrono::milliseconds(120000));
+        if (!outcome.succeeded()) {
+            std::cerr << "compile failed: status=" << toString(outcome.status)
+                      << " exit=" << outcome.exitCode << " error=" << outcome.error
+                      << "\nlog:\n" << outcome.log << "\n";
+        }
+        CHECK(outcome.succeeded());
+        CHECK(outcome.libraryPath == plan->outputPath);
+        CHECK(fs::exists(pathFromUtf8(plan->outputPath)));
+    }
+
+    fs::remove_all(dir);
+}
+
+// Cancelling a long compile returns Cancelled and leaves no compiler process.
+// (Heavy template TU, mirroring process_tests::cancelRealCompile; the plan is
+// hand-built here because prepareCompile's fixed flags are not the point.)
+void cancelLongCompileTerminatesCompiler() {
+    const fs::path dir = unicodeTempDir("toolchain-cancel");
+    const fs::path src = dir / "heavy.cpp";
+    writeFile(src,
+              "template<int N> struct F { static constexpr long v = F<N-1>::v + F<N-2>::v % 7; };\n"
+              "template<> struct F<0> { static constexpr long v = 0; };\n"
+              "template<> struct F<1> { static constexpr long v = 1; };\n"
+              "#include <tuple>\n"
+              "#include <utility>\n"
+              "template<std::size_t... I> auto make(std::index_sequence<I...>) { return std::make_tuple(F<int(I % 800)>::v...); }\n"
+              "int main() { auto t = make(std::make_index_sequence<6000>{}); return int(std::get<0>(t)); }\n");
+
+    LibraryRegistry registry;
+    ToolPaths tools;
+    tools.compiler = "clang++"; // driver + separate -cc1 child, as in process_tests
+    const BuildEnvironment env = detectBuildEnvironment(tools, ToolchainDefaults{}, registry);
+    CHECK(!env.compilerPath.empty());
+
+    const fs::path obj = dir / (env.isMsvc() ? "heavy.obj" : "heavy.o");
+    CompilePlan plan;
+    plan.workingDirectory = utf8Path(dir);
+    plan.sourcePath = utf8Path(src);
+    plan.outputPath = utf8Path(obj);
+    plan.outputFileName = obj.filename().string();
+    plan.compilerPath = env.compilerPath;
+    plan.arguments = {"-fno-integrated-cc1", "-std=c++17", "-ftemplate-depth=4000",
+                      "-fconstexpr-steps=100000000", "-c", utf8Path(src), "-o", utf8Path(obj)};
+
+    CancelToken token;
+    int observed = 0;
+    std::thread canceller([&] {
+#if defined(_WIN32)
+        waitUntil([&] {
+            observed = int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+            return observed >= 2;
+        }, 15000);
+#else
+        waitUntil([&] {
+            ProcessSpec probe;
+            probe.program = "/bin/sh";
+            probe.arguments = {"-c", "pgrep -f 'heavy.cpp' | wc -l"};
+            observed = std::atoi(runProcess(probe).standardOutput.c_str());
+            return observed >= 2;
+        }, 10000);
+#endif
+        token.cancel();
+    });
+
+    const CompileOutcome outcome = compile(plan, token, std::chrono::milliseconds(60000));
+    canceller.join();
+    if (outcome.status != ProcessStatus::Cancelled) {
+        std::cerr << "cancel compile: status=" << toString(outcome.status) << " exit=" << outcome.exitCode
+                  << " error=" << outcome.error << "\nlog:\n" << outcome.log << "\n";
+    }
+    CHECK(outcome.status == ProcessStatus::Cancelled);
+    CHECK(observed >= 2);
+
+#if defined(_WIN32)
+    auto compilerProcessCount = [] {
+        return int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+    };
+    CHECK(waitUntil([&] { return compilerProcessCount() == 0; }, 5000));
+#else
+    CHECK(waitUntil([&] {
+        ProcessSpec probe;
+        probe.program = "/bin/sh";
+        probe.arguments = {"-c", "pgrep -f 'heavy.cpp' | wc -l"};
+        return std::atoi(runProcess(probe).standardOutput.c_str()) == 0;
+    }, 2000));
+#endif
+
+    fs::remove_all(dir);
+}
+
+#if defined(_WIN32)
+void windowsToolchainDetectionIsComplete() {
+    const WindowsToolchain toolchain = detectWindowsToolchain(ToolPaths{});
+    if (!toolchain.isComplete()) {
+        std::cerr << "windows toolchain incomplete:\n" << toolchain.diagnosticSummary() << "\n";
+    }
+    CHECK(toolchain.hasMsvc());
+    CHECK(toolchain.hasSdk());
+    CHECK(toolchain.isComplete());
+
+    const auto environment = toolchain.environment();
+    bool hasInclude = false;
+    bool hasLib = false;
+    for (const auto& [name, value] : environment) {
+        if (name == "INCLUDE" && !value.empty()) hasInclude = true;
+        if (name == "LIB" && !value.empty()) hasLib = true;
+    }
+    CHECK(hasInclude);
+    CHECK(hasLib);
+    CHECK(!toolchain.includeDirectories().empty());
+    CHECK(!toolchain.libraryDirectories().empty());
+
+    ToolPaths hinted;
+    hinted.toolchainInstallHint = "Install them from the consumer's maintenance menu.";
+    const std::string error = windowsToolchainError(WindowsToolchain{}, hinted);
+    CHECK(endsWith(error, hinted.toolchainInstallHint));
+    CHECK(contains(error, "Windows SDK C++ headers and libraries"));
+}
+#endif
+
+} // namespace
+
+int main(int argc, char* argv[]) {
+    const char* argv0 = argc > 0 ? argv[0] : "";
+    registryPersistsConfiguredEntries();
+    registryIgnoresPredecessorKeys();
+    registryWithoutSettingsPathRemainsInMemory();
+    registryKeepsLinkAndRuntimeSearchSeparate();
+    compilePlanUsesCompilerSpecificStandardFlag(argv0);
+    toolPathsDoNotAssumeConsumerLayout(argv0);
+    changeHandlerAndRevisionFireExactlyOnRealChanges();
+    fingerprintIsStableAndSensitive();
+    realCompileBuildsSharedLibrary();
+    cancelLongCompileTerminatesCompiler();
+#if defined(_WIN32)
+    windowsToolchainDetectionIsComplete();
+#endif
+    if (g_failures == 0) {
+        std::cout << "toolchain_tests: ALL PASSED\n";
+        return 0;
+    }
+    std::cerr << "toolchain_tests: " << g_failures << " FAILED\n";
+    return 1;
+}

@@ -16,7 +16,7 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands, UTF mapping, tokenizer | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_platform` | Object library: processes and clangd session (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
+| `builder_engine_platform` | Object library: processes, clangd session and toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
 
@@ -42,6 +42,29 @@ The tests check each rule:
 - `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts and the document core.
 - `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error.
 - `installed_consumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
+
+## Toolchain
+
+`builder/engine/toolchain.hpp` is the public toolchain API: the host-owned
+`LibraryRegistry`, Windows MSVC/SDK detection, build-environment detection,
+compile planning (`prepareCompile`), compilation (`compile`, over
+`runProcess`) and `environmentFingerprint`. It moved from the legacy CodeEditor
+registry, tool paths, Windows toolchain and build service (see
+`docs/provenance.md`); the Qt Core logic stays in `builder_engine_platform`
+behind std types. There is no process-wide singleton and no
+`QCoreApplication` dynamic property: hosts pass `ToolPaths` explicitly, and
+the engine never probes a host install layout. Registry changes are reported
+through `LibraryRegistry::setChangeHandler` and counted by
+`LibraryRegistry::revision()`.
+
+Threading: `LibraryRegistry` is not synchronized and belongs to one owner
+thread. Detection, validation and `compile()` may block (file system,
+`vswhere`, compiler) and must run on a worker thread, never a UI thread.
+
+Settings compatibility: persistence uses the legacy CodeEditor INI keys
+(`CodeEditor/Libraries/List`, `CodeEditor/Libraries/<id>/...`,
+`CodeEditor/LastBrowseDirectory`, same `;`/`|` separators), so an existing
+host settings file is shared with the legacy registry without migration.
 
 ## Platform notes
 
