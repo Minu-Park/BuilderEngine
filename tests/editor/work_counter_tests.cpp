@@ -57,6 +57,11 @@ struct Counters {
     qint64 decorationMarkerLines = 0;
     qint64 decorationOccurrenceLines = 0;
     qint64 caretDecorationLines = 0;
+    // Completion-assistance rows examined per keystroke burst: with the
+    // popup closed (typing burst) and with the '@' catalog popup open.
+    qint64 assistRowsClosedPopup = 0;
+    qint64 assistRowsCatalog = 0;
+    bool catalogPopupVisible = false;
 };
 } // namespace
 
@@ -132,6 +137,36 @@ class WorkCounterTests : public QObject {
         (void)decorations->refreshDecorations();
         c.caretDecorationLines = bridge->decorationLinesExamined();
 
+        // Completion assistance with the popup closed: five more typed
+        // letters at the same spot must examine no candidate rows (there is
+        // no language client in this test, so nothing is filtered/shown).
+        bridge->resetStats();
+        QCoreApplication::processEvents();
+        for (int i = 0; i < 5; ++i) {
+            QTest::keyClick(&view, char('a' + i));
+            (void)view.grabWindow();
+            QCoreApplication::processEvents();
+        }
+        c.assistRowsClosedPopup = bridge->assistRowsExamined();
+
+        // Completion assistance with the '@' catalog popup open at the end
+        // of the document: each typed character filters the (document-size
+        // independent) local catalog. Rows examined must match across
+        // document sizes and stay bounded by the catalog, never the text.
+        bridge->resetStats();
+        edit->setProperty("cursorPosition", bridge->coreText().size());
+        QCoreApplication::processEvents();
+        for (const char ch : {'@', 'i', 'n'}) {
+            QTest::keyClick(&view, ch);
+            (void)view.grabWindow();
+            QCoreApplication::processEvents();
+        }
+        c.assistRowsCatalog = bridge->assistRowsExamined();
+        auto* popup = root->property("completionPopup").value<QQuickItem*>();
+        c.catalogPopupVisible = popup && popup->property("visible").toBool();
+        QTest::keyClick(&view, Qt::Key_Escape);
+        QCoreApplication::processEvents();
+
         // 50-line block indent as one command.
         const QStringList all = bridge->coreText().split(u'\n');
         int end = 0; for (int i = 0; i < 50; ++i) end += all[i].size() + 1;
@@ -168,10 +203,12 @@ private slots:
         for (const auto& [name, c] : {std::pair{"1k ", small}, std::pair{"10k", large}}) {
             qInfo("%s: changed/key=%lld indent/key=%lld hl/key=%lld fwd=%d | tab: changed=%lld indent=%lld hl=%lld"
                   " | deco lines=%lld (marker=%lld occ=%lld) caretDeco=%lld"
+                  " | assist closed=%lld catalog=%lld catalogVisible=%d"
                   " | diagnostic glyph nodes/key=%d tab=%d",
                   name, c.changedBlocksPerKey, c.indentBlocksPerKey, c.highlightedBlocks, c.forwardedUnits,
                   c.tabChangedBlocks, c.tabIndentBlocks, c.tabHighlightedBlocks, c.decorationLines,
                   c.decorationMarkerLines, c.decorationOccurrenceLines, c.caretDecorationLines,
+                  c.assistRowsClosedPopup, c.assistRowsCatalog, static_cast<int>(c.catalogPopupVisible),
                   c.glyphNodesPerKey, c.tabGlyphNodes);
         }
         // Typing one character touches one line: one changed block, one
@@ -205,6 +242,17 @@ private slots:
         QCOMPARE(large.decorationOccurrenceLines, small.decorationOccurrenceLines);
         QVERIFY(small.caretDecorationLines > 0);
         QCOMPARE(large.caretDecorationLines, small.caretDecorationLines);
+        // Completion assistance: a closed popup examines no candidate rows,
+        // and catalog filtering examines the constant local catalog (three
+        // typed characters), equal at 1k and 10k lines and bounded by the
+        // catalog size rather than the document.
+        QCOMPARE(small.assistRowsClosedPopup, 0);
+        QCOMPARE(large.assistRowsClosedPopup, small.assistRowsClosedPopup);
+        QVERIFY(small.catalogPopupVisible);
+        QVERIFY(large.catalogPopupVisible);
+        QVERIFY(small.assistRowsCatalog > 0);
+        QVERIFY(small.assistRowsCatalog <= 5000);
+        QCOMPARE(large.assistRowsCatalog, small.assistRowsCatalog);
         // No keystroke or command fell back to a resync or a full reload.
         QCOMPARE(small.resyncs + large.resyncs, 0);
         QCOMPARE(small.fullLoads + large.fullLoads, 0);

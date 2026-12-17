@@ -24,6 +24,9 @@ builder_editor_add_test(theme_authority_tests)
 # Language presentation (P4b2): diagnostics, semantic tokens, decorations,
 # palette, member-access/directive keys and clangd teardown (real clangd).
 builder_editor_add_test(language_presentation_tests)
+# Assistance presentation (P4b3): completion popup, signature help and hover
+# tooltips over the engine assistance functions (real clangd).
+builder_editor_add_test(assist_presentation_tests)
 
 # Exactly one static Playground.UI plugin registration in the host binary,
 # none inside the editor archive. On Windows CMAKE_NM is empty and a linked

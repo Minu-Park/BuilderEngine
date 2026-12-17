@@ -1,0 +1,703 @@
+// BuilderEditor assistance presentation (#1053 P4b3): completion popup,
+// signature-help overlay and hover tooltips in QML over the Qt-free engine
+// assistance functions and the LanguageClient request APIs. Client cases use
+// a real clangd; a missing clangd fails (the client never reaches Ready)
+// instead of skipping.
+#include "CodeDocumentBridge.h"
+#include "CodePalette.h"
+#include "DesignSystem.h"
+#include "LanguageClient.h"
+
+#include "builder/engine/language.hpp"
+#include "builder/script/build.hpp"
+
+#include <QApplication>
+#include <QFont>
+#include <QSignalSpy>
+#include <QQmlEngine>
+#include <QQuickItem>
+#include <QQuickTextDocument>
+#include <QQuickView>
+#include <QTemporaryDir>
+#include <QTextDocument>
+#include <QtQml/qqmlextensionplugin.h>
+#include <QtTest>
+
+Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
+Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
+
+namespace {
+
+builder::engine::LanguageService::Options makeOptions(const QString& scratchDir) {
+    builder::engine::LibraryRegistry registry;
+    const builder::script::ScriptEnvironment environment =
+        builder::script::detectScriptEnvironment(builder::engine::ToolPaths{},
+                                                 builder::engine::ToolchainDefaults{}, registry);
+    builder::engine::LanguageService::Options options;
+    options.environment = environment.build;
+    options.scratchDir = scratchDir.toStdString();
+    options.documentBuilder = builder::script::analysisDocumentBuilder(environment.capabilities);
+    options.completionFilter = builder::script::analysisCompletionFilter();
+    return options;
+}
+
+void collectByObjectName(QObject* object, const QString& name, QList<QObject*>* found, QSet<QObject*>* visited) {
+    if (!object || visited->contains(object)) {
+        return;
+    }
+    visited->insert(object);
+    if (object->objectName() == name) {
+        found->push_back(object);
+    }
+    // Delegate items live in the visual tree (childItems), which is not the
+    // same as the QObject parent tree for ListView delegates.
+    if (auto* item = qobject_cast<QQuickItem*>(object)) {
+        for (QQuickItem* child : item->childItems()) {
+            collectByObjectName(child, name, found, visited);
+        }
+    }
+    for (QObject* child : object->children()) {
+        collectByObjectName(child, name, found, visited);
+    }
+}
+
+QList<QObject*> findByObjectName(QObject* object, const QString& name) {
+    QList<QObject*> found;
+    QSet<QObject*> visited;
+    collectByObjectName(object, name, &found, &visited);
+    return found;
+}
+
+struct LocalView {
+    QQuickView* view = nullptr;
+    QObject* root = nullptr;
+    QQuickItem* edit = nullptr;
+    QQuickItem* popup = nullptr;
+    QQuickItem* signature = nullptr;
+    QQuickItem* tooltip = nullptr;
+    CodeDocumentBridge* bridge = nullptr;
+    CodePalette* palette = nullptr;
+
+    bool load() {
+        view = new QQuickView;
+        view->engine()->addImportPath(QStringLiteral(":/qt/qml"));
+        view->setResizeMode(QQuickView::SizeRootObjectToView);
+        view->loadFromModule(QStringLiteral("Builder.Editor"), QStringLiteral("CodeEditorView"));
+        if (view->status() != QQuickView::Ready) {
+            return false;
+        }
+        view->resize(700, 500);
+        view->show();
+        if (!QTest::qWaitForWindowExposed(view)) {
+            return false;
+        }
+        root = view->rootObject();
+        edit = root->property("textEdit").value<QQuickItem*>();
+        bridge = root->property("bridge").value<CodeDocumentBridge*>();
+        palette = root->property("editorPalette").value<CodePalette*>();
+        popup = root->property("completionPopup").value<QQuickItem*>();
+        signature = root->property("signatureHelp").value<QQuickItem*>();
+        tooltip = root->property("hoverTooltip").value<QQuickItem*>();
+        edit->forceActiveFocus();
+        return edit && bridge && palette && popup && signature && tooltip;
+    }
+    void setCursor(int position) {
+        edit->setProperty("cursorPosition", position);
+        QCoreApplication::processEvents();
+    }
+    void key(Qt::Key k, Qt::KeyboardModifiers m = Qt::NoModifier) {
+        QTest::keyClick(view, k, m);
+        QCoreApplication::processEvents();
+    }
+    void type(const QString& s) {
+        for (QChar c : s) {
+            QTest::keyClick(view, c.toLatin1());
+            QCoreApplication::processEvents();
+        }
+    }
+    bool popupVisible() const { return popup->property("visible").toBool(); }
+    QVariantList popupItems() const { return root->property("completionVisibleItems").toList(); }
+    int popupCurrentIndex() const { return root->property("completionCurrentIndex").toInt(); }
+    QString popupCurrentText() const {
+        const QVariantList items = popupItems();
+        const int index = popupCurrentIndex();
+        if (index < 0 || index >= items.size()) {
+            return QString();
+        }
+        return items.at(index).toMap().value(QStringLiteral("insertText")).toString();
+    }
+    bool signatureVisible() const { return signature->property("visible").toBool(); }
+    bool tooltipVisible() const { return tooltip->property("visible").toBool(); }
+    QString tooltipPlainText() const { return tooltip->property("plainText").toString(); }
+    // Window/client coordinates of the centre of the glyph at a UTF-16 pos.
+    QPoint windowPointForPosition(int utf16Position) {
+        QRectF rect;
+        const bool ok = QMetaObject::invokeMethod(edit, "positionToRectangle",
+                                                  Q_RETURN_ARG(QRectF, rect), Q_ARG(int, utf16Position));
+        if (!ok) {
+            return {};
+        }
+        return edit->mapToScene(rect.center()).toPoint();
+    }
+    ~LocalView() { delete view; }
+};
+
+QObject* findSymbolText(QQuickItem* popup, const QString& text) {
+    for (QObject* candidate : findByObjectName(popup, QStringLiteral("completionSymbolText"))) {
+        if (candidate->property("text").toString() == text) {
+            return candidate;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+class AssistPresentationTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() {
+        Playground::UI::installDesignSystem(*qApp);
+        Playground::UI::resetThemePalette();
+    }
+
+    void paletteCompletionRoles() {
+        CodePalette palette;
+        QCOMPARE(palette.completionFunction(), QColor(QStringLiteral("#2b5b84")));
+        QCOMPARE(palette.completionClass(), QColor(QStringLiteral("#115e59")));
+        QCOMPARE(palette.completionVariable(), QColor(QStringLiteral("#334155")));
+        QCOMPARE(palette.completionConstant(), QColor(QStringLiteral("#9f1239")));
+        QCOMPARE(palette.completionKeyword(), QColor(QStringLiteral("#1e3a8a")));
+        QCOMPARE(palette.completionAnnotation(), palette.disabledText());
+
+        palette.setDisabledText(QColor(QStringLiteral("#123456")));
+        QCOMPARE(palette.completionAnnotation(), QColor(QStringLiteral("#123456")));
+        palette.setSurface(QColor(QStringLiteral("#111827")));
+        QVERIFY(palette.dark());
+        int h = 0, s = 0, l = 0;
+        palette.completionFunction().getHsl(&h, &s, &l);
+        QVERIFY(l >= 170);
+        palette.completionVariable().getHsl(&h, &s, &l);
+        QVERIFY(l >= 170);
+    }
+
+    // The local catalog and built-in help follow the host's capabilities.
+    void catalogFollowsScriptCapabilities() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        const auto hasEntry = [&](const QString& insertText) {
+            for (const QVariant& row : local.bridge->localCatalog()) {
+                if (row.toMap().value(QStringLiteral("insertText")).toString() == insertText) return true;
+            }
+            return false;
+        };
+        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
+        builder::script::Capabilities withOpenCv;
+        withOpenCv.hasOpenCv = true;
+        local.bridge->setScriptCapabilities(withOpenCv);
+        QVERIFY(hasEntry(QStringLiteral("cv::Mat")));
+        local.bridge->setScriptCapabilities(builder::script::Capabilities{});
+        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
+    }
+
+    // No language client: '@' shows the local catalog, navigation and Escape
+    // follow the legacy completer, and Enter commits a block marker with its
+    // closer as one undo step.
+    void catalogPopupNavigateEscapeAndMarkerCommit() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(QString());
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+
+        local.type(QStringLiteral("@in"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        const QVariantList items = local.popupItems();
+        QVERIFY(items.size() >= 3);
+        const QVariantMap first = items.first().toMap();
+        QCOMPARE(first.value(QStringLiteral("insertText")).toString(), QStringLiteral("@init"));
+        QCOMPARE(first.value(QStringLiteral("annotation")).toString(),
+                 QStringLiteral("Isolated worker initialization"));
+        QCOMPARE(first.value(QStringLiteral("kind")).toString(), QStringLiteral("Keyword"));
+        QCOMPARE(local.popupCurrentIndex(), 0);
+
+        // Row presentation: '@' names are bold, marker names use the marker
+        // accent, the annotation is muted at 0.85 size, width clamps 180..280.
+        (void)local.view->grabWindow(); // force ListView delegate polish
+        QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("@init")) != nullptr, 5000);
+        QObject* symbol = findSymbolText(local.popup, QStringLiteral("@init"));
+        QVERIFY(symbol != nullptr);
+        QVERIFY(symbol->property("font").value<QFont>().bold());
+        QCOMPARE(symbol->property("color").value<QColor>(), local.palette->markerAccent(0));
+        QObject* annotation = nullptr;
+        for (QObject* candidate : findByObjectName(local.popup, QStringLiteral("completionAnnotationText"))) {
+            if (candidate->property("text").toString() == QStringLiteral("Isolated worker initialization")) {
+                annotation = candidate;
+            }
+        }
+        QVERIFY(annotation != nullptr);
+        QCOMPARE(annotation->property("color").value<QColor>(), local.palette->completionAnnotation());
+        QCOMPARE(annotation->property("font").value<QFont>().pixelSize(), 11);
+        const double popupWidth = local.popup->property("width").toDouble();
+        QVERIFY(popupWidth >= 180.0 && popupWidth <= 280.0);
+
+        local.key(Qt::Key_Down);
+        QCOMPARE(local.popupCurrentIndex(), 1);
+        local.key(Qt::Key_Up);
+        QCOMPARE(local.popupCurrentIndex(), 0);
+        local.key(Qt::Key_PageDown);
+        QCOMPARE(local.popupCurrentIndex(), items.size() - 1);
+        local.key(Qt::Key_PageUp);
+        QCOMPARE(local.popupCurrentIndex(), 0);
+
+        local.key(Qt::Key_Escape);
+        QVERIFY(!local.popupVisible());
+        QCOMPARE(local.bridge->coreText(), QStringLiteral("@in"));
+
+        local.type(QStringLiteral("i"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        QCOMPARE(local.popupCurrentText(), QStringLiteral("@init"));
+        local.key(Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("@init\n\n@endinit"), 5000);
+        QVERIFY(!local.popupVisible());
+        // The marker commit (with its closer) is exactly one undo step.
+        local.key(Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(local.bridge->coreText(), QStringLiteral("@ini"));
+
+        // Backtab hides the popup and then outdents as usual.
+        local.bridge->loadText(QStringLiteral("    @in"));
+        QCoreApplication::processEvents();
+        local.setCursor(7);
+        local.key(Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        local.key(Qt::Key_Backtab);
+        QVERIFY(!local.popupVisible());
+        QCOMPARE(local.bridge->coreText(), QStringLiteral("@in"));
+    }
+
+    // Tab first grows the common prefix (case-folded, spelled as in the first
+    // visible row), then commits; completing a directive arms the Tab
+    // expansion that lands inside its parentheses.
+    void tabCommonPrefixAndDirectiveExpansion() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(QString());
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+
+        // Case folding: typed "@INTER" grows to the first row's spelling.
+        local.type(QStringLiteral("@INTER"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        local.key(Qt::Key_Tab);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("@INTERactive"), 5000);
+        QVERIFY(local.popupVisible());
+        local.key(Qt::Key_Escape);
+        QVERIFY(!local.popupVisible());
+
+        local.bridge->loadText(QString());
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+        local.type(QStringLiteral("@inter"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        QCOMPARE(local.popupItems().size(), 2);
+        local.key(Qt::Key_Tab);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("@interactive"), 5000);
+        QVERIFY(local.popupVisible());
+        // The common prefix cannot grow further: Tab now commits the row.
+        local.key(Qt::Key_Tab);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("// @interactive"), 5000);
+        QVERIFY(!local.popupVisible());
+        QVERIFY(local.bridge->hasPendingExpansion());
+        // The armed expansion lands inside the directive's parentheses.
+        local.key(Qt::Key_Tab);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(),
+                                  QStringLiteral("// @interactive-range()"), 5000);
+        const int caret = local.edit->property("cursorPosition").toInt();
+        QCOMPARE(caret, local.bridge->coreText().indexOf(QLatin1Char('(')) + 1);
+    }
+
+    // Ctrl+Space with no language client shows the local catalog; a mouse
+    // click commits a row (emphasized dialect call color/bold, no-parameter
+    // caret after the closing parenthesis).
+    void explicitCatalogMouseClickCommits() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(QString());
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+
+        local.type(QStringLiteral("get"));
+        QCoreApplication::processEvents();
+        QVERIFY(!local.popupVisible());
+        local.key(Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        QCOMPARE(local.popupCurrentText(), QStringLiteral("get()"));
+
+        (void)local.view->grabWindow(); // force ListView delegate polish
+        QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("get()")) != nullptr, 5000);
+        QObject* symbol = findSymbolText(local.popup, QStringLiteral("get()"));
+        QVERIFY(symbol != nullptr);
+        QVERIFY(symbol->property("font").value<QFont>().bold());
+        QCOMPARE(symbol->property("color").value<QColor>(), local.palette->emphasizedCall());
+
+        auto* symbolItem = qobject_cast<QQuickItem*>(symbol);
+        QVERIFY(symbolItem != nullptr);
+        const QPoint clickPoint = symbolItem->mapToScene(
+            QPointF(symbolItem->property("width").toReal() / 2.0, symbolItem->property("height").toReal() / 2.0)).toPoint();
+        QTest::mouseClick(local.view, Qt::LeftButton, Qt::NoModifier, clickPoint);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("get()"), 5000);
+        QCOMPARE(local.edit->property("cursorPosition").toInt(), 5);
+    }
+
+    // Committing with a fuzzy (non-prefix) typed filter deletes the typed
+    // prefix through cmdCommitCompletion's typed-prefix fallback. This is
+    // the case that fails when the commit is made without the typed prefix.
+    void fuzzyTypedPrefixCommitDeletesTypedText() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(QString());
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+
+        local.type(QStringLiteral("init"));
+        local.key(Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        int target = -1;
+        const QVariantList items = local.popupItems();
+        for (int i = 0; i < items.size(); ++i) {
+            if (items.at(i).toMap().value(QStringLiteral("insertText")).toString() == QStringLiteral("@init")) {
+                target = i;
+            }
+        }
+        QVERIFY(target >= 0);
+        while (local.popupCurrentIndex() < target) {
+            local.key(Qt::Key_Down);
+        }
+        QCOMPARE(local.popupCurrentText(), QStringLiteral("@init"));
+        local.key(Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("@init\n\n@endinit"), 5000);
+    }
+
+    // Real clangd: explicit completion, Enter commits push_back() with the
+    // caret inside the parentheses and requests signature help.
+    void clangdCompletionEnterCommitRequestsSignature() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
+        local.bridge->setLanguageClient(client);
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+
+        QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
+        QSignalSpy diagnosticsSpy(client, SIGNAL(diagnosticsReady()));
+        const QString source = QStringLiteral("std::vector<int> v;\nv.push_b");
+        local.bridge->loadText(QStringLiteral("std::vector<int> v;\nv"));
+        QCoreApplication::processEvents();
+        // Wait until clangd has parsed the synced document; answering from
+        // an unparsed snapshot yields kindless fallback items.
+        QTRY_VERIFY_WITH_TIMEOUT(diagnosticsSpy.count() >= 1, 20000);
+        local.setCursor(QStringLiteral("std::vector<int> v;\nv").size());
+        auto popupListsPushBack = [&local] {
+            for (const QVariant& item : local.popupItems()) {
+                if (item.toMap().value(QStringLiteral("insertText")).toString() == QStringLiteral("push_back()")) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        // Member access requests immediately while typing ".push_b".
+        local.type(QStringLiteral(".push_b"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), 20000);
+        local.key(Qt::Key_Escape);
+        QVERIFY(!local.popupVisible());
+        QCOMPARE(local.bridge->coreText(), source);
+
+        // Explicit completion at the same caret shows it again for commit.
+        local.key(Qt::Key_Space, Qt::ControlModifier);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), 20000);
+        int guard = 0;
+        while (local.popupCurrentText() != QStringLiteral("push_back()") && guard++ < 100) {
+            local.key(Qt::Key_Down);
+        }
+        QCOMPARE(local.popupCurrentText(), QStringLiteral("push_back()"));
+
+        local.key(Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(),
+                                  QStringLiteral("std::vector<int> v;\nv.push_back()"), 5000);
+        QCOMPARE(local.edit->property("cursorPosition").toInt(),
+                 local.bridge->coreText().indexOf(QLatin1Char('(')) + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
+        const QVariantMap signature = signatureSpy.first().first().toMap();
+        QCOMPARE(signature.value(QStringLiteral("status")).toInt(), 0);
+        QVERIFY(signature.value(QStringLiteral("label")).toString().contains(QStringLiteral("push_back")));
+    }
+
+    // A completion whose request offset no longer applies (caret moved over
+    // characters outside [identifier , whitespace]) and a completion that
+    // arrives while unfocused must not be shown. Both fail if the legacy
+    // position/focus guards in the presentation are dropped.
+    void staleAndUnfocusedCompletionNotShown() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
+        local.bridge->setLanguageClient(client);
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+
+        const QString source = QStringLiteral("int good = 1;\nint other = 2;\n");
+        local.bridge->loadText(source);
+        QCoreApplication::processEvents();
+        QVERIFY(!local.popupVisible());
+
+        // Request at byte 4, then move the caret (no edit) past ';' and '=':
+        // completionStillApplies rejects the late result.
+        QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
+        client->requestCompletion(4, QStringLiteral("int").toStdString(), false);
+        local.setCursor(14);
+        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, 20000);
+        QCoreApplication::processEvents();
+        QVERIFY(!local.popupVisible());
+
+        // Unfocused: request at the caret itself (position still applies),
+        // but the editor has no focus, so nothing is shown.
+        local.edit->setFocus(false);
+        QCoreApplication::processEvents();
+        QVERIFY(!local.edit->property("activeFocus").toBool());
+        const int countBefore = completionSpy.count();
+        const int caretByte = local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt());
+        client->requestCompletion(static_cast<size_t>(caretByte), "", false);
+        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() > countBefore, 20000);
+        QCoreApplication::processEvents();
+        QVERIFY(!local.popupVisible());
+        local.edit->forceActiveFocus();
+        QCoreApplication::processEvents();
+
+        // Document changed before the result: the client revision guard
+        // drops it, so nothing is shown either.
+        local.bridge->loadText(source);
+        QCoreApplication::processEvents();
+        local.setCursor(0);
+        client->requestCompletion(4, QStringLiteral("int").toStdString(), false);
+        local.type(QStringLiteral(";"));
+        QTest::qWait(1500);
+        QVERIFY(!local.popupVisible());
+    }
+
+    // Signature overlay: a label that does not name the call before the
+    // caret is never shown; a matching label shows with the active
+    // parameter bold, advancing at the comma boundary; typing '(' requests
+    // a real signature and ')' hides it.
+    void signatureOverlayMatchingAndCommaBoundary() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
+        local.bridge->setLanguageClient(client);
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+
+        const QString source = QStringLiteral("double r = std::clamp(1.0, 0.0, 2.0);\nshow(1);\n");
+        local.bridge->loadText(source);
+        QCoreApplication::processEvents();
+
+        // Capture the current service revision through a real request.
+        const std::string sourceUtf8 = source.toStdString();
+        const size_t showByte = sourceUtf8.find("show(") + 5;
+        QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
+        client->requestSignatureHelp(showByte);
+        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
+        const qulonglong revision = signatureSpy.first().first().toMap()
+            .value(QStringLiteral("revision")).toULongLong();
+        QVERIFY(revision > 0);
+
+        const int clampCaret = source.indexOf(QStringLiteral("clamp(")) + 6;
+        local.setCursor(clampCaret);
+        const int clampByte = local.bridge->utf16ToByteOffset(clampCaret);
+
+        auto deliver = [&](const QString& label, const QStringList& parameters) {
+            builder::engine::SignatureHelp result;
+            result.status = builder::engine::ResultStatus::Ok;
+            result.revision = revision;
+            result.offset = static_cast<size_t>(clampByte);
+            result.label = label.toStdString();
+            for (const QString& parameter : parameters) {
+                result.parameterLabels.push_back(parameter.toStdString());
+            }
+            client->deliverSignatureHelp(result);
+            QCoreApplication::processEvents();
+        };
+
+        // Mismatched label: signatureMatches rejects it, nothing is shown.
+        deliver(QStringLiteral("void show(int value)"), {QStringLiteral("int value")});
+        QVERIFY(!local.signatureVisible());
+
+        // Matching label: shown, first parameter active/bold.
+        deliver(QStringLiteral("double std::clamp(double value, double lo, double hi)"),
+                {QStringLiteral("double value"), QStringLiteral("double lo"), QStringLiteral("double hi")});
+        QVERIFY(local.signatureVisible());
+        QVERIFY(local.signature->property("beforeText").toString().contains(QStringLiteral("clamp")));
+        QCOMPARE(local.signature->property("activeText").toString(), QStringLiteral("double value"));
+
+        // Caret right after the first comma: the boundary path advances the
+        // active (bold) parameter synchronously from the cached label.
+        local.setCursor(source.indexOf(QStringLiteral("1.0,")) + 4);
+        QVERIFY(local.signatureVisible());
+        QCOMPARE(local.signature->property("activeText").toString(), QStringLiteral("double lo"));
+
+        // Leaving the parentheses hides the overlay.
+        local.setCursor(source.indexOf(QStringLiteral("2.0)")) + 4);
+        QVERIFY(!local.signatureVisible());
+
+        // Real request path: typing '(' asks clangd and shows its label;
+        // typing ')' hides and clears it. A signature answered from an
+        // unparsed snapshot is empty, so re-ask until the overlay shows.
+        local.bridge->loadText(QStringLiteral("show"));
+        QCoreApplication::processEvents();
+        local.setCursor(4);
+        local.type(QStringLiteral("("));
+        for (int attempt = 0; attempt < 10 && !local.signatureVisible(); ++attempt) {
+            client->requestSignatureHelp(
+                static_cast<size_t>(local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt())));
+            QTest::qWait(700);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(local.signatureVisible()
+                                     && local.root->property("signatureLabelText").toString().contains(QStringLiteral("show")),
+                                 20000);
+        local.type(QStringLiteral(")"));
+        QTRY_VERIFY_WITH_TIMEOUT(!local.signatureVisible(), 5000);
+    }
+
+    // Hover: diagnostic (error color) first, then built-in help (including
+    // '@' tokens), then the clangd hover; the mouse path is suppressed by
+    // the 2 s keyboard lockout and works after it expires.
+    void hoverTooltipPaths() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
+        local.bridge->setLanguageClient(client);
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+
+        // Diagnostic at the caret.
+        const QString broken = QStringLiteral("int broken = undefined_name;\nint good = 1;\n");
+        local.bridge->loadText(broken);
+        QCoreApplication::processEvents();
+        const int undefinedPos = broken.indexOf(QStringLiteral("undefined_name"));
+        QTRY_VERIFY_WITH_TIMEOUT(!local.bridge->diagnosticAt(undefinedPos).isEmpty(), 20000);
+        local.setCursor(undefinedPos + 2);
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
+        QVERIFY(local.tooltipPlainText().startsWith(QStringLiteral("Error:")));
+        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("undefined_name")));
+        QVERIFY(local.tooltip->property("errorShown").toBool());
+        const QList<QObject*> tooltipTexts = findByObjectName(local.tooltip, QStringLiteral("hoverTooltipText"));
+        QCOMPARE(tooltipTexts.size(), 1);
+        QCOMPARE(tooltipTexts.first()->property("color").value<QColor>(), local.palette->errorUnderline());
+        // Typing hides the tooltip.
+        local.type(QStringLiteral("x"));
+        QVERIFY(!local.tooltipVisible());
+
+        // Built-in help for a catalog call.
+        const QString getter = QStringLiteral("auto f = get();\n");
+        local.bridge->loadText(getter);
+        QCoreApplication::processEvents();
+        local.setCursor(getter.indexOf(QStringLiteral("get")) + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
+        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Frame get()")));
+
+        // Built-in help for an '@' keyword token.
+        local.bridge->loadText(QStringLiteral("@init\n"));
+        QCoreApplication::processEvents();
+        local.setCursor(3);
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
+        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Worker lifecycle")));
+
+        // Clangd hover for an ordinary identifier. A hover answered from an
+        // unparsed snapshot is empty and the one-shot cursor-hover timer
+        // does not retry, so re-place the caret (restarting the timer) until
+        // the parsed document answers.
+        const QString plain = QStringLiteral("int broken = 1;\n");
+        local.bridge->loadText(plain);
+        QCoreApplication::processEvents();
+        const int brokenPos = plain.indexOf(QStringLiteral("broken")) + 1;
+        bool clangdHoverShown = false;
+        for (int attempt = 0; attempt < 10 && !clangdHoverShown; ++attempt) {
+            local.setCursor(brokenPos + (attempt % 2));
+            for (int i = 0; i < 10 && !clangdHoverShown; ++i) {
+                QTest::qWait(200);
+                clangdHoverShown = local.tooltipVisible()
+                    && local.tooltipPlainText().contains(QStringLiteral("broken"));
+            }
+        }
+        QVERIFY(clangdHoverShown);
+
+        // Mouse hover: suppressed inside the 2 s keyboard lockout...
+        const QString words = QStringLiteral("int broken = 1;\nint other = 2;\n");
+        local.bridge->loadText(words);
+        QCoreApplication::processEvents();
+        local.setCursor(words.size());
+        local.key(Qt::Key_Right);
+        const int otherPos = words.indexOf(QStringLiteral("other")) + 2;
+        QTest::mouseMove(local.view, local.windowPointForPosition(otherPos));
+        QTest::qWait(1100);
+        QVERIFY(!local.tooltipVisible());
+        // ...and live after it expires (fresh mouse motion over the word).
+        QTest::qWait(1300);
+        QTest::mouseMove(local.view, local.windowPointForPosition(otherPos + 1));
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible() && local.tooltipPlainText().contains(QStringLiteral("other")),
+                                 10000);
+    }
+
+    // Teardown with an open popup and with a pending completion request is
+    // safe: the view (and the client it owns) dies without delivering into
+    // dead objects.
+    void teardownWithOpenPopupAndPendingRequest() {
+        {
+            LocalView local;
+            QVERIFY2(local.load(), "Builder.Editor view failed to load");
+            local.bridge->loadText(QString());
+            QCoreApplication::processEvents();
+            local.setCursor(0);
+            local.type(QStringLiteral("@in"));
+            QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+            delete local.view;
+            local.view = nullptr;
+            QCoreApplication::processEvents();
+        }
+        {
+            QTemporaryDir scratch;
+            QVERIFY(scratch.isValid());
+            LocalView local;
+            QVERIFY2(local.load(), "Builder.Editor view failed to load");
+            auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
+            local.bridge->setLanguageClient(client);
+            const int stoppedBefore = LanguageClient::stoppedServiceCount();
+            client->start();
+            QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+            local.bridge->loadText(QStringLiteral("sho"));
+            QCoreApplication::processEvents();
+            local.setCursor(3);
+            local.key(Qt::Key_Space, Qt::ControlModifier); // completion in flight
+            delete local.view;
+            local.view = nullptr;
+            QTRY_VERIFY_WITH_TIMEOUT(LanguageClient::stoppedServiceCount() > stoppedBefore, 20000);
+            QCoreApplication::processEvents();
+        }
+    }
+};
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    AssistPresentationTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
+
+#include "assist_presentation_tests.moc"

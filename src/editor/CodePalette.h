@@ -54,6 +54,14 @@ class CodePalette : public QObject {
     Q_PROPERTY(QColor marker1Accent READ marker1Accent NOTIFY paletteChanged)
     Q_PROPERTY(QColor marker0Line READ marker0Line NOTIFY paletteChanged)
     Q_PROPERTY(QColor marker1Line READ marker1Line NOTIFY paletteChanged)
+    // Completion-kind roles (legacy CompletionItemDelegate anchors, lightened
+    // on dark surfaces like the other hue roles; annotation is muted).
+    Q_PROPERTY(QColor completionFunction READ completionFunction NOTIFY paletteChanged)
+    Q_PROPERTY(QColor completionClass READ completionClass NOTIFY paletteChanged)
+    Q_PROPERTY(QColor completionVariable READ completionVariable NOTIFY paletteChanged)
+    Q_PROPERTY(QColor completionConstant READ completionConstant NOTIFY paletteChanged)
+    Q_PROPERTY(QColor completionKeyword READ completionKeyword NOTIFY paletteChanged)
+    Q_PROPERTY(QColor completionAnnotation READ completionAnnotation NOTIFY paletteChanged)
     Q_PROPERTY(bool dark READ dark NOTIFY paletteChanged)
 
 public:
@@ -113,6 +121,14 @@ public:
     QColor marker1Accent() const { return markerAccent(1); }
     QColor marker0Line() const { return markerLine(0); }
     QColor marker1Line() const { return markerLine(1); }
+    QColor completionFunction() const { return completionFunction_; }
+    QColor completionClass() const { return completionClass_; }
+    QColor completionVariable() const { return completionVariable_; }
+    QColor completionConstant() const { return completionConstant_; }
+    QColor completionKeyword() const { return completionKeyword_; }
+    // Right-aligned row annotation: the muted base role (the legacy
+    // delegate's #94a3b8 is the default disabledText anchor).
+    QColor completionAnnotation() const { return disabledText_; }
     bool dark() const { return dark_; }
 
     // Block-marker colors by dialect marker index. Indices 0 and 1 are the
@@ -158,5 +174,10 @@ private:
     QColor occurrence_;
     QColor errorLine_;
     QColor gutterCurrent_;
+    QColor completionFunction_;
+    QColor completionClass_;
+    QColor completionVariable_;
+    QColor completionConstant_;
+    QColor completionKeyword_;
     bool dark_ = false;
 };
