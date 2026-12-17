@@ -19,6 +19,7 @@ that the build enforces today.
 | `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
+| `BuilderEngine::Editor` | Static library `libBuilderEditor.a` and the `Builder.Editor 1.0` static QML module (BuilderEditor); built only with `BUILDER_ENGINE_BUILD_EDITOR=ON` | Qt Gui, Qml, Quick | Not yet |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
 
 Public headers (`builder/contracts/*`, `builder/engine/*`) include no Qt
@@ -34,14 +35,15 @@ link closure once all targets exist and fails configuration on a violation.
 | Policy | Applies to | Forbids |
 | --- | --- | --- |
 | `ALL` | Contracts, document core, script core | Any Qt target or Qt include directory |
-| `GUI` | Engine | Qt Gui, Widgets, Quick, Qml, QuickWidgets, QuickControls2, OpenGL |
-| Every policy | All of the above | Playground targets, GraphicsViewer, VTK, BuilderEditor, legacy CodeEditor |
+| `GUI` | Engine | Qt Gui, Widgets, Quick, Qml, QuickWidgets, QuickControls2, OpenGL; BuilderEditor |
+| `EDITOR` | BuilderEditor and its QML plugin | Qt Widgets, QuickWidgets, OpenGLWidgets |
+| Every policy | All of the above | Playground targets (including the PlaygroundUI SDK), GraphicsViewer, VTK, legacy CodeEditor |
 
 The tests check each rule:
 
 - `policy_headers_qt_free` compiles every public and platform header with no Qt on the include path.
 - `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts, the document core and the script core (`src/engine/script`).
-- `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error.
+- `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error. With the editor enabled, `policy_rejects_editor_widgets` and `policy_rejects_editor_sdk_link` do the same for `Qt6::Widgets` and `Playground::UIQml` linked into the editor.
 - `installed_consumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
 
 ## Toolchain
@@ -185,6 +187,45 @@ by goldens recorded from the original PG code:
   machine supports (probed OpenCV/PCL installs; at least none) into a
   shared library in a Unicode scratch directory, checking the exported
   ABI v7 symbols.
+
+## BuilderEditor
+
+BuilderEditor (`src/editor`, QML module `Builder.Editor 1.0`) is the Qt Quick
+presentation of the Engine. It holds no text, undo or language authority of
+its own. The default build is HEADLESS: it resolves neither Qt Quick nor the
+PlaygroundUI SDK. `-DBUILDER_ENGINE_BUILD_EDITOR=ON` adds the editor, and
+its tests also need the PlaygroundUI SDK on `CMAKE_PREFIX_PATH`.
+
+The code surface is a QML `TextEdit` that projects one native
+`engine::Document` (the Spike A design accepted on #1053):
+
+- The native document is the only text and the only undo history. The
+  `QTextDocument` behind the `TextEdit` has its undo stack disabled.
+- Command keys (Tab, Backtab, Enter, `}`, undo/redo) run native commands, and
+  their minimal patches are projected into the view.
+- Typing, paste, cut and IME commits reach `CodeDocumentBridge` through
+  `contentsChange` and are forwarded as revision-checked edits. IME preedit
+  stays in the view and never reaches the document.
+- If the view and the document disagree, the bridge resyncs the view from the
+  document and counts the resync.
+- Text is loaded through the `TextEdit` `text` property. Hanging-indent block
+  formats (left margin plus a negative first-line indent) are applied in the
+  same edit block as the text patch. `CodeGutter` paints the line numbers and
+  a `|` on each wrapped continuation row.
+- The host mount gives Tab and Backtab to the QML focus item first
+  (`QQuickWidget`, editor-first Tab routing).
+
+The editor imports `Playground.UI 1.0` and takes colors and fonts from
+`Ui.Theme`, but it never links the SDK. The host composition (Playground, the
+Workbench, or the tests) links `Playground::UIQml` once and owns the single
+static `Playground.UI` plugin and theme authority.
+
+| Test | Checks |
+| --- | --- |
+| `bridge_tests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
+| `work_counter_tests` | Deterministic per-keystroke work at several document sizes: glyph nodes rebuilt, highlighted blocks, UTF-16 units forwarded, resyncs. No wall-clock or memory thresholds |
+| `theme_authority_tests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
+| `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
 ## Member-access correction
 

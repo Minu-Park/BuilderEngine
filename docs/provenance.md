@@ -58,6 +58,11 @@ These files are new code written for this repository. They grew out of the
 #1053 feasibility spikes, which were never published; the evidence for those
 spikes is recorded in the #1053 comments.
 
+`src/editor/` and `tests/editor/` (P4a) come from the unpublished Spike A
+scratch repository at `baa622d` (`spike-a/editor`, `spike-a/tests`,
+`spike-a/apps/common/DocGen.h`). Only names changed: the `builder::engine`
+namespace, the BuilderEngine targets and the public Engine headers.
+
 | Path | Origin |
 | --- | --- |
 | `src/contracts/` | New in P1. |

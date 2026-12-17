@@ -11,6 +11,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
+option(BUILDER_ENGINE_BUILD_EDITOR
+    "Build the BuilderEditor Qt Quick module (needs Qt Gui/Qml/Quick; its tests also need the PlaygroundUI SDK)" OFF)
 option(BUILDER_ENGINE_BUILD_LEGACY
     "Build the imported legacy CodeEditor widget (reference only; not installed)" ${PROJECT_IS_TOP_LEVEL})
 
@@ -101,6 +103,14 @@ builder_engine_forbid(BuilderEngineContracts ALL)
 builder_engine_forbid(builder_engine_document ALL)
 builder_engine_forbid(builder_engine_script ALL)
 builder_engine_forbid(BuilderEngineEngine GUI)
+
+# --- BuilderEngine::Editor: Qt Quick presentation (optional) ---------------
+# HEADLESS (the default) resolves neither Qt Quick nor the PlaygroundUI SDK.
+if(BUILDER_ENGINE_BUILD_EDITOR)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick)
+    qt_policy(SET QTP0001 NEW)
+    add_subdirectory(src/editor)
+endif()
 
 # --- Install / export (relocatable) -----------------------------------------
 install(TARGETS BuilderEngineContracts BuilderEngineEngine
