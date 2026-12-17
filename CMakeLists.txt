@@ -47,10 +47,14 @@ endif()
 # --- Private platform layer: Qt Core behind std-only internal headers -------
 add_library(builder_engine_platform OBJECT
     src/engine/platform/process.cpp
-    src/engine/platform/lsp.cpp)
+    src/engine/platform/lsp.cpp
+    src/engine/platform/library_registry.cpp
+    src/engine/platform/toolchain_windows.cpp
+    src/engine/platform/build.cpp)
 target_include_directories(builder_engine_platform PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine>)
-target_link_libraries(builder_engine_platform PRIVATE Qt6::Core PUBLIC Threads::Threads)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>)
+target_link_libraries(builder_engine_platform PRIVATE Qt6::Core PUBLIC BuilderEngineContracts Threads::Threads)
 if(MSVC)
     target_compile_options(builder_engine_platform PRIVATE /utf-8)
 endif()

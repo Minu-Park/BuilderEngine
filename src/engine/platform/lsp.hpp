@@ -16,7 +16,7 @@
 //   the server's result/error, or {ok=false, "server exited"} if the server
 //   dies first. cancel(id) and close() drop the handler without calling it.
 
-#include "platform/process.hpp"
+#include "builder/engine/process.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -24,7 +24,7 @@
 #include <memory>
 #include <string>
 
-namespace builder::platform {
+namespace builder::engine {
 
 struct LspResponse {
     bool ok = false;
@@ -70,4 +70,4 @@ private:
     std::unique_ptr<Impl> impl_;
 };
 
-} // namespace builder::platform
+} // namespace builder::engine

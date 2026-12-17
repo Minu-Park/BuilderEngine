@@ -1,7 +1,7 @@
 #pragma once
 
 // Private helpers shared by the platform layer (Qt Core allowed here).
-#include "platform/process.hpp"
+#include "builder/engine/process.hpp"
 
 #include <QProcess>
 #include <QString>
@@ -9,7 +9,7 @@
 #include <memory>
 #include <string>
 
-namespace builder::platform::detail {
+namespace builder::engine::detail {
 
 inline QString qs(const std::string& utf8) { return QString::fromUtf8(utf8.data(), qsizetype(utf8.size())); }
 
@@ -60,4 +60,4 @@ private:
     friend void configure(QProcess& process, const ProcessSpec& spec, ProcessContainment& containment);
 };
 
-} // namespace builder::platform::detail
+} // namespace builder::engine::detail

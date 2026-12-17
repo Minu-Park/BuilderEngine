@@ -33,7 +33,7 @@
 #include <TlHelp32.h>
 #endif
 
-namespace builder::platform {
+namespace builder::engine {
 namespace detail {
 namespace {
 
@@ -429,4 +429,4 @@ ProcessResult runProcess(const ProcessSpec& spec, const CancelToken& cancel) {
     return result;
 }
 
-} // namespace builder::platform
+} // namespace builder::engine

@@ -10,6 +10,13 @@ below. Use those commits to trace a line back to its original history.
 | Destination | Source repository | Source commit | Notes |
 | --- | --- | --- | --- |
 | `legacy/CodeEditor/` | `Minu-Park/CodeEditor` | `dcca47b7d5403e6927a362833659d2b468011e32` (v0.2.1, 2026-12-16) | Verbatim `git archive` of `CMakeLists.txt`, `README.md`, `RELEASE_NOTE.md`, `src/`, `tests/`. Reference and regression baseline only. |
+| `src/engine/platform/library_registry.cpp` | `Minu-Park/CodeEditor` `src/CodeEditor/LibraryRegistry.cpp` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (QObject signals became `LibraryRegistry::setChangeHandler` plus `revision()`). INI keys unchanged. |
+| `src/engine/include/builder/engine/toolchain.hpp` (registry declarations) | `Minu-Park/CodeEditor` `src/CodeEditor/LibraryRegistry.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (public types are Qt-free std values). |
+| `src/engine/include/builder/engine/toolchain.hpp` (`ToolPaths`) | `Minu-Park/CodeEditor` `src/CodeEditor/ToolPaths.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (hosts pass `ToolPaths` explicitly instead of `QCoreApplication` dynamic properties). |
+| `src/engine/platform/build.cpp` | `Minu-Park/CodeEditor` `src/CodeEditor/BuildService.cpp` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (the owned `QProcess` became `compile()` over `runProcess`). |
+| `src/engine/include/builder/engine/toolchain.hpp` (build declarations) | `Minu-Park/CodeEditor` `src/CodeEditor/BuildService.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed. |
+| `src/engine/platform/toolchain_windows.cpp` | `Minu-Park/CodeEditor` `src/CodeEditor/WindowsToolchain.cpp` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (tool choices come from `ToolPaths`; the vswhere probe runs through `runProcess`). |
+| `src/engine/include/builder/engine/toolchain.hpp` (Windows toolchain declarations) | `Minu-Park/CodeEditor` `src/CodeEditor/WindowsToolchain.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed. |
 
 Playground itself is the consumer reference at
 `Minu-Park/Playground@42edb7220c7c` (CodeEditor gitlink `dcca47b7`,

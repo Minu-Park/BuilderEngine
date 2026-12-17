@@ -17,7 +17,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace builder::platform {
+namespace builder::engine {
 
 namespace {
 
@@ -303,4 +303,4 @@ std::size_t LspSession::pendingRequests() const {
     return impl_->pending.size();
 }
 
-} // namespace builder::platform
+} // namespace builder::engine

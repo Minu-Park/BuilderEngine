@@ -30,6 +30,12 @@ add_executable(document_tests engine/document_tests.cpp)
 target_link_libraries(document_tests PRIVATE BuilderEngine::Engine)
 builder_engine_add_test(document_tests)
 
+# Toolchain tests use only the public std API (no private headers, no Qt).
+add_executable(toolchain_tests engine/toolchain_tests.cpp)
+target_link_libraries(toolchain_tests PRIVATE BuilderEngine::Engine Threads::Threads)
+builder_engine_add_test(toolchain_tests)
+set_tests_properties(toolchain_tests PROPERTIES TIMEOUT 600)
+
 # Internal platform-layer tests (std-only TUs against private headers).
 foreach(t process_tests lsp_tests)
     add_executable(${t} engine/${t}.cpp)

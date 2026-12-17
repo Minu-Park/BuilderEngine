@@ -6,5 +6,6 @@
 #include "builder/engine/tokenizer.hpp"
 #include "builder/engine/utf.hpp"
 #include "platform/lsp.hpp"
-#include "platform/process.hpp"
+#include "builder/engine/process.hpp"
+#include "builder/engine/toolchain.hpp"
 int main() { return 0; }
