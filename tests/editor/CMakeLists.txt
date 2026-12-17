@@ -38,6 +38,24 @@ builder_editor_add_test(build_client_tests)
 # ScriptEditorView composition (P4c2b): toolbar, tabs, combo, status bar,
 # console and the parameters grid over a real build where needed.
 builder_editor_add_test(script_editor_view_tests)
+# Mount proof (P4d): ScriptEditorView in a Widgets host through QQuickWidget
+# (MDI focus/Tab/shortcuts, resize, shutdown, theme, accessibility, large
+# documents). Real-build/LanguageClient slots skip without toolchain/clangd.
+builder_editor_add_test(mount_tests)
+set_tests_properties(mount_tests PROPERTIES TIMEOUT 600)
+# Same binary, one slot, QT_SCALE_FACTOR set before QApplication.
+if(WIN32)
+    add_test(NAME mount_tests_hidpi
+        COMMAND ${CMAKE_COMMAND} -E env
+                "PATH=$<TARGET_FILE_DIR:Qt6::Core>;${_builder_engine_extra_path}$ENV{PATH}"
+                "QT_QPA_PLATFORM=offscreen" "QT_SCALE_FACTOR=2"
+                $<TARGET_FILE:mount_tests> hidpiRendersAtDoubleScale)
+else()
+    add_test(NAME mount_tests_hidpi
+        COMMAND mount_tests hidpiRendersAtDoubleScale)
+    set_tests_properties(mount_tests_hidpi PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2" TIMEOUT 120)
+endif()
 
 # Exactly one static Playground.UI plugin registration in the host binary,
 # none inside the editor archive. On Windows CMAKE_NM is empty and a linked
