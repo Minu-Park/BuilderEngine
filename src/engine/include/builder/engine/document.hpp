@@ -212,7 +212,12 @@ private:
                                    size_t removedUtf16, std::string_view insertedUtf8,
                                    size_t insertedUtf16, bool mayChangeLines);
     void rebuildBlockCommentStatesFrom(size_t startLine);
+    void rebuildMarkerStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll = false);
     static bool computeLineEndBlockCommentState(std::string_view lineText, bool startsInComment) noexcept;
+    // Test-only access to the incremental marker revisit count (how many
+    // lines the last marker-state rebuild examined). Not part of the public
+    // contract; declared here so tests can prove O(1) revisits on edits.
+    friend size_t markerRevisitsForTest(const Document& document);
 
     DocumentId id_{};
     uint64_t revision_ = 0;
@@ -220,6 +225,10 @@ private:
     size_t utf16Length_ = 0;
     std::vector<LineEntry> lines_;
     std::vector<uint8_t> lineStartsInBlockComment_;
+    // Open-marker bitmask at each line start (bit i: marker i open). At most
+    // 32 markers count; see lineMarkerRegion().
+    std::vector<uint32_t> lineMarkerOpen_;
+    size_t markerRevisits_ = 0;
     std::vector<UndoTransaction> undoStack_;
     std::vector<UndoTransaction> redoStack_;
     std::shared_ptr<const EditingDialect> dialect_;

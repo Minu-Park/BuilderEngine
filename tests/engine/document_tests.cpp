@@ -8,6 +8,11 @@
 #include <string>
 #include <vector>
 
+namespace builder::engine {
+// Test-only accessor friended by Document (see document.hpp).
+size_t markerRevisitsForTest(const Document& document);
+} // namespace builder::engine
+
 namespace {
 
 int g_failures = 0;
@@ -404,6 +409,90 @@ void testTypingCoalescing() {
     EXPECT(doc.undoDepth() == 6);
 }
 
+void testLineMarkerRegions() {
+    using namespace builder::engine;
+    const size_t none = Document::kNoMarker;
+    // Marker lines take their own marker; lines between take the
+    // lowest-indexed open marker (earlier markers win while nested).
+    Document doc(DocumentId{40},
+                 "@init\n"
+                 "int a;\n"
+                 "  @release\n"
+                 "int b;\n"
+                 "@endrelease\n"
+                 "int c;\n"
+                 "@endinit\n"
+                 "int d;\n"
+                 "@endrelease\n"
+                 "int e;");
+    doc.setDialect(lifecycleDialect());
+    EXPECT(doc.lineMarkerRegion(0) == 0);    // @init opener
+    EXPECT(doc.lineMarkerRegion(1) == 0);
+    EXPECT(doc.lineMarkerRegion(2) == 1);    // @release opener takes its own marker
+    EXPECT(doc.lineMarkerRegion(3) == 0);    // both open: earlier marker wins
+    EXPECT(doc.lineMarkerRegion(4) == 1);    // @endrelease closer takes its own marker
+    EXPECT(doc.lineMarkerRegion(5) == 0);    // @init still open
+    EXPECT(doc.lineMarkerRegion(6) == 0);    // @endinit closer
+    EXPECT(doc.lineMarkerRegion(7) == none); // closers close their region
+    EXPECT(doc.lineMarkerRegion(8) == 1);    // unmatched closer line is its own marker
+    EXPECT(doc.lineMarkerRegion(9) == none);
+    EXPECT(doc.lineMarkerRegion(99) == none);
+
+    // Case-sensitive, surrounding whitespace ignored; no dialect: no regions.
+    Document plain(DocumentId{41}, " @INIT \nx\n\t@init\t\ny");
+    EXPECT(plain.lineMarkerRegion(0) == none);
+    EXPECT(plain.lineMarkerRegion(2) == none);
+    plain.setDialect(lifecycleDialect());
+    EXPECT(plain.lineMarkerRegion(0) == none); // @INIT is not @init
+    EXPECT(plain.lineMarkerRegion(1) == none);
+    EXPECT(plain.lineMarkerRegion(2) == 0);
+    EXPECT(plain.lineMarkerRegion(3) == 0);
+    plain.setDialect(nullptr);
+    EXPECT(plain.lineMarkerRegion(2) == none);
+
+    // An ordinary edit in the middle of a 10k-line region revisits O(1) lines.
+    std::string bigText = "@init\n";
+    for (int i = 0; i < 9997; ++i) {
+        bigText += "int v" + std::to_string(i) + ";\n";
+    }
+    bigText += "@endinit\nint tail;";
+    Document big(DocumentId{42}, bigText);
+    big.setDialect(lifecycleDialect());
+    EXPECT(big.lineMarkerRegion(5000) == 0);
+    EXPECT(big.lineMarkerRegion(big.lineCount() - 2) == 0); // @endinit
+    EXPECT(big.lineMarkerRegion(big.lineCount() - 1) == none);
+    const size_t before = builder::engine::markerRevisitsForTest(big);
+    const size_t midStart = big.lineInfo(5000).byteStart;
+    auto edited = big.edit(Edit{big.version(), {midStart + 4, midStart + 4}, "x", std::nullopt, std::nullopt});
+    EXPECT(edited.isOk());
+    const size_t delta = builder::engine::markerRevisitsForTest(big) - before;
+    EXPECT(delta <= 4);
+    EXPECT(big.lineMarkerRegion(5000) == 0);
+    EXPECT(big.lineMarkerRegion(big.lineCount() - 1) == none);
+
+    // Removing the opener closes the region for the lines that followed it.
+    auto removed = big.edit(Edit{big.version(), {0, 6}, "", std::nullopt, std::nullopt}); // "@init\n"
+    EXPECT(removed.isOk());
+    EXPECT(big.lineMarkerRegion(0) == none);
+    EXPECT(big.lineMarkerRegion(4999) == none);
+    EXPECT(big.lineMarkerRegion(big.lineCount() - 2) == 0); // closer line still its own
+
+    // Inserting an opener opens a region until its closer.
+    Document ins(DocumentId{43}, "a\nb\nc\n@endinit\nd");
+    ins.setDialect(lifecycleDialect());
+    EXPECT(ins.lineMarkerRegion(2) == none);
+    const size_t at = ins.lineInfo(2).byteStart;
+    EXPECT(ins.edit(Edit{ins.version(), {at, at}, "@init\n", std::nullopt, std::nullopt}).isOk());
+    EXPECT(ins.lineMarkerRegion(1) == none);
+    EXPECT(ins.lineMarkerRegion(2) == 0);
+    EXPECT(ins.lineMarkerRegion(3) == 0);
+    EXPECT(ins.lineMarkerRegion(4) == 0); // @endinit
+    EXPECT(ins.lineMarkerRegion(5) == none);
+    // Undo restores the pre-insert regions.
+    EXPECT(ins.undo(ins.version()).isOk());
+    EXPECT(ins.lineMarkerRegion(2) == none);
+}
+
 } // namespace
 
 
@@ -490,6 +579,7 @@ int main() {
     testLifecycleMarkerExpansion();
     testTokenizerAndStaleSpans();
     testWorkspaceMultiDocumentIsolation();
+    testLineMarkerRegions();
     testMemberAccessCorrection();
 
     if (g_failures == 0) {
