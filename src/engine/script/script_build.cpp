@@ -21,7 +21,7 @@ std::string joinPath(const std::string& dir, const std::string& fileName) {
 }
 
 bool writeTextFile(const std::string& path, std::string_view text) {
-    std::ofstream file(std::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    std::ofstream file(detail::pathFromUtf8(path), std::ios::binary | std::ios::trunc);
     if (!file) {
         return false;
     }

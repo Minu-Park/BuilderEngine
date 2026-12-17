@@ -22,7 +22,7 @@ bool hasConfiguredHeader(const std::vector<engine::Library>& libraries,
             for (const std::string_view header : headers) {
                 std::error_code ec;
                 const std::filesystem::path candidate =
-                    std::filesystem::path(std::string(includeDir)) / std::string(header);
+                    detail::pathFromUtf8(includeDir) / detail::pathFromUtf8(header);
                 if (std::filesystem::is_regular_file(candidate, ec)) {
                     return true;
                 }

@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -137,6 +138,12 @@ inline void replaceAll(std::string& text, std::string_view from, std::string_vie
         text.replace(pos, from.size(), to);
         pos += to.size();
     }
+}
+
+// Engine strings are UTF-8. std::filesystem::path(std::string) uses the ANSI
+// code page on Windows, so build paths through u8path.
+inline std::filesystem::path pathFromUtf8(std::string_view utf8) {
+    return std::filesystem::u8path(utf8.begin(), utf8.end());
 }
 
 // The C library's number conversions follow LC_NUMERIC, and Qt applications

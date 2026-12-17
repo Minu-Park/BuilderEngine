@@ -106,8 +106,8 @@ bool load(const std::string& path, std::string* text, std::string* error) {
     }
 
     std::error_code ec;
-    const bool isDirectory = std::filesystem::is_directory(std::filesystem::path(path), ec);
-    std::ifstream file(path, std::ios::binary);
+    const bool isDirectory = std::filesystem::is_directory(detail::pathFromUtf8(path), ec);
+    std::ifstream file(detail::pathFromUtf8(path), std::ios::binary);
     if (isDirectory || !file) {
         if (error) {
             *error = "Failed to open file for reading: " + path;
