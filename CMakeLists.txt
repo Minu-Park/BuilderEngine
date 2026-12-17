@@ -44,6 +44,26 @@ if(MSVC)
     target_compile_options(builder_engine_document PRIVATE /utf-8)
 endif()
 
+# --- Script language/build core: Qt-free (no Qt include path, no Qt link) ---
+add_library(builder_engine_script OBJECT
+    src/engine/script/parameter_parser.cpp
+    src/engine/script/script_document.cpp
+    src/engine/script/script_catalog.cpp
+    src/engine/script/script_analysis.cpp
+    src/engine/script/script_build.cpp
+    src/engine/script/build_log.cpp
+    src/engine/script/wrapper_codegen.cpp
+    src/engine/script/wrapper_image_codegen.cpp
+    src/engine/script/wrapper_geometry_codegen.cpp
+    src/engine/script/wrapper_frame_codegen.cpp)
+target_include_directories(builder_engine_script PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
+target_link_libraries(builder_engine_script PUBLIC BuilderEngineContracts)
+if(MSVC)
+    target_compile_options(builder_engine_script PRIVATE /utf-8)
+endif()
+
 # --- Private platform layer: Qt Core behind std-only internal headers -------
 add_library(builder_engine_platform OBJECT
     src/engine/platform/process.cpp
@@ -63,6 +83,7 @@ endif()
 # --- BuilderEngine::Engine: aggregate native consumer target ----------------
 add_library(BuilderEngineEngine STATIC
     $<TARGET_OBJECTS:builder_engine_document>
+    $<TARGET_OBJECTS:builder_engine_script>
     $<TARGET_OBJECTS:builder_engine_platform>)
 add_library(BuilderEngine::Engine ALIAS BuilderEngineEngine)
 set_target_properties(BuilderEngineEngine PROPERTIES EXPORT_NAME Engine OUTPUT_NAME BuilderEngine)
@@ -77,6 +98,7 @@ target_link_libraries(BuilderEngineEngine
 
 builder_engine_forbid(BuilderEngineContracts ALL)
 builder_engine_forbid(builder_engine_document ALL)
+builder_engine_forbid(builder_engine_script ALL)
 builder_engine_forbid(BuilderEngineEngine GUI)
 
 # --- Install / export (relocatable) -----------------------------------------
