@@ -38,6 +38,8 @@ target_include_directories(BuilderEngineContracts INTERFACE
 add_library(builder_engine_document OBJECT
     src/engine/document/utf.cpp
     src/engine/document/document.cpp
+    src/engine/document/dialect.cpp
+    src/engine/document/completion.cpp
     src/engine/document/tokenizer.cpp)
 target_include_directories(builder_engine_document PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>)

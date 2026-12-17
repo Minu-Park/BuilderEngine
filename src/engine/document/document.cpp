@@ -1,7 +1,10 @@
 #include "builder/engine/document.hpp"
 
+#include "case_mapping.hpp"
+
 #include <algorithm>
 #include <cassert>
+#include <utility>
 
 namespace builder::engine {
 namespace {
@@ -59,14 +62,204 @@ std::string_view trimAsciiWhitespace(std::string_view text) noexcept {
     return text.substr(start, end - start);
 }
 
-std::string_view lifecycleCloserFor(std::string_view trimmedOpener) noexcept {
-    if (trimmedOpener == "@init") {
-        return "@endinit";
+bool endsWithByteView(std::string_view text, std::string_view suffix) noexcept {
+    return text.size() >= suffix.size() && text.substr(text.size() - suffix.size()) == suffix;
+}
+
+struct TextLineBounds {
+    size_t start = 0;
+    size_t contentEnd = 0; // Excludes a CRLF break's '\r'.
+};
+
+TextLineBounds findLineBounds(std::string_view text, size_t pos) noexcept {
+    const size_t clamped = std::min(pos, text.size());
+    size_t start = 0;
+    for (size_t i = 0; i < clamped; ++i) {
+        if (text[i] == '\n') {
+            start = i + 1;
+        }
     }
-    if (trimmedOpener == "@release") {
-        return "@endrelease";
+    size_t contentEnd = start;
+    while (contentEnd < text.size() && text[contentEnd] != '\n') {
+        ++contentEnd;
     }
-    return {};
+    if (contentEnd > start && contentEnd < text.size() && text[contentEnd - 1] == '\r') {
+        --contentEnd;
+    }
+    return TextLineBounds{start, contentEnd};
+}
+
+bool hasCloserAfterLine(std::string_view text, const TextLineBounds& line, std::string_view closer) {
+    size_t pos = line.contentEnd;
+    if (pos < text.size() && text[pos] == '\r') {
+        ++pos;
+    }
+    if (pos < text.size() && text[pos] == '\n') {
+        ++pos;
+    }
+    while (pos <= text.size()) {
+        size_t segmentEnd = pos;
+        while (segmentEnd < text.size() && text[segmentEnd] != '\n') {
+            ++segmentEnd;
+        }
+        if (trimAsciiWhitespace(text.substr(pos, segmentEnd - pos)) == closer) {
+            return true;
+        }
+        if (segmentEnd >= text.size()) {
+            return false;
+        }
+        pos = segmentEnd + 1;
+    }
+    return false;
+}
+
+// Legacy expandBlockMarker on a simulated text: at the end of a standalone
+// opener line, insert a body line, plus the closer when none follows yet.
+bool expandMarkerInText(std::string& work, size_t& caret, std::string_view opener,
+                        const EditingDialect& dialect, std::string_view lineBreak) {
+    if (opener.empty()) {
+        return false;
+    }
+    const std::string_view closer = dialect.closerFor(opener);
+    if (closer.empty()) {
+        return false;
+    }
+    const TextLineBounds bounds = findLineBounds(work, caret);
+    if (caret != bounds.contentEnd) {
+        return false;
+    }
+    const std::string_view lineText = std::string_view(work).substr(
+        bounds.start, bounds.contentEnd - bounds.start);
+    if (trimAsciiWhitespace(lineText) != opener) {
+        return false;
+    }
+    const size_t wsLen = leadingWhitespaceBytes(lineText);
+    const std::string baseIndent(lineText.substr(0, wsLen));
+    std::string insertion;
+    insertion += lineBreak;
+    insertion += baseIndent;
+    const size_t bodyPos = caret + insertion.size();
+    if (!hasCloserAfterLine(work, bounds, closer)) {
+        insertion += lineBreak;
+        insertion += baseIndent;
+        insertion += closer;
+    }
+    work.insert(caret, insertion);
+    caret = bodyPos;
+    return true;
+}
+
+// Legacy moveDirectiveIntoComment on a simulated text. Returns true when a
+// separator was inserted; the caret then lands after the directive's
+// argument prefix when present, else at the line end.
+bool moveDirectiveInText(std::string& work, size_t& caret, const EditingDialect& dialect) {
+    const TextLineBounds bounds = findLineBounds(work, caret);
+    const std::string_view line =
+        std::string_view(work).substr(bounds.start, bounds.contentEnd - bounds.start);
+    for (const CommentDirective& directive : dialect.commentDirectives) {
+        if (directive.token.empty()) {
+            continue;
+        }
+        const size_t index = line.find(directive.token);
+        if (index == std::string_view::npos) {
+            continue;
+        }
+        const std::string_view leftPart = line.substr(0, index);
+        const std::string_view trimmedLeft = trimAsciiWhitespace(leftPart);
+        if (endsWithByteView(trimmedLeft, "//")) {
+            return false;
+        }
+        std::string_view argumentStem = directive.argumentPrefix;
+        if (endsWithByteView(argumentStem, "(")) {
+            argumentStem.remove_suffix(1);
+        }
+        const bool hasArgument =
+            !argumentStem.empty() && line.find(argumentStem) != std::string_view::npos;
+        const bool needsSemicolon = !trimmedLeft.empty()
+            && trimmedLeft.back() != ';' && trimmedLeft.back() != '{' && trimmedLeft.back() != '}';
+        std::string separator;
+        if (needsSemicolon) {
+            separator = "; // ";
+        } else if (!leftPart.empty()) {
+            const size_t lastStart = detail::previousCodePointStart(leftPart, leftPart.size());
+            const char32_t lastCp = detail::decodeUtf8CodePoint(leftPart, lastStart).codePoint;
+            separator = detail::isSpaceCodePoint(lastCp) ? "// " : " // ";
+        } else {
+            separator = "// ";
+        }
+        const size_t insertPos = bounds.start + index;
+        work.insert(insertPos, separator);
+        const TextLineBounds newBounds = findLineBounds(work, insertPos);
+        const std::string_view newLine =
+            std::string_view(work).substr(newBounds.start, newBounds.contentEnd - newBounds.start);
+        const size_t argumentIndex = hasArgument ? newLine.find(directive.argumentPrefix)
+                                                 : std::string_view::npos;
+        if (argumentIndex != std::string_view::npos) {
+            caret = newBounds.start + argumentIndex + directive.argumentPrefix.size();
+        } else {
+            caret = newBounds.contentEnd;
+        }
+        return true;
+    }
+    return false;
+}
+
+bool startsWithDirectiveToken(std::string_view text, const EditingDialect& dialect) noexcept {
+    for (const CommentDirective& directive : dialect.commentDirectives) {
+        if (!directive.token.empty() && text.size() >= directive.token.size()
+            && text.substr(0, directive.token.size()) == directive.token) {
+            return true;
+        }
+    }
+    return false;
+}
+
+struct SingleReplacement {
+    size_t start = 0;
+    size_t end = 0;
+    std::string replacement;
+};
+
+// The single contiguous range turning `original` into `modified`, aligned to
+// code-point boundaries so the patch never splits a UTF-8 sequence.
+SingleReplacement computeSingleReplacement(std::string_view original, std::string_view modified) {
+    const auto isContinuation = [](char ch) {
+        return (static_cast<unsigned char>(ch) & 0xC0u) == 0x80u;
+    };
+    size_t prefix = 0;
+    const size_t minSize = std::min(original.size(), modified.size());
+    while (prefix < minSize && original[prefix] == modified[prefix]) {
+        ++prefix;
+    }
+    while (prefix > 0
+           && ((prefix < original.size() && isContinuation(original[prefix]))
+               || (prefix < modified.size() && isContinuation(modified[prefix])))) {
+        --prefix;
+    }
+    size_t suffix = 0;
+    const size_t maxSuffix = minSize - prefix;
+    while (suffix < maxSuffix
+           && original[original.size() - 1 - suffix] == modified[modified.size() - 1 - suffix]) {
+        ++suffix;
+    }
+    while (suffix > 0) {
+        const size_t originalStart = original.size() - suffix;
+        const size_t modifiedStart = modified.size() - suffix;
+        const bool badBoundary =
+            (originalStart > 0 && originalStart < original.size()
+             && isContinuation(original[originalStart]))
+            || (modifiedStart > 0 && modifiedStart < modified.size()
+                && isContinuation(modified[modifiedStart]));
+        if (!badBoundary) {
+            break;
+        }
+        --suffix;
+    }
+    SingleReplacement result;
+    result.start = prefix;
+    result.end = original.size() - suffix;
+    result.replacement.assign(modified.substr(prefix, modified.size() - prefix - suffix));
+    return result;
 }
 
 bool containsLineBreakChar(std::string_view s) noexcept {
@@ -95,6 +288,15 @@ DocumentSnapshot Document::snapshot() const {
         lines_.size(),
         utf16Length_,
     };
+}
+
+void Document::setDialect(std::shared_ptr<const EditingDialect> dialect) {
+    dialect_ = std::move(dialect);
+}
+
+const EditingDialect& Document::dialect() const noexcept {
+    static const EditingDialect kEmptyDialect;
+    return dialect_ ? *dialect_ : kEmptyDialect;
 }
 
 LineInfo Document::lineInfo(size_t lineIndex) const {
@@ -740,39 +942,26 @@ Result<EditOutcome> Document::cmdEnter(DocumentVersion expected, Selection selec
 
     const std::string lineBreak(defaultLineBreak());
 
-    // 1. Check standalone lifecycle marker expansion (@init / @release) at end of line.
+    // 1. Standalone dialect block-marker opener at end of line opens its block.
     if (!selection.hasSelection()) {
         const size_t pos = selection.cursor;
         const size_t lineIdx = lineForByteOffset(pos);
         const LineInfo info = lineInfo(lineIdx);
         const std::string_view lineText = lineTextView(lineIdx);
         const std::string_view trimmed = trimAsciiWhitespace(lineText);
-        const std::string_view closer = lifecycleCloserFor(trimmed);
-        if (!closer.empty() && pos == info.byteEnd) {
-            const size_t wsLen = leadingWhitespaceBytes(lineText);
-            const std::string baseIndent(lineText.substr(0, wsLen));
-
-            bool hasCloser = false;
-            for (size_t nextLine = lineIdx + 1; nextLine < lines_.size(); ++nextLine) {
-                if (trimAsciiWhitespace(lineTextView(nextLine)) == closer) {
-                    hasCloser = true;
-                    break;
-                }
+        if (pos == info.byteEnd && !dialect().closerFor(trimmed).empty()) {
+            std::string work(text_);
+            size_t caret = pos;
+            if (expandMarkerInText(work, caret, trimmed, dialect(), lineBreak)) {
+                const SingleReplacement replacement = computeSingleReplacement(text_, work);
+                Edit req;
+                req.expected = expected;
+                req.range = ByteRange{replacement.start, replacement.end};
+                req.replacementUtf8 = replacement.replacement;
+                req.selectionBefore = selection;
+                req.selectionAfter = Selection{caret, caret};
+                return edit(req);
             }
-
-            std::string insertion = lineBreak + baseIndent;
-            const size_t bodyPos = pos + insertion.size();
-            if (!hasCloser) {
-                insertion += lineBreak + baseIndent + std::string(closer);
-            }
-
-            Edit req;
-            req.expected = expected;
-            req.range = ByteRange{pos, pos};
-            req.replacementUtf8 = std::move(insertion);
-            req.selectionBefore = selection;
-            req.selectionAfter = Selection{bodyPos, bodyPos};
-            return edit(req);
         }
     }
 
@@ -929,27 +1118,230 @@ Result<EditOutcome> Document::cmdMemberAccess(DocumentVersion expected, Selectio
     return edit(req);
 }
 
-Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected,
-                                                  ByteRange replaceRange,
-                                                  std::string_view insertUtf8,
-                                                  Selection selectionBefore) {
+Result<EditOutcome> Document::cmdCommitCompletion(DocumentVersion expected, Selection selection,
+                                                  std::string_view insertText,
+                                                  std::string_view typedPrefix,
+                                                  CompletionCommit* commit) {
+    if (commit != nullptr) {
+        *commit = CompletionCommit{};
+    }
     if (auto check = checkVersion(expected); check.isErr()) {
         return check;
     }
-    if (replaceRange.start > replaceRange.end || replaceRange.end > text_.size()) {
+    if (selection.anchor > text_.size() || selection.cursor > text_.size()) {
         return Result<EditOutcome>::err(EditError{
             EditErrorCode::InvalidRange,
             version(),
-            "Completion replace range out of bounds",
+            "Selection out of bounds",
         });
     }
-    const size_t newCursor = replaceRange.start + insertUtf8.size();
+
+    size_t replaceStart = 0;
+    size_t replaceEnd = 0;
+    if (selection.hasSelection()) {
+        replaceStart = selection.start();
+        replaceEnd = selection.end();
+    } else {
+        const size_t caretPos = selection.cursor;
+        const size_t lineIdx = lineForByteOffset(caretPos);
+        const LineInfo info = lineInfo(lineIdx);
+        const size_t lineLength = std::min(caretPos - info.byteStart, info.byteEnd - info.byteStart);
+        const std::string_view lineBefore = std::string_view(text_).substr(info.byteStart, lineLength);
+
+        struct CodePointInfo {
+            char32_t codePoint = 0;
+            size_t start = 0;
+        };
+        const auto decodeAll = [](std::string_view text) {
+            std::vector<CodePointInfo> codePoints;
+            std::size_t pos = 0;
+            while (pos < text.size()) {
+                const detail::DecodedCodePoint decoded = detail::decodeUtf8CodePoint(text, pos);
+                codePoints.push_back(CodePointInfo{decoded.codePoint, pos});
+                pos += decoded.byteLength;
+            }
+            return codePoints;
+        };
+        const std::vector<CodePointInfo> lineCodePoints = decodeAll(lineBefore);
+        const std::vector<CodePointInfo> insertCodePoints = decodeAll(insertText);
+
+        size_t deleteBytes = 0;
+        const size_t maxOverlap = std::min(lineCodePoints.size(), insertCodePoints.size());
+        for (size_t count = maxOverlap; count > 0; --count) {
+            bool equal = true;
+            for (size_t i = 0; i < count; ++i) {
+                const char32_t lineCp = lineCodePoints[lineCodePoints.size() - count + i].codePoint;
+                const char32_t insertCp = insertCodePoints[i].codePoint;
+                if (detail::toCaseFoldedCodePoint(lineCp) != detail::toCaseFoldedCodePoint(insertCp)) {
+                    equal = false;
+                    break;
+                }
+            }
+            if (equal) {
+                deleteBytes = lineBefore.size() - lineCodePoints[lineCodePoints.size() - count].start;
+                break;
+            }
+        }
+        if (deleteBytes == 0 && !typedPrefix.empty()) {
+            const std::vector<CodePointInfo> typedCodePoints = decodeAll(typedPrefix);
+            if (!typedCodePoints.empty() && typedCodePoints.size() <= lineCodePoints.size()) {
+                bool equal = true;
+                for (size_t i = 0; i < typedCodePoints.size(); ++i) {
+                    const char32_t lineCp =
+                        lineCodePoints[lineCodePoints.size() - typedCodePoints.size() + i].codePoint;
+                    if (detail::toCaseFoldedCodePoint(lineCp)
+                        != detail::toCaseFoldedCodePoint(typedCodePoints[i].codePoint)) {
+                        equal = false;
+                        break;
+                    }
+                }
+                if (equal) {
+                    deleteBytes = lineBefore.size()
+                        - lineCodePoints[lineCodePoints.size() - typedCodePoints.size()].start;
+                }
+            }
+        }
+        replaceStart = caretPos - deleteBytes;
+        replaceEnd = caretPos;
+    }
+
+    std::string work(text_);
+    work.replace(replaceStart, replaceEnd - replaceStart, insertText.data(), insertText.size());
+    size_t caret = replaceStart + insertText.size();
+
+    const std::string lineBreak(defaultLineBreak());
+    const bool markerExpanded = expandMarkerInText(work, caret, insertText, dialect(), lineBreak);
+
+    bool requestSignatureHelp = false;
+    if (!markerExpanded && insertText.size() >= 2
+        && insertText.substr(insertText.size() - 2) == "()"
+        && !dialect().takesNoParameters(insertText)) {
+        caret -= 1; // Lands inside the new "()".
+        requestSignatureHelp = true;
+    }
+
+    if (startsWithDirectiveToken(insertText, dialect())) {
+        (void)moveDirectiveInText(work, caret, dialect());
+    }
+
+    std::optional<PendingExpansion> expansion;
+    for (const CommentDirective& directive : dialect().commentDirectives) {
+        if (!directive.token.empty() && !directive.tabExpansion.empty()
+            && insertText == directive.token) {
+            expansion = PendingExpansion{directive.tabExpansion, directive.tabExpansionCursorOffset,
+                                         caret, 0};
+            break;
+        }
+    }
+
+    const bool changed = work != text_;
+    if (expansion.has_value()) {
+        expansion->revision = changed ? revision_ + 1 : revision_;
+    }
+    if (commit != nullptr) {
+        commit->requestSignatureHelp = requestSignatureHelp;
+        commit->expansion = expansion;
+    }
+
+    if (!changed) {
+        EditOutcome outcome;
+        outcome.version = version();
+        outcome.selectionAfter = Selection{caret, caret};
+        outcome.utf16SelectionAfter = byteSelectionToUtf16(outcome.selectionAfter);
+        outcome.changed = false;
+        return Result<EditOutcome>::ok(std::move(outcome));
+    }
+
+    const SingleReplacement replacement = computeSingleReplacement(text_, work);
     Edit req;
     req.expected = expected;
-    req.range = replaceRange;
-    req.replacementUtf8 = std::string(insertUtf8);
-    req.selectionBefore = selectionBefore;
-    req.selectionAfter = Selection{newCursor, newCursor};
+    req.range = ByteRange{replacement.start, replacement.end};
+    req.replacementUtf8 = replacement.replacement;
+    req.selectionBefore = selection;
+    req.selectionAfter = Selection{caret, caret};
+    return edit(req);
+}
+
+Result<EditOutcome> Document::cmdMoveDirectiveIntoComment(DocumentVersion expected, Selection selection) {
+    if (auto check = checkVersion(expected); check.isErr()) {
+        return check;
+    }
+    if (selection.anchor > text_.size() || selection.cursor > text_.size()) {
+        return Result<EditOutcome>::err(EditError{
+            EditErrorCode::InvalidRange,
+            version(),
+            "Selection out of bounds",
+        });
+    }
+    std::string work(text_);
+    size_t caret = selection.cursor;
+    if (!moveDirectiveInText(work, caret, dialect())) {
+        EditOutcome outcome;
+        outcome.version = version();
+        outcome.selectionAfter = selection;
+        outcome.utf16SelectionAfter = byteSelectionToUtf16(selection);
+        outcome.changed = false;
+        return Result<EditOutcome>::ok(std::move(outcome));
+    }
+    const SingleReplacement replacement = computeSingleReplacement(text_, work);
+    Edit req;
+    req.expected = expected;
+    req.range = ByteRange{replacement.start, replacement.end};
+    req.replacementUtf8 = replacement.replacement;
+    req.selectionBefore = selection;
+    req.selectionAfter = Selection{caret, caret};
+    return edit(req);
+}
+
+Result<EditOutcome> Document::cmdApplyExpansion(DocumentVersion expected, Selection selection,
+                                                const PendingExpansion& expansion) {
+    if (auto check = checkVersion(expected); check.isErr()) {
+        return check;
+    }
+    if (selection.anchor > text_.size() || selection.cursor > text_.size()) {
+        return Result<EditOutcome>::err(EditError{
+            EditErrorCode::InvalidRange,
+            version(),
+            "Selection out of bounds",
+        });
+    }
+    if (selection.hasSelection() || selection.cursor != expansion.caret
+        || revision_ != expansion.revision) {
+        return Result<EditOutcome>::err(EditError{
+            EditErrorCode::StaleRevision,
+            version(),
+            "Stale revision",
+        });
+    }
+    std::string work(text_);
+    work.insert(expansion.caret, expansion.text);
+    size_t caret = expansion.caret + expansion.text.size();
+    if (expansion.cursorOffset > 0) {
+        for (int i = 0; i < expansion.cursorOffset && caret < work.size(); ++i) {
+            caret += detail::decodeUtf8CodePoint(work, caret).byteLength;
+        }
+    } else if (expansion.cursorOffset < 0) {
+        for (int i = 0; i < -expansion.cursorOffset && caret > 0; ++i) {
+            caret = detail::previousCodePointStart(work, caret);
+        }
+    }
+    (void)moveDirectiveInText(work, caret, dialect());
+
+    if (work == text_) {
+        EditOutcome outcome;
+        outcome.version = version();
+        outcome.selectionAfter = Selection{caret, caret};
+        outcome.utf16SelectionAfter = byteSelectionToUtf16(outcome.selectionAfter);
+        outcome.changed = false;
+        return Result<EditOutcome>::ok(std::move(outcome));
+    }
+    const SingleReplacement replacement = computeSingleReplacement(text_, work);
+    Edit req;
+    req.expected = expected;
+    req.range = ByteRange{replacement.start, replacement.end};
+    req.replacementUtf8 = replacement.replacement;
+    req.selectionBefore = selection;
+    req.selectionAfter = Selection{caret, caret};
     return edit(req);
 }
 

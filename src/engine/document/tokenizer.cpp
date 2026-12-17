@@ -53,29 +53,29 @@ std::string_view trimSpaces(std::string_view line) noexcept {
 
 void tokenizeLineInto(std::string_view line,
                       bool startsInBlockComment,
+                      const EditingDialect& dialect,
                       size_t baseByteOffset,
                       size_t baseUtf16Offset,
                       std::vector<TokenSpan>& outSpans,
                       bool* endsInBlockCommentOut) {
     const size_t n = line.size();
 
-    // Check standalone lifecycle markers if not starting in a block comment.
+    // Check standalone dialect block markers if not starting in a block comment.
     if (!startsInBlockComment) {
         const std::string_view trimmed = trimSpaces(line);
-        if (trimmed == "@init" || trimmed == "@endinit"
-            || trimmed == "@release" || trimmed == "@endrelease") {
+        const size_t markerIndex = dialect.markerIndexForLine(trimmed);
+        if (markerIndex != std::string_view::npos) {
             const size_t offsetInLine = static_cast<size_t>(trimmed.data() - line.data());
             const size_t utf16Start = utf8ByteToUtf16Index(line, offsetInLine);
-            const size_t utf16Len = trimmed.size(); // ASCII
-            const TokenKind kind = (trimmed == "@init" || trimmed == "@endinit")
-                ? TokenKind::LifecycleInit
-                : TokenKind::LifecycleRelease;
+            const size_t utf16Len =
+                utf8ByteToUtf16Index(line, offsetInLine + trimmed.size()) - utf16Start;
             outSpans.push_back(TokenSpan{
                 baseByteOffset + offsetInLine,
                 trimmed.size(),
                 baseUtf16Offset + utf16Start,
                 utf16Len,
-                kind,
+                TokenKind::BlockMarker,
+                markerIndex,
             });
             if (endsInBlockCommentOut) {
                 *endsInBlockCommentOut = false;
@@ -94,7 +94,8 @@ void tokenizeLineInto(std::string_view line,
         i += seqLen;
     };
 
-    auto pushSpan = [&](size_t startByte, size_t endByte, size_t startU16, size_t endU16, TokenKind kind) {
+    auto pushSpan = [&](size_t startByte, size_t endByte, size_t startU16, size_t endU16, TokenKind kind,
+                        size_t markerIndex = 0) {
         if (endByte > startByte) {
             outSpans.push_back(TokenSpan{
                 baseByteOffset + startByte,
@@ -102,6 +103,7 @@ void tokenizeLineInto(std::string_view line,
                 baseUtf16Offset + startU16,
                 endU16 - startU16,
                 kind,
+                markerIndex,
             });
         }
     };
@@ -252,21 +254,22 @@ void tokenizeLineInto(std::string_view line,
                 ++utf16Pos;
             }
             const std::string_view word = line.substr(startByte, i - startByte);
-            if (isCppKeyword(word)) {
+            // Peek for '(' (function call) or '::' (namespace)
+            size_t peek = i;
+            while (peek < n && (line[peek] == ' ' || line[peek] == '\t')) {
+                ++peek;
+            }
+            const bool followedByParen = peek < n && line[peek] == '(';
+            if (followedByParen && dialect.isEmphasizedCall(word)) {
+                pushSpan(startByte, i, startU16, utf16Pos, TokenKind::EmphasizedCall);
+            } else if (isCppKeyword(word)) {
                 pushSpan(startByte, i, startU16, utf16Pos, TokenKind::Keyword);
-            } else {
-                // Peek for '(' (function call) or '::' (namespace)
-                size_t peek = i;
-                while (peek < n && (line[peek] == ' ' || line[peek] == '\t')) {
-                    ++peek;
-                }
-                if (peek < n && line[peek] == '(') {
-                    pushSpan(startByte, i, startU16, utf16Pos, TokenKind::FunctionCall);
-                } else if (i + 1 < n && line[i] == ':' && line[i + 1] == ':') {
-                    pushSpan(startByte, i, startU16, utf16Pos, TokenKind::NamespaceType);
-                } else if (startByte >= 2 && line[startByte - 1] == ':' && line[startByte - 2] == ':') {
-                    pushSpan(startByte, i, startU16, utf16Pos, TokenKind::NamespaceType);
-                }
+            } else if (followedByParen) {
+                pushSpan(startByte, i, startU16, utf16Pos, TokenKind::FunctionCall);
+            } else if (i + 1 < n && line[i] == ':' && line[i + 1] == ':') {
+                pushSpan(startByte, i, startU16, utf16Pos, TokenKind::NamespaceType);
+            } else if (startByte >= 2 && line[startByte - 1] == ':' && line[startByte - 2] == ':') {
+                pushSpan(startByte, i, startU16, utf16Pos, TokenKind::NamespaceType);
             }
             continue;
         }
@@ -293,6 +296,7 @@ std::optional<LineTokens> tokenizeLine(const Document& doc,
     result.startsInBlockComment = doc.lineStartsInBlockComment(lineIndex);
     tokenizeLineInto(doc.lineTextView(lineIndex),
                      result.startsInBlockComment,
+                     doc.dialect(),
                      0,
                      0,
                      result.spans,
@@ -301,9 +305,9 @@ std::optional<LineTokens> tokenizeLine(const Document& doc,
 }
 
 bool tokenizeLineText(std::string_view lineUtf8, bool startsInBlockComment,
-                      std::vector<TokenSpan>& spansOut) {
+                      const EditingDialect& dialect, std::vector<TokenSpan>& spansOut) {
     bool ends = false;
-    tokenizeLineInto(lineUtf8, startsInBlockComment, 0, 0, spansOut, &ends);
+    tokenizeLineInto(lineUtf8, startsInBlockComment, dialect, 0, 0, spansOut, &ends);
     return ends;
 }
 
@@ -316,6 +320,7 @@ DocumentTokens tokenizeDocument(const Document& doc) {
         const LineInfo info = doc.lineInfo(line);
         tokenizeLineInto(doc.lineTextView(line),
                          inBlockComment,
+                         doc.dialect(),
                          info.byteStart,
                          info.utf16Start,
                          result.spans,

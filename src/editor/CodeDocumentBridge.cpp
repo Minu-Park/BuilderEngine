@@ -2,6 +2,8 @@
 
 #include "CodeHighlighter.h"
 
+#include "builder/script/language.hpp"
+
 #include <QFontMetricsF>
 #include <QKeySequence>
 #include <QTextBlock>
@@ -31,14 +33,24 @@ bool matchesBinding(QKeySequence::StandardKey standard, const QKeySequence& pres
 
 } // namespace
 
-CodeDocumentBridge::CodeDocumentBridge(QObject* parent) : QObject(parent) {
-    slots_.push_back(Slot{workspace_.createDocument(), {}});
+CodeDocumentBridge::CodeDocumentBridge(QObject* parent)
+    : QObject(parent)
+    , dialect_(std::make_shared<const builder::engine::EditingDialect>(builder::script::dialect().editing)) {
+    slots_.push_back(Slot{createCoreDocument(QString()), {}});
 }
 
 CodeDocumentBridge::~CodeDocumentBridge() = default;
 
 Document& CodeDocumentBridge::doc() { return *workspace_.findDocument(slots_[current_].id); }
 const Document& CodeDocumentBridge::doc() const { return *workspace_.findDocument(slots_[current_].id); }
+
+DocumentId CodeDocumentBridge::createCoreDocument(const QString& text) {
+    const DocumentId id = workspace_.createDocument(text.toStdString());
+    if (Document* document = workspace_.findDocument(id)) {
+        document->setDialect(dialect_);
+    }
+    return id;
+}
 
 qulonglong CodeDocumentBridge::revision() const { return doc().revision(); }
 
@@ -82,6 +94,7 @@ void CodeDocumentBridge::setTextDocument(QQuickTextDocument* document) {
         // later contentsChange receiver runs.
         connect(view_, &QTextDocument::contentsChange, this, &CodeDocumentBridge::onContentsChange);
         highlighter_ = new CodeHighlighter(view_);
+        highlighter_->setDialect(dialect_);
         projectFull();
     }
     emit textDocumentChanged();
@@ -318,14 +331,14 @@ void CodeDocumentBridge::projectFull() {
 
 void CodeDocumentBridge::loadText(const QString& text) {
     const DocumentId old = slots_[current_].id;
-    slots_[current_] = Slot{workspace_.createDocument(text.toStdString()), {}};
+    slots_[current_] = Slot{createCoreDocument(text), {}};
     workspace_.removeDocument(old);
     projectFull();
     emit selectionRequested(0, 0);
 }
 
 int CodeDocumentBridge::addDocument(const QString& text) {
-    slots_.push_back(Slot{workspace_.createDocument(text.toStdString()), {}});
+    slots_.push_back(Slot{createCoreDocument(text), {}});
     return static_cast<int>(slots_.size()) - 1;
 }
 

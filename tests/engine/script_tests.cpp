@@ -422,6 +422,7 @@ void catalogGoldens() {
     // Dialect: data fields against the golden; role fields are the contract
     // constants mapped from the PG colors recorded in the golden.
     const Dialect actualDialect = dialect();
+    CHECK(actualDialect.editing.noParameterCompletions == noParameterCompletions());
     const std::vector<std::string> lines = splitLines(golden("dialect.txt"));
     std::size_t markerIndex = 0;
     std::size_t emphasizedIndex = 0;
@@ -433,9 +434,9 @@ void catalogGoldens() {
         }
         if (parts[0] == "marker") {
             CHECK(parts.size() == 5);
-            CHECK(markerIndex < actualDialect.blockMarkers.size());
-            if (parts.size() == 5 && markerIndex < actualDialect.blockMarkers.size()) {
-                const BlockMarker& marker = actualDialect.blockMarkers[markerIndex];
+            CHECK(markerIndex < actualDialect.editing.blockMarkers.size());
+            if (parts.size() == 5 && markerIndex < actualDialect.editing.blockMarkers.size()) {
+                const BlockMarker& marker = actualDialect.editing.blockMarkers[markerIndex];
                 CHECK(marker.open == parts[1]);
                 CHECK(marker.close == parts[2]);
                 if (parts[3] == "#2563eb" && parts[4] == "#eff6ff") {
@@ -450,20 +451,20 @@ void catalogGoldens() {
             ++markerIndex;
         } else if (parts[0] == "emphasized") {
             CHECK(parts.size() == 2);
-            CHECK(emphasizedIndex < actualDialect.emphasizedCalls.size());
-            if (parts.size() == 2 && emphasizedIndex < actualDialect.emphasizedCalls.size()) {
-                CHECK(actualDialect.emphasizedCalls[emphasizedIndex] == parts[1]);
+            CHECK(emphasizedIndex < actualDialect.editing.emphasizedCalls.size());
+            if (parts.size() == 2 && emphasizedIndex < actualDialect.editing.emphasizedCalls.size()) {
+                CHECK(actualDialect.editing.emphasizedCalls[emphasizedIndex] == parts[1]);
             }
             ++emphasizedIndex;
         } else if (parts[0] == "emphasizedCallColor") {
             sawCallColor = true;
             CHECK(parts.size() == 2 && parts[1] == "#e5007d");
-            CHECK(actualDialect.emphasizedCallRole == "script.call.emphasized");
+            CHECK(actualDialect.editing.emphasizedCallRole == "script.call.emphasized");
         } else if (parts[0] == "directive") {
             CHECK(parts.size() == 6);
-            CHECK(actualDialect.commentDirectives.size() == 1);
-            if (parts.size() == 6 && actualDialect.commentDirectives.size() == 1) {
-                const CommentDirective& directive = actualDialect.commentDirectives[0];
+            CHECK(actualDialect.editing.commentDirectives.size() == 1);
+            if (parts.size() == 6 && actualDialect.editing.commentDirectives.size() == 1) {
+                const CommentDirective& directive = actualDialect.editing.commentDirectives[0];
                 CHECK(directive.token == parts[1]);
                 CHECK(directive.highlightPattern == parts[2]);
                 CHECK(directive.argumentPrefix == parts[3]);
@@ -472,8 +473,8 @@ void catalogGoldens() {
             }
         }
     }
-    CHECK(markerIndex == actualDialect.blockMarkers.size());
-    CHECK(emphasizedIndex == actualDialect.emphasizedCalls.size());
+    CHECK(markerIndex == actualDialect.editing.blockMarkers.size());
+    CHECK(emphasizedIndex == actualDialect.editing.emphasizedCalls.size());
     CHECK(sawCallColor);
 }
 
