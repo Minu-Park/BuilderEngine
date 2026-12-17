@@ -2,33 +2,72 @@
 
 #include "builder/engine/tokenizer.hpp"
 
+#include <QPointer>
+#include <QRegularExpression>
 #include <QSyntaxHighlighter>
 #include <QTextCharFormat>
 
 #include <array>
 #include <memory>
+#include <string>
+#include <utility>
 #include <vector>
 
-// Viewport-agnostic lexical projection: QSyntaxHighlighter drives which blocks
-// are (re)formatted; the native core classifies each presented line.
+class CodePalette;
+
+// Viewport-agnostic lexical projection: QSyntaxHighlighter drives which
+// blocks are (re)formatted; the native core classifies each presented line.
+// Colors come from CodePalette; diagnostics (wave underlines) and semantic
+// tokens overlay the lexical formats, rehighlighting only changed blocks.
 class CodeHighlighter final : public QSyntaxHighlighter {
+    Q_OBJECT
 public:
+    struct Range {
+        int start = 0;
+        int end = 0;
+    };
+    struct SemanticTokenRange {
+        int start = 0;
+        int end = 0;
+        std::string type;
+    };
+
     explicit CodeHighlighter(QTextDocument* document);
+    void setPalette(CodePalette* palette);
     void setKindColor(builder::engine::TokenKind kind, const QColor& color, bool bold = false);
     void setDialect(std::shared_ptr<const builder::engine::EditingDialect> dialect);
+    // Replaces diagnostic ranges (UTF-16 document offsets); only blocks whose
+    // ranges changed (old or new) are rehighlighted.
+    void setDiagnostics(std::vector<Range> ranges);
+    void clearDiagnostics() { setDiagnostics({}); }
+    // Replaces semantic tokens (UTF-16 document offsets, sorted by start).
+    void setSemanticTokens(std::vector<SemanticTokenRange> tokens);
+    void clearSemanticTokens() { setSemanticTokens({}); }
     qint64 highlightedBlocks() const { return highlightedBlocks_; }
 
 protected:
     void highlightBlock(const QString& text) override;
 
 private:
+    void rebuildFormats();
+    void rehighlightBlocksForRanges(const std::vector<std::pair<int, int>>& ranges);
+
+    QPointer<CodePalette> palette_;
     std::array<QTextCharFormat, static_cast<size_t>(builder::engine::TokenKind::NamespaceType) + 1>
         formats_;
-    // BlockMarker formats by marker index (0 and 1 keep the legacy colors).
-    std::array<QTextCharFormat, 2> markerFormats_;
+    std::array<QTextCharFormat, 32> markerFormats_;
+    QTextCharFormat directiveFormat_;
+    QTextCharFormat diagnosticFormat_;
+    QTextCharFormat semanticClassFormat_;
+    QTextCharFormat semanticFunctionFormat_;
+    QTextCharFormat semanticEmphasizedFormat_;
+    QTextCharFormat semanticEnumFormat_;
+    std::vector<QRegularExpression> directivePatterns_;
     std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::EditingDialect emptyDialect_;
     std::vector<builder::engine::TokenSpan> spans_;
+    std::vector<Range> diagnostics_;
+    std::vector<SemanticTokenRange> semanticTokens_;
     QByteArray utf8_;
     qint64 highlightedBlocks_ = 0;
 };
