@@ -30,6 +30,10 @@ add_executable(document_tests engine/document_tests.cpp)
 target_link_libraries(document_tests PRIVATE BuilderEngine::Engine)
 builder_engine_add_test(document_tests)
 
+add_executable(completion_tests engine/completion_tests.cpp)
+target_link_libraries(completion_tests PRIVATE BuilderEngine::Engine)
+builder_engine_add_test(completion_tests)
+
 # Script tests compare the Qt-free implementation byte-for-byte against the
 # PG goldens and compile the generated source with the real toolchain.
 add_executable(script_tests engine/script_tests.cpp)
@@ -122,6 +126,20 @@ add_test(NAME installed_consumer
             -DCONSUMER=${CMAKE_CURRENT_SOURCE_DIR}/consumer
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunInstalledConsumer.cmake)
 set_tests_properties(installed_consumer PROPERTIES TIMEOUT 600)
+
+# Differential parity against the legacy CodeEditor: only with the legacy
+# target. Qt Widgets test target, not part of the Engine.
+if(BUILDER_ENGINE_BUILD_LEGACY)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+    add_executable(legacy_parity_tests engine/legacy_parity_tests.cpp
+        ${PROJECT_SOURCE_DIR}/legacy/CodeEditor/src/CodeEditor/QCodeEditor.h)
+    set_target_properties(legacy_parity_tests PROPERTIES AUTOMOC ON)
+    target_include_directories(legacy_parity_tests PRIVATE ${PROJECT_SOURCE_DIR}/legacy/CodeEditor/src)
+    target_link_libraries(legacy_parity_tests PRIVATE BuilderEngine::Engine Qt6::Widgets)
+    builder_engine_add_test(legacy_parity_tests)
+    set_tests_properties(legacy_parity_tests PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)
+endif()
 
 if(BUILDER_ENGINE_BUILD_EDITOR)
     add_subdirectory(editor)

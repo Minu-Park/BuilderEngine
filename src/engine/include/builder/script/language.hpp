@@ -8,6 +8,7 @@
 //
 // Text is UTF-8. Columns are UTF-8 byte columns (0-based) unless stated.
 
+#include "builder/engine/completion.hpp"
 #include "builder/engine/document.hpp"
 #include "builder/engine/toolchain.hpp"
 
@@ -63,14 +64,14 @@ std::vector<Parameter> parseParameters(std::string_view source);
 
 // --- Catalog -------------------------------------------------------------------
 
-struct CatalogEntry {
-    std::string insertText;  // e.g. "get()", "ImagePixelFormat::Mono8"
-    std::string annotation;  // e.g. "→ Frame"
-    std::string kind;        // "Keyword", "Function", "Method", "Class", ...
-};
+// insertText e.g. "get()", "ImagePixelFormat::Mono8"; annotation e.g.
+// "→ Frame"; kind "Keyword", "Function", "Method", "Class", ...
+using CatalogEntry = engine::CompletionCandidate;
 
 // Deduplicated and semantically sorted (kind priority, then insert text
-// case-insensitively), matching the legacy editor order.
+// case-insensitively, as engine::sortCompletionsSemantically), with ties
+// broken bytewise so the order is the same on every standard library. The
+// editor merges these with engine::cppKeywordCompletions().
 std::vector<CatalogEntry> completions(const Capabilities& capabilities);
 // Calls inserted without placing the caret between the parentheses.
 std::vector<std::string> noParameterCompletions();
@@ -80,29 +81,19 @@ std::string helpHtml(std::string_view token, std::string_view lineText, const Ca
 std::string referenceText(const Capabilities& capabilities);
 std::string aiPromptText(const Capabilities& capabilities);
 
-// Editor dialect. Colors are not engine data: `role` names a theme token the
-// editor resolves (legacy colors, for the P4 theme mapping: init accent
-// #2563EB / line #EFF6FF, release accent #7C3AED / line #F5F3FF, emphasized
-// call #E5007D).
-struct BlockMarker {
-    std::string open;   // "@init"
-    std::string close;  // "@endinit"
-    std::string role;   // "script.lifecycle.init", "script.lifecycle.release"
-};
-
-struct CommentDirective {
-    std::string token;                   // "@interactive"
-    std::string highlightPattern;        // ECMAScript regex
-    std::string argumentPrefix;          // "@interactive-range("
-    std::string tabExpansion;            // "-range()"
-    int tabExpansionCursorOffset = 0;    // caret offset from the expansion end
-};
+// Editor dialect. Colors are not engine data: each `role` names a theme
+// token the editor resolves (legacy colors, for the P4 theme mapping: init
+// accent #2563EB / line #EFF6FF, release accent #7C3AED / line #F5F3FF,
+// emphasized call #E5007D). The editing part is the language-neutral
+// engine::EditingDialect the document commands and tokenizer use.
+using engine::BlockMarker;       // "@init"/"@endinit" "script.lifecycle.init", "@release"/"@endrelease"
+using engine::CommentDirective;  // "@interactive"
 
 struct Dialect {
-    std::vector<BlockMarker> blockMarkers;
-    std::vector<std::string> emphasizedCalls;
-    std::string emphasizedCallRole;  // "script.call.emphasized"
-    std::vector<CommentDirective> commentDirectives;
+    // blockMarkers, commentDirectives, emphasizedCalls/emphasizedCallRole
+    // ("script.call.emphasized") and noParameterCompletions (as
+    // noParameterCompletions() below).
+    engine::EditingDialect editing;
     // Types whose declared variables get '.' / '->' correction (#1059).
     std::vector<std::string> memberAccessTypes;  // {"cv::Mat"}
 };

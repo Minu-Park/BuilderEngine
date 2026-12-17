@@ -4,6 +4,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,13 @@ void expect(bool cond, const char* expr, int line) {
 }
 
 #define EXPECT(cond) expect((cond), #cond, __LINE__)
+
+std::shared_ptr<const builder::engine::EditingDialect> lifecycleDialect() {
+    auto dialect = std::make_shared<builder::engine::EditingDialect>();
+    dialect->blockMarkers = {{"@init", "@endinit", "script.lifecycle.init"},
+                             {"@release", "@endrelease", "script.lifecycle.release"}};
+    return dialect;
+}
 
 void testUtfConversions() {
     // ASCII + 2-byte (U+00E9) + combining mark (e + U+0301) + 3-byte Korean (U+D55C) + 4-byte emoji (U+1F600) + CRLF
@@ -235,6 +243,7 @@ void testEnterAndClosingBrace() {
 void testLifecycleMarkerExpansion() {
     // @init + Enter inserts empty body row at marker indent + @endinit as ONE undo step
     builder::engine::Document doc(builder::engine::DocumentId{5}, "    @init");
+    doc.setDialect(lifecycleDialect());
     auto r1 = doc.cmdEnter(doc.version(), builder::engine::Selection{9, 9});
     EXPECT(r1.isOk());
     EXPECT(doc.textView() == "    @init\n    \n    @endinit");
@@ -247,18 +256,26 @@ void testLifecycleMarkerExpansion() {
 
     // Existing @endinit below must NOT be duplicated
     builder::engine::Document docDup(builder::engine::DocumentId{6}, "  @init\n  int a = 1;\n  @endinit");
+    docDup.setDialect(lifecycleDialect());
     auto r2 = docDup.cmdEnter(docDup.version(), builder::engine::Selection{7, 7});
     EXPECT(r2.isOk());
     EXPECT(docDup.textView() == "  @init\n  \n  int a = 1;\n  @endinit");
 
     // @release + Enter -> @endrelease
     builder::engine::Document docRel(builder::engine::DocumentId{7}, "@release");
+    docRel.setDialect(lifecycleDialect());
     auto r3 = docRel.cmdEnter(docRel.version(), builder::engine::Selection{8, 8});
     EXPECT(r3.isOk());
     EXPECT(docRel.textView() == "@release\n\n@endrelease");
     EXPECT(r3.value().selectionAfter == (builder::engine::Selection{9, 9}));
     EXPECT(docRel.undo(docRel.version()).isOk());
     EXPECT(docRel.textView() == "@release");
+
+    // Without a dialect the same line is plain C++: Enter only breaks the line.
+    builder::engine::Document plain(builder::engine::DocumentId{100}, "@init");
+    auto r4 = plain.cmdEnter(plain.version(), builder::engine::Selection{5, 5});
+    EXPECT(r4.isOk());
+    EXPECT(plain.textView() == "@init\n");
 }
 
 void testTokenizerAndStaleSpans() {
@@ -273,6 +290,7 @@ void testTokenizerAndStaleSpans() {
         "@release\n"
         "@endrelease";
     builder::engine::Document doc(builder::engine::DocumentId{8}, src);
+    doc.setDialect(lifecycleDialect());
     const auto v = doc.version();
 
     // Line 0: #include
@@ -281,10 +299,11 @@ void testTokenizerAndStaleSpans() {
     EXPECT(l0->version == v);
     EXPECT(!l0->spans.empty() && l0->spans[0].kind == builder::engine::TokenKind::Preprocessor);
 
-    // Line 1: @init -> LifecycleInit
+    // Line 1: @init -> BlockMarker with markerIndex 0
     auto l1 = builder::engine::tokenizeLine(doc, v, 1);
     EXPECT(l1.has_value() && l1->spans.size() == 1
-           && l1->spans[0].kind == builder::engine::TokenKind::LifecycleInit);
+           && l1->spans[0].kind == builder::engine::TokenKind::BlockMarker
+           && l1->spans[0].markerIndex == 0);
 
     // Line 2: int (Keyword), 42 (Number), // comment (Comment)
     auto l2 = builder::engine::tokenizeLine(doc, v, 2);
@@ -306,13 +325,15 @@ void testTokenizerAndStaleSpans() {
     EXPECT(l5->spans[2].kind == builder::engine::TokenKind::FunctionCall);
     EXPECT(l5->spans[3].kind == builder::engine::TokenKind::String);
 
-    // Line 7 & 8: @release / @endrelease -> LifecycleRelease
+    // Line 7 & 8: @release / @endrelease -> BlockMarker with markerIndex 1
     auto l7 = builder::engine::tokenizeLine(doc, v, 7);
     auto l8 = builder::engine::tokenizeLine(doc, v, 8);
     EXPECT(l7.has_value() && l7->spans.size() == 1
-           && l7->spans[0].kind == builder::engine::TokenKind::LifecycleRelease);
+           && l7->spans[0].kind == builder::engine::TokenKind::BlockMarker
+           && l7->spans[0].markerIndex == 1);
     EXPECT(l8.has_value() && l8->spans.size() == 1
-           && l8->spans[0].kind == builder::engine::TokenKind::LifecycleRelease);
+           && l8->spans[0].kind == builder::engine::TokenKind::BlockMarker
+           && l8->spans[0].markerIndex == 1);
 
     // Stale revision returns std::nullopt
     auto stale = builder::engine::tokenizeLine(doc, builder::engine::DocumentVersion{v.id, v.revision + 1}, 0);

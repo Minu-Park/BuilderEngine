@@ -85,6 +85,7 @@ private:
 
     builder::engine::Document& doc();
     const builder::engine::Document& doc() const;
+    builder::engine::DocumentId createCoreDocument(const QString& text);
     void onContentsChange(int position, int charsRemoved, int charsAdded);
     void applyOutcome(const builder::engine::EditOutcome& outcome, bool moveSelection = true);
     void projectFull();
@@ -100,6 +101,7 @@ private:
     QPointer<QQuickTextDocument> quickDocument_;
     QPointer<QTextDocument> view_;
     CodeHighlighter* highlighter_ = nullptr;
+    std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::Workspace workspace_;
     std::vector<Slot> slots_;
     int current_ = 0;

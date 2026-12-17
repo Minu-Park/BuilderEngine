@@ -9,59 +9,13 @@ namespace builder::script {
 namespace {
 
 // Completion display rows are `insert\tannotation\tkind`, exactly as the PG
-// catalog builds them; the semantic sort below mirrors the CE helper
-// (legacy/CodeEditor/src/CodeEditor/QCodeEditor.h).
+// catalog builds them. The catalog order below mirrors
+// engine::sortCompletionsSemantically plus a bytewise tie-break (see
+// sortCatalogEntries).
 
-std::string completionInsertTextFromDisplay(const std::string& completion) {
-    const std::size_t kindStart = completion.find('\t');
-    if (kindStart != std::string::npos) {
-        return completion.substr(0, kindStart);
-    }
-    return completion;
-}
-
-std::vector<std::string_view> splitTabs(const std::string& text) {
-    std::vector<std::string_view> parts;
-    std::size_t start = 0;
-    while (true) {
-        const std::size_t found = text.find('\t', start);
-        if (found == std::string::npos) {
-            parts.push_back(std::string_view(text).substr(start));
-            break;
-        }
-        parts.push_back(std::string_view(text).substr(start, found - start));
-        start = found + 1;
-    }
-    return parts;
-}
-
-std::string_view completionKindFromDisplay(const std::string& completion) {
-    const std::vector<std::string_view> parts = splitTabs(completion);
-    return parts.size() >= 3 ? parts.at(2) : std::string_view{};
-}
-
-int completionPriority(std::string_view kind) {
-    if (kind == "Function" || kind == "Method" || kind == "Constructor") {
-        return 0;
-    }
-    if (kind == "Constant" || kind == "Enum" || kind == "EnumConstant") {
-        return 1;
-    }
-    if (kind == "Class" || kind == "Struct" || kind == "Type" || kind == "Field" || kind == "Property") {
-        return 2;
-    }
-    if (kind == "Variable") {
-        return 3;
-    }
-    if (kind == "Keyword") {
-        return 4;
-    }
-    return 3;
-}
-
-// QString::compare(a, b, Qt::CaseInsensitive) for the ASCII insert texts in
-// this catalog.
-int compareCaseInsensitive(std::string_view left, std::string_view right) {
+// ASCII case-insensitive comparison for the catalog insert texts, which are
+// all ASCII identifiers and @keywords.
+int compareAsciiCaseInsensitive(std::string_view left, std::string_view right) {
     const std::size_t common = left.size() < right.size() ? left.size() : right.size();
     for (std::size_t i = 0; i < common; ++i) {
         unsigned char a = static_cast<unsigned char>(left[i]);
@@ -82,27 +36,42 @@ int compareCaseInsensitive(std::string_view left, std::string_view right) {
     return left.size() < right.size() ? -1 : 1;
 }
 
-void sortCompletionsSemantically(std::vector<std::string>* completions) {
-    if (!completions) {
-        return;
+// The catalog order is compared byte-for-byte against the PG goldens, so it
+// must not depend on how a standard library orders comparator-equivalent
+// elements: image()/Image() compare equal case-insensitively, and std::sort
+// may order them differently per standard library (libc++ and MSVC
+// disagree). Break such ties bytewise; the engine sort keeps the legacy
+// comparator without this tie-break.
+void sortCatalogEntries(std::vector<CatalogEntry>* entries) {
+    std::stable_sort(entries->begin(), entries->end(),
+                     [](const CatalogEntry& left, const CatalogEntry& right) {
+                         const int leftPriority = engine::completionKindPriority(left.kind);
+                         const int rightPriority = engine::completionKindPriority(right.kind);
+                         if (leftPriority != rightPriority) {
+                             return leftPriority < rightPriority;
+                         }
+                         const int compared =
+                             compareAsciiCaseInsensitive(left.insertText, right.insertText);
+                         if (compared != 0) {
+                             return compared < 0;
+                         }
+                         return left.insertText < right.insertText;
+                     });
+}
+
+std::vector<std::string_view> splitTabs(const std::string& text) {
+    std::vector<std::string_view> parts;
+    std::size_t start = 0;
+    while (true) {
+        const std::size_t found = text.find('\t', start);
+        if (found == std::string::npos) {
+            parts.push_back(std::string_view(text).substr(start));
+            break;
+        }
+        parts.push_back(std::string_view(text).substr(start, found - start));
+        start = found + 1;
     }
-    std::sort(completions->begin(), completions->end(), [](const std::string& left, const std::string& right) {
-        const int leftPriority = completionPriority(completionKindFromDisplay(left));
-        const int rightPriority = completionPriority(completionKindFromDisplay(right));
-        if (leftPriority != rightPriority) {
-            return leftPriority < rightPriority;
-        }
-        const std::string leftInsert = completionInsertTextFromDisplay(left);
-        const std::string rightInsert = completionInsertTextFromDisplay(right);
-        const int compared = compareCaseInsensitive(leftInsert, rightInsert);
-        if (compared != 0) {
-            return compared < 0;
-        }
-        // Case-insensitive equivalents (image()/Image()) are equivalent to
-        // the comparator above, so std::sort may order them differently
-        // per standard library. Break the tie bytewise for determinism.
-        return leftInsert < rightInsert;
-    });
+    return parts;
 }
 
 void replaceAllToken(std::string& text, const std::string& token, const std::string& value) {
@@ -152,7 +121,6 @@ std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
         }
     }
     words = std::move(deduped);
-    sortCompletionsSemantically(&words);
 
     std::vector<CatalogEntry> entries;
     entries.reserve(words.size());
@@ -164,6 +132,7 @@ std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
         entry.kind = parts.size() >= 3 ? std::string(parts.at(2)) : std::string();
         entries.push_back(std::move(entry));
     }
+    sortCatalogEntries(&entries);
     return entries;
 }
 
@@ -402,11 +371,11 @@ Dialect dialect() {
     // Worker containment changes execution, not the ABI v7 marker grammar.
     // Colors stay with the editor theme; roles name the theme tokens.
     Dialect result;
-    result.blockMarkers = {
+    result.editing.blockMarkers = {
         {"@init", "@endinit", "script.lifecycle.init"},
         {"@release", "@endrelease", "script.lifecycle.release"}};
-    result.emphasizedCalls = {"get", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "imageFromMat", "rangeFromMat", "clone", "toPointCloud", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
-    result.emphasizedCallRole = "script.call.emphasized";
+    result.editing.emphasizedCalls = {"get", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "imageFromMat", "rangeFromMat", "clone", "toPointCloud", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
+    result.editing.emphasizedCallRole = "script.call.emphasized";
 
     CommentDirective interactive;
     interactive.token = "@interactive";
@@ -414,7 +383,8 @@ Dialect dialect() {
     interactive.argumentPrefix = "@interactive-range(";
     interactive.tabExpansion = "-range()";
     interactive.tabExpansionCursorOffset = -1;
-    result.commentDirectives = {interactive};
+    result.editing.commentDirectives = {interactive};
+    result.editing.noParameterCompletions = noParameterCompletions();
     result.memberAccessTypes = {"cv::Mat"};
     return result;
 }

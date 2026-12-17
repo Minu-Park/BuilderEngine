@@ -15,10 +15,10 @@ enum class TokenKind : uint8_t {
     Number,
     String,
     Comment,
-    LifecycleInit,    // @init, @endinit
-    LifecycleRelease, // @release, @endrelease
+    BlockMarker,      // standalone dialect marker line; TokenSpan::markerIndex names it
     Preprocessor,
     FunctionCall,
+    EmphasizedCall,   // call of a dialect emphasized name
     NamespaceType,
 };
 
@@ -28,6 +28,7 @@ struct TokenSpan {
     size_t startUtf16 = 0;     // Relative to line start (for LineTokens) or doc start (for DocumentTokens)
     size_t lengthUtf16 = 0;
     TokenKind kind = TokenKind::Keyword;
+    size_t markerIndex = 0;    // BlockMarker only: index into EditingDialect::blockMarkers
 };
 
 struct LineTokens {
@@ -43,6 +44,9 @@ struct DocumentTokens {
     std::vector<TokenSpan> spans;
 };
 
+// Tokenizers take the dialect from the document (or `dialect`); an empty
+// dialect recognizes no block markers or emphasized calls.
+
 // Tokenizes a single logical line with revision verification.
 // Returns std::nullopt if `expectedVersion` does not match `doc.version()` or `lineIndex` is out of range.
 std::optional<LineTokens> tokenizeLine(const Document& doc,
@@ -53,7 +57,7 @@ std::optional<LineTokens> tokenizeLine(const Document& doc,
 // state. Used by presentation projections that highlight their own visible
 // line text; spans are line-relative. Returns the exit block-comment state.
 bool tokenizeLineText(std::string_view lineUtf8, bool startsInBlockComment,
-                      std::vector<TokenSpan>& spansOut);
+                      const EditingDialect& dialect, std::vector<TokenSpan>& spansOut);
 
 // Tokenizes an entire document, returning document-relative spans tagged with `doc.version()`.
 DocumentTokens tokenizeDocument(const Document& doc);
