@@ -15,7 +15,7 @@ that the build enforces today.
 | Target | Kind | Qt | Installed |
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
-| `builder_engine_document` | Object library: document, undo, editing commands, UTF mapping, tokenizer | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
@@ -133,6 +133,10 @@ filter, the CodeEditor kind names shared with the script catalog, call-syntax `(
 constructor kinds, and the legacy annotation text are kept; the legacy
 semantic re-sorting is the catalog's job), and hover text is the plain text
 or markdown clangd returned, trimmed, instead of the legacy HTML tooltip.
+Completion-assistance logic (triggering, filtering, ranking, signature
+context, hover and occurrence rules) is the Qt-free core described under
+[Editing dialect and completion assistance](#editing-dialect-and-completion-assistance);
+the editor presents its results.
 
 ## Script layer
 
@@ -240,6 +244,78 @@ caret once, without copying, skipping comments and literals, and takes the
 last `T name`, `const T& name` (value) or `T* name` (pointer) declaration.
 Anything it cannot classify, such as `T* a, b`, qualified or member names,
 and typing inside comments or strings, is left uncorrected.
+
+## Editing dialect and completion assistance
+
+`builder/engine/dialect.hpp` declares the host-supplied `EditingDialect`: block-marker
+pairs, comment directives, emphasized calls (with a theme-token `role`), and
+no-parameter completions. It is installed per document with
+`Document::setDialect` (a `shared_ptr<const EditingDialect>`); the default is
+an empty dialect, which is plain C++. Changing the dialect touches neither
+text nor history. Colors are not engine data: each `role` names a theme token
+the editor resolves. `builder::script::dialect().editing` supplies the
+Playground dialect (`@init`/`@endinit`, `@release`/`@endrelease`, the
+`@interactive` directive, the emphasized entry calls, and
+`noParameterCompletions()`); `memberAccessTypes` stays beside it for the
+member-access resolver.
+
+The document commands are dialect-driven, each as one undo step, and an
+unchanged outcome creates no undo step and does not bump the revision:
+
+- `cmdEnter` at the end of a standalone marker-opener line inserts a body
+  line at the opener's indentation, plus the closer when no closer line
+  follows yet; the caret lands on the body line.
+- `cmdCommitCompletion` replaces the selection, or the longest suffix before
+  the caret that case-insensitively equals a prefix of the completion (else
+  the typed prefix when the line ends with it), opens a completed marker
+  block as Enter does, otherwise leaves the caret inside a new `()` (unless
+  the completion takes no parameters) and reports signature help, moves a
+  completed directive into a trailing comment, and arms a pending Tab
+  expansion when the completion is exactly a directive token.
+- `cmdMoveDirectiveIntoComment` moves the first listed dialect directive on
+  the caret line behind `//`, inserting `; // ` when the preceding code has
+  no `;`, `{` or `}` terminator; a directive already in a comment is left
+  alone. `cmdApplyExpansion` inserts an armed expansion at its anchor (same
+  caret, same revision, empty selection, else `StaleRevision`), moves the
+  caret by the directive's offset, then applies the same move, as one step.
+
+The tokenizer follows the document dialect: a standalone marker line is one
+`BlockMarker` span carrying `markerIndex`, and a call named in
+`emphasizedCalls` is an `EmphasizedCall` span. `tokenizeLine` and
+`tokenizeDocument` take the dialect from the document; `tokenizeLineText`
+takes it explicitly. An empty dialect recognizes neither.
+
+`builder/engine/completion.hpp` holds the editor-assistance logic ported from
+the legacy editor: kind priorities and the semantic sort, the module-owned
+C++ keyword rows, merge/deduplication, the fuzzy-match filter (exact <
+prefix < other, ties in input order), the common-prefix Tab expansion,
+prefix and trigger classification for ordinary keystrokes and explicit
+completion, the still-applies check for late results, signature-help context
+(function name, active parameter, comma boundary, label matching and
+splitting), the function-hover rule, and word/occurrence lookup. Identifiers
+are ASCII letters, digits and `_`, plus every non-ASCII code point. Except for
+the legacy fuzzy matcher — which lower-cases per character — Qt's
+case-insensitive comparisons (sort, filter ranking, completion overlap) fold
+per code point; the common-prefix computation folds as well. Case mapping is
+generated once from Qt (`tools/unicode-case`, Qt 6.12.1) into sorted pair
+tables in `src/engine/document/unicode_case_tables.inc` covering every code
+point whose simple lower/case-folded mapping differs from the input, looked
+up by binary search, so the document core stays Qt-free. The engine contract
+is per code point; the legacy editor iterated UTF-16 code units, which for
+supplementary-plane cased letters maps surrogates to themselves instead
+(the differential parity test in `tests/engine/legacy_parity_tests.cpp`
+compares the engine against the legacy algorithms for the BMP/emoji corpus
+and against `QChar` for every code point's table entry).
+
+`builder::script::CatalogEntry` is an alias for `engine::CompletionCandidate`,
+and the script catalog is sorted with the same `engine::sortCompletionsSemantically`.
+
+The BuilderEditor bridge installs `builder::script::dialect().editing` on
+every document it creates, so the editor's lifecycle expansion behaves as
+before, and `CodeHighlighter` passes that dialect to the tokenizer, coloring
+`BlockMarker` spans by marker index (legacy colors for indices 0 and 1) and
+`EmphasizedCall` spans with the emphasized-call color. Completion popups are
+not yet presented by the editor in this stage.
 
 ## Platform notes
 
