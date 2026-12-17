@@ -1,12 +1,12 @@
 // Platform process tests (POSIX and Windows). No Qt include, no
 // QCoreApplication: the public API is std-only and usable from a headless
 // consumer.
-#include "platform/process.hpp"
+#include "builder/engine/process.hpp"
 #include "test_support.hpp"
 
 #include <iostream>
 
-using namespace builder::platform;
+using namespace builder::engine;
 namespace fs = std::filesystem;
 
 namespace {

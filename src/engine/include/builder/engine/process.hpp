@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-namespace builder::platform {
+namespace builder::engine {
 
 // Shared, thread-safe cancellation flag. Copies observe the same flag.
 class CancelToken {
@@ -68,4 +68,4 @@ ProcessResult runProcess(const ProcessSpec& spec, const CancelToken& cancel = Ca
 
 const char* toString(ProcessStatus status) noexcept;
 
-} // namespace builder::platform
+} // namespace builder::engine

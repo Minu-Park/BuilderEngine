@@ -8,7 +8,7 @@
 #include <mutex>
 #include <vector>
 
-using namespace builder::platform;
+using namespace builder::engine;
 namespace fs = std::filesystem;
 
 namespace {
