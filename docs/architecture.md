@@ -16,7 +16,7 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands, UTF mapping, tokenizer | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_platform` | Object library: processes, clangd session and toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
+| `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
 
@@ -65,6 +65,70 @@ Settings compatibility: persistence uses the legacy CodeEditor INI keys
 (`CodeEditor/Libraries/List`, `CodeEditor/Libraries/<id>/...`,
 `CodeEditor/LastBrowseDirectory`, same `;`/`|` separators), so an existing
 host settings file is shared with the legacy registry without migration.
+
+## Language service
+
+`builder/engine/language.hpp` is the public clangd language-service API; the
+implementation (`src/engine/platform/language_service.cpp`) moved from the
+legacy CodeEditor clangd service (see `docs/provenance.md`) onto the private
+`LspSession`. Qt JSON stays inside the platform layer and public headers are
+Qt-free.
+
+Coordinates: every public offset is a UTF-8 byte offset into the host source
+passed to `setDocument`, never into the generated analysis document, and
+source-map columns are UTF-8 bytes. The service negotiates
+`general.positionEncodings` with `utf-8` first (clangd 22 accepts it and
+answers `positionEncoding: utf-8`); when a server picks UTF-16 instead, each
+line is converted between UTF-8 bytes and UTF-16 units with the `utf.hpp`
+helpers, endpoint by endpoint, so Korean text and emoji (surrogate pairs)
+map exactly in both directions. Through the source map, the wrapper column
+of a source column is `wrapperColumnOffset + (column - sourceColumnStart)`;
+an empty source map is the identity. `refreshDocument()` rebuilds the
+analysis document from the current source and resynchronizes under the same
+host revision.
+
+Revisions and results: the host revision must increase (`setDocument` ignores
+non-increasing revisions before the `DocumentBuilder` runs). Every result
+carries the revision it was computed for and is `Stale` (with an empty
+payload) unless that is still current when the response is claimed.
+Diagnostics are published only for the current revision: positions outside
+the mapped source are dropped, except the legacy generated-boundary clamp
+(a gap of at most 8 wrapper lines maps to the end of the nearest mapped
+source line) and a whole-document failure (no mapped line at all), which the
+contract maps to offset 0. At most one request per kind is active: a new one
+supersedes the previous (completed as `Superseded`, its LSP request
+cancelled).
+
+Threading: all methods are thread-safe and non-blocking (`start()` aside,
+which blocks on the `initialize` response). The `DocumentBuilder` runs on
+the caller's thread inside `setDocument`/`refreshDocument`. Every other
+callback (request results, `onDiagnostics`, `onStateChanged`,
+`onAnalysisInvalidated`) runs exactly once on the service's internal
+dispatcher thread, never on the caller's thread and never under a service
+lock; hosts marshal to their UI thread. Destruction first completes pending
+requests with `Unavailable`, then closes clangd and joins its threads; a
+clangd crash completes pending requests with `Unavailable` and moves the
+service to `Failed`. The service keeps no timers (the legacy 20 ms
+semantic-token timer and every debounce were dropped): debouncing is the
+editor's job, and `requestSemanticTokens` sends immediately.
+
+Server and flags: `findLanguageServer` returns `ToolPaths.languageServer`
+when it names an executable, else `clangd` from PATH; no host install layout
+is probed. `start()` writes `compile_flags.txt` into `scratchDir` from the
+`Options.environment` snapshot plus `extraIncludeDirs` (library include dirs
+split on `|`), and sends the same list as `fallbackFlags`. GCC-style drivers
+get the legacy `-std=c++20` / `-I` / `-isystem` set (plus the legacy macOS
+SDK block); MSVC/clang-cl gets `--driver-mode=cl`, `/std:c++20`, `/I` and
+`-imsvc` system dirs — the driver-mode flag is required because
+`compile_flags.txt` carries no compiler name, and without it clangd parses
+the MSVC-style flags as a GNU driver and rejects `-imsvc`.
+
+Presentation follows the contract, not the legacy editor widgets:
+completions keep clangd order (insert-text sanitizing, the completion
+filter, lowercase LSP kind names, call-syntax `()` for method/function/
+constructor kinds, and the legacy annotation text are kept; the legacy
+semantic re-sorting is the catalog's job), and hover text is the plain text
+or markdown clangd returned, trimmed, instead of the legacy HTML tooltip.
 
 ## Platform notes
 

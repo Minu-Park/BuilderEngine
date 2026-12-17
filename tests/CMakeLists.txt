@@ -36,6 +36,12 @@ target_link_libraries(toolchain_tests PRIVATE BuilderEngine::Engine Threads::Thr
 builder_engine_add_test(toolchain_tests)
 set_tests_properties(toolchain_tests PROPERTIES TIMEOUT 600)
 
+# Language service tests use only the public std API (real clangd).
+add_executable(language_tests engine/language_tests.cpp)
+target_link_libraries(language_tests PRIVATE BuilderEngine::Engine Threads::Threads)
+builder_engine_add_test(language_tests)
+set_tests_properties(language_tests PROPERTIES TIMEOUT 300)
+
 # Internal platform-layer tests (std-only TUs against private headers).
 foreach(t process_tests lsp_tests)
     add_executable(${t} engine/${t}.cpp)

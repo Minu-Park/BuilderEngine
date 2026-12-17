@@ -48,6 +48,7 @@ endif()
 add_library(builder_engine_platform OBJECT
     src/engine/platform/process.cpp
     src/engine/platform/lsp.cpp
+    src/engine/platform/language_service.cpp
     src/engine/platform/library_registry.cpp
     src/engine/platform/toolchain_windows.cpp
     src/engine/platform/build.cpp)
