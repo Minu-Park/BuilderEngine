@@ -68,7 +68,11 @@ struct Counters {
 class WorkCounterTests : public QObject {
     Q_OBJECT
 
-    Counters measure(int lines) {
+    // With `attached`, the measured document is a host-owned document
+    // presented through attachDocument instead of a bridge slot; the bounds
+    // must be the same.
+    Counters measure(int lines, bool attached = false) {
+        builder::engine::Workspace hostWorkspace;
         QQuickView view;
         view.engine()->addImportPath(QStringLiteral(":/qt/qml"));
         view.setResizeMode(QQuickView::SizeRootObjectToView);
@@ -83,7 +87,15 @@ class WorkCounterTests : public QObject {
         QTextDocument* viewDocument =
             edit->property("textDocument").value<QQuickTextDocument*>()->textDocument();
         edit->forceActiveFocus();
-        bridge->loadText(generateDocument(lines));
+        builder::engine::Document* hostDocument = nullptr;
+        if (attached) {
+            const builder::engine::DocumentId id =
+                hostWorkspace.createDocument(generateDocument(lines).toStdString());
+            hostDocument = hostWorkspace.findDocument(id);
+            bridge->attachDocument(hostDocument);
+        } else {
+            bridge->loadText(generateDocument(lines));
+        }
         // Mid-document long line; same relative content for every size.
         const QString text = bridge->coreText();
         int pos = 0;
@@ -187,6 +199,10 @@ class WorkCounterTests : public QObject {
         c.resyncs = bridge->resyncCount();
         c.fullLoads += bridge->fullLoadCount();
         QObject::disconnect(counting);
+        if (attached) {
+            bridge->detachDocument();
+        }
+        (void)hostDocument;
         return c;
     }
 
@@ -256,6 +272,35 @@ private slots:
         // No keystroke or command fell back to a resync or a full reload.
         QCOMPARE(small.resyncs + large.resyncs, 0);
         QCOMPARE(small.fullLoads + large.fullLoads, 0);
+
+        // The same bounds hold for a host-owned (attached) document: every
+        // counter matches the 10k slot row.
+        const Counters attachedLarge = measure(10000, true);
+        qInfo("attached 10k: changed/key=%lld indent/key=%lld hl/key=%lld fwd=%d | tab: changed=%lld "
+              "indent=%lld hl=%lld | deco lines=%lld (marker=%lld occ=%lld) caretDeco=%lld "
+              "| assist closed=%lld catalog=%lld catalogVisible=%d",
+              attachedLarge.changedBlocksPerKey, attachedLarge.indentBlocksPerKey,
+              attachedLarge.highlightedBlocks, attachedLarge.forwardedUnits,
+              attachedLarge.tabChangedBlocks, attachedLarge.tabIndentBlocks,
+              attachedLarge.tabHighlightedBlocks, attachedLarge.decorationLines,
+              attachedLarge.decorationMarkerLines, attachedLarge.decorationOccurrenceLines,
+              attachedLarge.caretDecorationLines, attachedLarge.assistRowsClosedPopup,
+              attachedLarge.assistRowsCatalog, static_cast<int>(attachedLarge.catalogPopupVisible));
+        QCOMPARE(attachedLarge.changedBlocksPerKey, large.changedBlocksPerKey);
+        QCOMPARE(attachedLarge.indentBlocksPerKey, large.indentBlocksPerKey);
+        QCOMPARE(attachedLarge.highlightedBlocks, large.highlightedBlocks);
+        QCOMPARE(attachedLarge.forwardedUnits, large.forwardedUnits);
+        QCOMPARE(attachedLarge.tabChangedBlocks, large.tabChangedBlocks);
+        QCOMPARE(attachedLarge.tabIndentBlocks, large.tabIndentBlocks);
+        QCOMPARE(attachedLarge.tabHighlightedBlocks, large.tabHighlightedBlocks);
+        QCOMPARE(attachedLarge.decorationLines, large.decorationLines);
+        QCOMPARE(attachedLarge.decorationMarkerLines, large.decorationMarkerLines);
+        QCOMPARE(attachedLarge.decorationOccurrenceLines, large.decorationOccurrenceLines);
+        QCOMPARE(attachedLarge.caretDecorationLines, large.caretDecorationLines);
+        QCOMPARE(attachedLarge.assistRowsClosedPopup, large.assistRowsClosedPopup);
+        QCOMPARE(attachedLarge.assistRowsCatalog, large.assistRowsCatalog);
+        QCOMPARE(attachedLarge.resyncs, 0);
+        QCOMPARE(attachedLarge.fullLoads, 0);
     }
 };
 

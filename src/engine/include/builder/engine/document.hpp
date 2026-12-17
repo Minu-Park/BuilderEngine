@@ -236,13 +236,15 @@ private:
 
 class Workspace {
 public:
+    // Ids are unique per process, across every Workspace, so presenters
+    // that show documents of several workspaces (an editor's own documents
+    // and host-owned ones) can key state and staleness checks by id alone.
     DocumentId createDocument(std::string initialUtf8 = {});
     Document* findDocument(DocumentId id) noexcept;
     const Document* findDocument(DocumentId id) const noexcept;
     bool removeDocument(DocumentId id);
 
 private:
-    uint64_t nextId_ = 1;
     std::unordered_map<DocumentId, std::unique_ptr<Document>, DocumentIdHash> documents_;
 };
 

@@ -1,0 +1,494 @@
+#include "ScriptEditorModel.h"
+
+#include "BuildClient.h"
+#include "CodeDocumentBridge.h"
+
+#include "builder/script/language.hpp"
+
+#include <QDir>
+#include <QUuid>
+
+#include <algorithm>
+#include <cctype>
+#include <sstream>
+#include <utility>
+
+namespace {
+
+QString titleFor(const builder::script::DocumentState& state, int index) {
+    if (!state.filePath.empty()) {
+        return QString::fromUtf8(builder::script::document::displayBaseName(state.filePath));
+    }
+    if (index == 0) {
+        return QStringLiteral("Untitled");
+    }
+    return QStringLiteral("Untitled %1").arg(index + 1);
+}
+
+std::vector<std::string> splitLines(const std::string& text) {
+    std::vector<std::string> lines;
+    std::istringstream stream(text);
+    std::string line;
+    while (std::getline(stream, line)) {
+        if (!line.empty()) {
+            lines.push_back(line);
+        }
+    }
+    return lines;
+}
+
+// Console style of one mapped compiler log line, by its severity marker
+// (clang ": error:"/": warning:", MSVC " error C2065:").
+QString logLineStyle(const std::string& line) {
+    std::string lower;
+    lower.reserve(line.size());
+    for (const unsigned char ch : line) {
+        lower.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (lower.find(": error:") != std::string::npos || lower.find(" error c") != std::string::npos) {
+        return QStringLiteral("error");
+    }
+    if (lower.find(": warning:") != std::string::npos || lower.find(" warning c") != std::string::npos) {
+        return QStringLiteral("warning");
+    }
+    return QStringLiteral("normal");
+}
+
+} // namespace
+
+ScriptEditorModel::ScriptEditorModel(QObject* parent)
+    : QObject(parent)
+    , buildClient_(new BuildClient(this))
+    , console_(new ScriptConsoleModel(kConsoleLimit, this)) {
+    connect(buildClient_, &BuildClient::finished, this, &ScriptEditorModel::onBuildFinished);
+    workspace_.setChangeHandler([this] { onWorkspaceChanged(); });
+    scratchRoot_ =
+        (QDir::tempPath() + QStringLiteral("/builder-engine-script-")
+         + QUuid::createUuid().toString(QUuid::WithoutBraces))
+            .toStdString();
+    workspace_.create(builder::script::document::defaultTemplate());
+}
+
+ScriptEditorModel::~ScriptEditorModel() {
+    // The bridge must never keep pointing at a workspace document that is
+    // about to be destroyed with the workspace.
+    disconnect(bridgeEditedConnection_);
+    if (bridge_) {
+        bridge_->detachDocument();
+    }
+}
+
+void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
+    if (bridge_.data() == bridge) {
+        return;
+    }
+    disconnect(bridgeEditedConnection_);
+    bridgeEditedConnection_ = QMetaObject::Connection();
+    if (bridge_) {
+        bridge_->detachDocument();
+    }
+    bridge_ = bridge;
+    if (bridge_) {
+        bridgeEditedConnection_ =
+            connect(bridge_, &CodeDocumentBridge::coreEdited, this, &ScriptEditorModel::onBridgeEdited);
+        const auto& environment = buildClient_->environment();
+        bridge_->setScriptCapabilities(environment ? environment->capabilities
+                                                   : builder::script::Capabilities{});
+        attachCurrent();
+    }
+    emit bridgeChanged();
+}
+
+void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
+    const builder::script::Capabilities capabilities =
+        environment ? environment->capabilities : builder::script::Capabilities{};
+    buildClient_->setEnvironment(std::move(environment));
+    if (bridge_) {
+        bridge_->setScriptCapabilities(capabilities);
+    }
+    emit buildStateChanged();
+}
+
+void ScriptEditorModel::setScratchRoot(std::string root) { scratchRoot_ = std::move(root); }
+
+QVariantList ScriptEditorModel::documents() const {
+    const std::vector<builder::script::DocumentState> states = workspace_.documents();
+    QVariantList result;
+    result.reserve(static_cast<qsizetype>(states.size()));
+    for (size_t i = 0; i < states.size(); ++i) {
+        const auto& state = states[i];
+        result.push_back(QVariantMap{{QStringLiteral("id"), QString::fromUtf8(state.id)},
+                                     {QStringLiteral("title"), titleFor(state, static_cast<int>(i))},
+                                     {QStringLiteral("modified"), state.modified},
+                                     {QStringLiteral("filePath"), QString::fromUtf8(state.filePath)}});
+    }
+    return result;
+}
+
+int ScriptEditorModel::currentIndex() const { return workspace_.currentIndex(); }
+
+bool ScriptEditorModel::canRemove() const { return workspace_.documents().size() > 1; }
+
+QString ScriptEditorModel::saveStatus() const {
+    const std::string current = workspace_.currentId();
+    if (current.empty()) {
+        return QString();
+    }
+    const auto state = workspace_.describe(current);
+    if (state.isErr()) {
+        return QString();
+    }
+    if (state.value().modified) {
+        return QStringLiteral("Modified");
+    }
+    if (!state.value().filePath.empty()) {
+        return QStringLiteral("Saved");
+    }
+    return QString();
+}
+
+bool ScriptEditorModel::building() const { return buildClient_->building(); }
+
+bool ScriptEditorModel::canBuild() const {
+    if (building() || !environmentAvailable()) {
+        return false;
+    }
+    const std::string current = workspace_.currentId();
+    if (current.empty()) {
+        return false;
+    }
+    const auto state = workspace_.describe(current);
+    return state.isOk() && state.value().dirtySinceBuild;
+}
+
+bool ScriptEditorModel::environmentAvailable() const { return buildClient_->environment().has_value(); }
+
+void ScriptEditorModel::setLoaded(bool loaded) {
+    if (loaded_ == loaded) {
+        return;
+    }
+    loaded_ = loaded;
+    emit loadedChanged();
+}
+
+QVariantList ScriptEditorModel::consoleLines() const {
+    QVariantList result;
+    result.reserve(console_->count());
+    for (int row = 0; row < console_->count(); ++row) {
+        const ScriptConsoleModel::Line* line = console_->at(row);
+        result.push_back(QVariantMap{{QStringLiteral("text"), line->text},
+                                     {QStringLiteral("style"), line->style},
+                                     {QStringLiteral("line"), line->line}});
+    }
+    return result;
+}
+
+void ScriptEditorModel::newScript() {
+    workspace_.create(builder::script::document::newScriptTemplate());
+}
+
+void ScriptEditorModel::select(int index) {
+    const std::vector<builder::script::DocumentState> states = workspace_.documents();
+    if (index < 0 || index >= static_cast<int>(states.size())) {
+        return;
+    }
+    workspace_.select(states[static_cast<size_t>(index)].id);
+}
+
+void ScriptEditorModel::removeCurrent() {
+    if (!canRemove()) {
+        return;
+    }
+    const std::vector<builder::script::DocumentState> states = workspace_.documents();
+    const int index = workspace_.currentIndex();
+    if (index < 0 || index >= static_cast<int>(states.size())) {
+        return;
+    }
+    const std::string removedId = states[static_cast<size_t>(index)].id;
+    const builder::engine::DocumentId removedNativeId = states[static_cast<size_t>(index)].documentId;
+    // The neighbor the workspace will select after the removal: the
+    // following document (which shifts into this index), else the previous.
+    const int neighborIndex =
+        index + 1 < static_cast<int>(states.size()) ? index + 1 : index - 1;
+    const std::string neighborId = states[static_cast<size_t>(neighborIndex)].id;
+    // Attach the neighbor before removing, so the bridge never presents (or
+    // touches) the document being destroyed.
+    if (attachedId_ != neighborId) {
+        attachedId_ = neighborId;
+        if (!parameters_.isEmpty()) {
+            parameters_.clear();
+            emit parametersChanged();
+        }
+    }
+    if (bridge_) {
+        if (builder::engine::Document* neighbor = workspace_.document(neighborId)) {
+            bridge_->attachDocument(neighbor);
+        }
+    }
+    const auto removed = workspace_.remove(removedId);
+    if (removed.isOk() && bridge_) {
+        bridge_->forgetDocument(removedNativeId);
+    }
+}
+
+QVariantMap ScriptEditorModel::openFile(const QString& path) {
+    const auto imported = workspace_.importFile(path.toStdString());
+    if (imported.isErr()) {
+        return QVariantMap{{QStringLiteral("ok"), false},
+                           {QStringLiteral("message"), QString::fromUtf8(imported.error().message)}};
+    }
+    return QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("message"), QString()}};
+}
+
+QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
+    const std::string current = workspace_.currentId();
+    if (current.empty()) {
+        return QVariantMap{{QStringLiteral("ok"), false},
+                           {QStringLiteral("message"),
+                            QStringLiteral("The script document no longer exists.")}};
+    }
+    std::string target;
+    if (path.isEmpty()) {
+        const auto state = workspace_.describe(current);
+        if (state.isErr()) {
+            return QVariantMap{{QStringLiteral("ok"), false},
+                               {QStringLiteral("message"),
+                                QStringLiteral("The script document no longer exists.")}};
+        }
+        const std::string filePath = state.value().filePath;
+        if (filePath.empty()) {
+            QString suggested = titleFor(state.value(), workspace_.currentIndex());
+            suggested = QString::fromUtf8(
+                builder::script::document::ensureDefaultExtension(suggested.toStdString()));
+            emit saveAsRequested(suggested);
+            return QVariantMap{{QStringLiteral("ok"), false}, {QStringLiteral("message"), QString()}};
+        }
+        target = filePath;
+    } else {
+        target = builder::script::document::ensureDefaultExtension(path.toStdString());
+    }
+    const auto saved = workspace_.save(current, target, true);
+    if (saved.isErr()) {
+        return QVariantMap{{QStringLiteral("ok"), false},
+                           {QStringLiteral("message"), QString::fromUtf8(saved.error().message)}};
+    }
+    return QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("message"), QString()}};
+}
+
+void ScriptEditorModel::build() {
+    if (!canBuild()) {
+        return;
+    }
+    const std::string current = workspace_.currentId();
+    builder::engine::Document* native = workspace_.document(current);
+    if (native == nullptr) {
+        return;
+    }
+    const auto described = workspace_.describe(current);
+    if (described.isErr()) {
+        return;
+    }
+    PendingBuild pending;
+    pending.id = builder::contracts::BuildId{nextBuildId_};
+    pending.documentId = current;
+    pending.version = native->version();
+    pending.storeRevision = described.value().revision;
+    pending.source = std::string(native->textView());
+
+    const QVariantList docs = documents();
+    const int index = currentIndex();
+    const QString title =
+        index >= 0 && index < docs.size() ? docs.at(index).toMap().value(QStringLiteral("title")).toString()
+                                          : QStringLiteral("Untitled");
+    if (bridge_) {
+        bridge_->clearBuildDiagnostics(native->id());
+    }
+    appendConsole(QStringLiteral("Building %1...").arg(title), QStringLiteral("command"), 0, current);
+
+    builder::script::ScriptBuildRequest request;
+    request.id = pending.id;
+    request.document = pending.version;
+    request.source = pending.source;
+    request.scratchDir = scratchRoot_ + "/" + std::to_string(pending.id.value);
+
+    pending_ = pending;
+    if (!buildClient_->start(std::move(request))) {
+        pending_.reset();
+        appendConsole(QStringLiteral("Build could not be started."), QStringLiteral("error"), 0, current);
+        emit buildStateChanged();
+        return;
+    }
+    ++nextBuildId_;
+    emit buildStateChanged();
+}
+
+void ScriptEditorModel::cancelBuild() { buildClient_->cancel(); }
+
+bool ScriptEditorModel::revealConsoleLine(int index) {
+    const ScriptConsoleModel::Line* line = console_->at(index);
+    if (!line || line->line <= 0 || line->documentId.empty()) {
+        return false;
+    }
+    const std::string documentId = line->documentId;
+    const int scriptLine = line->line;
+    if (workspace_.describe(documentId).isErr()) {
+        return false;
+    }
+    if (workspace_.currentId() != documentId) {
+        workspace_.select(documentId);
+    }
+    if (!bridge_) {
+        return false;
+    }
+    bridge_->revealLine(scriptLine - 1);
+    return true;
+}
+
+void ScriptEditorModel::clearConsole() { console_->clear(); }
+
+void ScriptEditorModel::setParameterValue(int index, double value) {
+    if (index < 0 || index >= parameters_.size()) {
+        return;
+    }
+    QVariantMap entry = parameters_.at(index).toMap();
+    double clamped = 0.0;
+    if (entry.value(QStringLiteral("isBool")).toBool()) {
+        clamped = value >= 0.5 ? 1.0 : 0.0;
+    } else {
+        clamped = std::clamp(value, entry.value(QStringLiteral("minimum")).toDouble(),
+                             entry.value(QStringLiteral("maximum")).toDouble());
+    }
+    entry.insert(QStringLiteral("value"), clamped);
+    parameters_[index] = entry;
+    emit parametersChanged();
+    emit parameterValueRequested(index, clamped);
+}
+
+void ScriptEditorModel::attachCurrent() {
+    const std::string current = workspace_.currentId();
+    const bool changed = current != attachedId_;
+    attachedId_ = current;
+    if (changed && !parameters_.isEmpty()) {
+        parameters_.clear();
+        emit parametersChanged();
+    }
+    if (!bridge_) {
+        return;
+    }
+    if (current.empty()) {
+        bridge_->detachDocument();
+        return;
+    }
+    if (builder::engine::Document* native = workspace_.document(current)) {
+        bridge_->attachDocument(native);
+    }
+}
+
+void ScriptEditorModel::onWorkspaceChanged() {
+    const std::string current = workspace_.currentId();
+    if (current != attachedId_) {
+        attachCurrent();
+    } else if (bridge_) {
+        bridge_->syncAttachedDocument();
+    }
+    publishDocumentsIfChanged();
+    emit buildStateChanged();
+}
+
+void ScriptEditorModel::publishDocumentsIfChanged() {
+    QVariantList projection = documents();
+    const int index = currentIndex();
+    const QString status = saveStatus();
+    if (projection == publishedDocuments_ && index == publishedIndex_ && status == publishedSaveStatus_) {
+        return;
+    }
+    publishedDocuments_ = std::move(projection);
+    publishedIndex_ = index;
+    publishedSaveStatus_ = status;
+    emit documentsChanged();
+}
+
+void ScriptEditorModel::onBridgeEdited() {
+    if (!attachedId_.empty()) {
+        workspace_.documentEdited(attachedId_);
+    }
+}
+
+void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& result) {
+    const std::optional<PendingBuild> pending = pending_;
+    const bool matches = pending.has_value() && pending->id == result.id;
+    if (matches) {
+        pending_.reset();
+    }
+    const std::string documentId = matches ? pending->documentId : std::string{};
+    const bool exists = !documentId.empty() && workspace_.describe(documentId).isOk();
+
+    std::vector<ScriptConsoleModel::Line> lines;
+    for (const std::string& text : splitLines(result.logUtf8)) {
+        const int line = builder::script::referencedScriptLine(text, builder::script::kUnifiedSourceFileName);
+        lines.push_back({QString::fromUtf8(text), logLineStyle(text), line, documentId});
+    }
+    const auto summary = [&](const char* text, const char* style) {
+        lines.push_back({QString::fromLatin1(text), QString::fromLatin1(style), 0, documentId});
+    };
+    switch (result.status) {
+    case builder::contracts::BuildStatus::Succeeded:
+        summary("Compilation finished.", "success");
+        break;
+    case builder::contracts::BuildStatus::Cancelled:
+        summary("Build cancelled.", "warning");
+        break;
+    case builder::contracts::BuildStatus::Failed:
+        summary("Compilation failed.", "error");
+        break;
+    case builder::contracts::BuildStatus::TimedOut:
+        summary("Build timed out.", "error");
+        break;
+    case builder::contracts::BuildStatus::ToolchainUnavailable:
+        summary("Toolchain unavailable.", "error");
+        break;
+    }
+    console_->append(std::move(lines));
+
+    if (matches && exists) {
+        if (result.status == builder::contracts::BuildStatus::Succeeded) {
+            // The workspace refuses a stale store revision, so an edit
+            // during the build keeps the document dirty and its parameters
+            // untouched.
+            const auto marked = workspace_.markBuildSucceeded(documentId, pending->storeRevision);
+            if (marked.isOk() && workspace_.currentId() == documentId) {
+                QVariantList params;
+                for (const builder::script::Parameter& parameter :
+                     builder::script::parseParameters(pending->source)) {
+                    params.push_back(QVariantMap{
+                        {QStringLiteral("name"), QString::fromUtf8(parameter.varName)},
+                        {QStringLiteral("displayName"), QString::fromUtf8(parameter.displayName)},
+                        {QStringLiteral("isBool"), parameter.isBool},
+                        {QStringLiteral("minimum"), parameter.minValue},
+                        {QStringLiteral("maximum"), parameter.maxValue},
+                        {QStringLiteral("decimals"), parameter.decimals},
+                        {QStringLiteral("value"), parameter.defaultValue}});
+                }
+                parameters_ = std::move(params);
+                emit parametersChanged();
+            }
+        } else if (result.status == builder::contracts::BuildStatus::Failed
+                   || result.status == builder::contracts::BuildStatus::TimedOut
+                   || result.status == builder::contracts::BuildStatus::ToolchainUnavailable) {
+            workspace_.requireBuild(documentId);
+        }
+        if (bridge_) {
+            if (builder::engine::Document* native = workspace_.document(documentId)) {
+                bridge_->applyBuildDiagnostics(*native, result.document.revision, result.diagnostics);
+            }
+        }
+    }
+    emit buildStateChanged();
+    emit buildFinished(result);
+}
+
+void ScriptEditorModel::appendConsole(QString text, QString style, int line, std::string documentId) {
+    std::vector<ScriptConsoleModel::Line> lines;
+    lines.push_back({std::move(text), std::move(style), line, std::move(documentId)});
+    console_->append(std::move(lines));
+}

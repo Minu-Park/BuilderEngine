@@ -121,6 +121,46 @@ public:
     const builder::engine::Document& coreDocument() const;
     std::uint64_t currentDocumentId() const { return doc().id().value; }
 
+    // --- Host-owned documents ---------------------------------------------
+    // Presents a document the host owns (for example a
+    // builder::script::ScriptWorkspace document) instead of the bridge's own
+    // slots; the attached document becomes the native authority for every
+    // API above (commands, undo/redo, assistance, diagnostics, language
+    // client). The bridge never destroys an attached document: the host
+    // attaches another one or calls detachDocument() before destroying it.
+    // Attaching a different document remembers the outgoing document's
+    // selection and diagnostics by DocumentId and restores those of the
+    // incoming one (selectionRequested), projects it fully (one full load)
+    // and notifies the language client. Attaching the attached document
+    // again is a no-op. Slot APIs (loadText, addDocument, switchToDocument)
+    // are ignored while a document is attached. The document gets the
+    // bridge's editing dialect.
+    void attachDocument(builder::engine::Document* document);
+    // Back to the bridge's own current slot (projected fully).
+    void detachDocument();
+    bool hasAttachedDocument() const { return attached_ != nullptr; }
+    // The host changed the attached document's text outside the bridge
+    // (host API or agent edit): re-projects it when its revision differs
+    // from the projected one; no work otherwise.
+    void syncAttachedDocument();
+    // Drops the remembered selection and diagnostics of a document the host
+    // removed (no effect on the attached document's live presentation).
+    void forgetDocument(builder::engine::DocumentId id);
+    // Moves the caret to the start of a 0-based logical line of the current
+    // document (clamped) through selectionRequested.
+    Q_INVOKABLE void revealLine(int line);
+
+    // Build diagnostics (source "compiler") for `document`, kept apart from
+    // the language client's diagnostics and presented together with them
+    // (gutter, decorations, diagnosticAt). Ignored unless `document`'s
+    // native revision still equals `revision`; byte ranges convert through
+    // `document`. Kept per DocumentId until the next build of that
+    // document, until clearBuildDiagnostics, or until that document's text
+    // changes (the ranges would be stale).
+    void applyBuildDiagnostics(const builder::engine::Document& document, std::uint64_t revision,
+                               const std::vector<builder::contracts::Diagnostic>& diagnostics);
+    void clearBuildDiagnostics(builder::engine::DocumentId id);
+
     // Returns true when the key was consumed as a native command.
     Q_INVOKABLE bool handleKey(int key, int modifiers, const QString& text,
                                int selectionStart, int selectionEnd, int cursorPosition);
@@ -236,6 +276,13 @@ public:
                                                                    int caretUtf16) const;
 
 signals:
+    // After every change of the current document's text made through the
+    // bridge (typing, IME commits, commands, completion commits, undo, redo,
+    // externalEdit), once per change, after the projection. The host
+    // forwards it (e.g. ScriptWorkspace::documentEdited).
+    void coreEdited();
+    // The presented document changed (attach, detach, slot switch).
+    void currentDocumentChanged();
     void languageClientChanged();
     void pendingExpansionChanged();
     void completionReady(const QVariantMap& result);
@@ -273,6 +320,17 @@ private:
     qreal spaceAdvance() const;
     void notifyLanguageClient();
     void resetPresentationForCurrentSlot();
+    // Rebuilds the live presentation (diagnostics_) as the language and
+    // build diagnostics of the current document together, optionally
+    // pushing the wave underlines to the highlighter.
+    void refreshDiagnosticsPresentation(bool pushToHighlighter);
+    // Drops the current document's build diagnostics after a text change
+    // (their ranges are stale); returns whether any were cleared.
+    bool clearBuildDiagnosticsForCurrent();
+    // The view selection as the bridge last knows it (TextEdit properties).
+    builder::engine::Utf16Selection currentViewSelection() const;
+    // Records the current document revision as the one the view projects.
+    void noteProjectedRevision();
     void maybeMoveDirective();
     void onPaletteChanged();
 
@@ -286,7 +344,14 @@ private:
     std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::Workspace workspace_;
     std::vector<Slot> slots_;
-    std::unordered_map<int, std::vector<DiagnosticPresentation>> diagnosticsBySlot_;
+    builder::engine::Document* attached_ = nullptr;
+    std::unordered_map<std::uint64_t, builder::engine::Utf16Selection> attachedSelections_;
+    // Native revision of the current document last projected into the view;
+    // syncAttachedDocument re-projects only when it differs.
+    std::optional<std::uint64_t> projectedRevision_;
+    // Keyed by DocumentId value (own slots and attached documents alike).
+    std::unordered_map<std::uint64_t, std::vector<DiagnosticPresentation>> diagnosticsByDocument_;
+    std::unordered_map<std::uint64_t, std::vector<DiagnosticPresentation>> buildDiagnosticsByDocument_;
     std::vector<DiagnosticPresentation> diagnostics_;
     std::vector<SemanticPresentation> semanticTokens_;
     int current_ = 0;
