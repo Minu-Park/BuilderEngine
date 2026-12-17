@@ -9,10 +9,12 @@
 #include <algorithm>
 #include <clocale>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -22,6 +24,7 @@
 #endif
 
 using namespace builder::script;
+namespace contracts = builder::contracts;
 namespace engine = builder::engine;
 namespace fs = std::filesystem;
 
@@ -775,6 +778,331 @@ void realCompiles() {
 }
 
 
+ScriptEnvironment detectedBuildEnvironment() {
+    engine::LibraryRegistry registry;
+    return detectScriptEnvironment(engine::ToolPaths{}, engine::ToolchainDefaults{}, registry);
+}
+
+bool buildEnvironmentUsable(const ScriptEnvironment& environment, const char* tag) {
+    const std::string validation = environment.build.validationError();
+    if (!validation.empty()) {
+        std::fprintf(stderr, "skip buildScript %s: %s\n", tag, validation.c_str());
+        return false;
+    }
+    return true;
+}
+
+void dumpBuildResult(const char* tag, const contracts::BuildResult& result, const std::string& source) {
+    std::fprintf(stderr, "%s status=%d diagnostics=%zu log:\n%s\n", tag,
+                 static_cast<int>(result.status), result.diagnostics.size(), result.logUtf8.c_str());
+    for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+        const std::size_t begin = std::min(diagnostic.range.start, source.size());
+        const std::size_t length = std::min(diagnostic.range.end - begin, source.size() - begin);
+        std::fprintf(stderr, "  severity=%d range=[%zu,%zu) text='%s' message='%s'\n",
+                     static_cast<int>(diagnostic.severity), diagnostic.range.start,
+                     diagnostic.range.end, source.substr(begin, length).c_str(),
+                     diagnostic.message.c_str());
+    }
+}
+
+// True when a diagnostic covers exactly `needle` (first occurrence in the
+// source) with the given severity, document and source.
+bool hasExactDiagnostic(const contracts::BuildResult& result, const std::string& source,
+                        const std::string& needle, contracts::Severity severity,
+                        const contracts::DocumentVersion& document,
+                        std::size_t searchFrom = 0) {
+    const std::size_t pos = source.find(needle, searchFrom);
+    CHECK(pos != std::string::npos);
+    if (pos == std::string::npos) {
+        return false;
+    }
+    const contracts::ByteRange expected{pos, pos + needle.size()};
+    for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+        if (diagnostic.range == expected && diagnostic.severity == severity
+            && diagnostic.document == document && diagnostic.source == "compiler") {
+            return true;
+        }
+    }
+    return false;
+}
+
+int compilerProcessCountForBuildTests() {
+#if defined(_WIN32)
+    // The driver names detection prefers (clang-cl, then clang++) plus the
+    // cc1 child. MSVC cl.exe is excluded: unrelated MSBuild work on the
+    // machine would otherwise count as compiler processes left behind.
+    return static_cast<int>(processIdsByExeName("clang-cl.exe").size()
+        + processIdsByExeName("clang.exe").size()
+        + processIdsByExeName("clang++.exe").size());
+#else
+    engine::ProcessSpec probe;
+    probe.program = "/bin/sh";
+    probe.arguments = {"-c", "pgrep -f 'dynamic_filter[.]cpp' | wc -l"};
+    return std::atoi(engine::runProcess(probe).standardOutput.c_str());
+#endif
+}
+
+void checkBuildEcho(const contracts::BuildResult& result, const ScriptBuildRequest& request,
+                    const ScriptEnvironment& environment) {
+    CHECK(result.id == request.id);
+    CHECK(result.document == request.document);
+    CHECK(result.environment == configurationId(environment));
+}
+
+void buildScriptSucceeded() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "succeeded")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-build-ok");
+    const fs::path scratch = dir / "build scratch";  // missing: buildScript creates it
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{42};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{7}, 3};
+    request.source =
+        "int gain = 5; // @interactive-range(0, 10)\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(300000);
+
+    const contracts::BuildResult result = buildScript(environment, request);
+    if (result.status != contracts::BuildStatus::Succeeded) {
+        dumpBuildResult("buildScriptSucceeded", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::Succeeded);
+    checkBuildEcho(result, request, environment);
+    CHECK(!result.artifactPathUtf8.empty());
+    CHECK(result.artifactPathUtf8.find("dynamic_filter") != std::string::npos);
+    std::error_code ec;
+    CHECK(fs::is_regular_file(pathFromUtf8(result.artifactPathUtf8), ec));
+    for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+        CHECK(diagnostic.severity != contracts::Severity::Error);
+        CHECK(diagnostic.document == request.document);
+        CHECK(diagnostic.source == "compiler");
+    }
+    if (!result.artifactPathUtf8.empty()) {
+        LibraryHandle library = loadLibrary(result.artifactPathUtf8);
+        CHECK(library.handle != nullptr);
+        if (library.handle) {
+            CHECK(lookupSymbol(library, kProcessSymbolName) != nullptr);
+        }
+        library.release();
+    }
+    fs::remove_all(dir);
+}
+
+void buildScriptFailedMapping() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "failed")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-build-failed");
+    const fs::path scratch = dir / "build scratch";
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{43};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{8}, 5};
+    // Line 1: Korean text and an emoji in a string literal precede the
+    // undefined identifier on the same line (byte columns must survive).
+    // @interactive lines are commented out in the generated source, so their
+    // errors come from the generated parameter declarations, which precede
+    // the #line directives: mapBuildLog reports the second declaration at
+    // script line 35 for this wrapper, so the duplicate parameter sits on
+    // line 35 and its redefinition error must land on its variable name.
+    std::string source =
+        "const char* koreanLabel = \"한국어 😀 레이블\"; auto koreanValue = undefinedAfterKorean;\n"
+        "int dupParam = 1; // @interactive\n";
+    for (int line = 3; line <= 34; ++line) {
+        source += "// filler " + std::to_string(line) + "\n";
+    }
+    source +=
+        "int dupParam = 2; // @interactive\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n"
+        "(void)koreanLabel; (void)koreanValue;\n";
+    request.source = source;
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(300000);
+
+    const contracts::BuildResult result = buildScript(environment, request);
+    const bool koreanOk = hasExactDiagnostic(result, request.source, "undefinedAfterKorean",
+                                             contracts::Severity::Error, request.document);
+    const std::size_t secondParam = request.source.find("int dupParam = 2;");
+    CHECK(secondParam != std::string::npos);
+    const bool interactiveOk = hasExactDiagnostic(result, request.source, "dupParam",
+                                                  contracts::Severity::Error, request.document,
+                                                  secondParam);
+    if (!koreanOk || !interactiveOk) {
+        dumpBuildResult("buildScriptFailedMapping", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::Failed);
+    checkBuildEcho(result, request, environment);
+    CHECK(result.artifactPathUtf8.empty());
+    CHECK(koreanOk);
+    CHECK(interactiveOk);
+    CHECK(!result.logUtf8.empty());
+    CHECK(result.logUtf8.find("dynamic_filter.cpp") != std::string::npos);
+    fs::remove_all(dir);
+}
+
+void buildScriptWarningOnly() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "warning")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-build-warning");
+    const fs::path scratch = dir / "build scratch";
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{44};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{9}, 2};
+    // The unused variable warns on clang; #warning guarantees a warning on
+    // clang-cl and MSVC alike, so the diagnostic must appear either way.
+    request.source =
+        "auto img = get().image();\n"
+        "int unusedProbeValue = 5;\n"
+        "#warning \"script warning probe\"\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(300000);
+
+    const contracts::BuildResult result = buildScript(environment, request);
+    bool sawWarning = false;
+    bool sawError = false;
+    for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+        sawWarning = sawWarning || diagnostic.severity == contracts::Severity::Warning;
+        sawError = sawError || diagnostic.severity == contracts::Severity::Error;
+        CHECK(diagnostic.document == request.document);
+        CHECK(diagnostic.source == "compiler");
+        CHECK(diagnostic.range.start <= diagnostic.range.end
+              && diagnostic.range.end <= request.source.size());
+    }
+    if (result.status != contracts::BuildStatus::Succeeded || !sawWarning) {
+        dumpBuildResult("buildScriptWarningOnly", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::Succeeded);
+    CHECK(sawWarning);
+    CHECK(!sawError);
+    checkBuildEcho(result, request, environment);
+    CHECK(!result.artifactPathUtf8.empty());
+    fs::remove_all(dir);
+}
+
+void buildScriptCancelled() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "cancelled")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-build-cancel");
+    const fs::path scratch = dir / "build scratch";
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{45};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{10}, 1};
+    // Heavy tuple instantiation keeps the frontend busy after the driver
+    // and its cc1 child are both observable.
+    request.source =
+        "#include <tuple>\n"
+        "#include <utility>\n"
+        "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
+        "auto firstHeavy = std::get<0>(packedHeavy);\n"
+        "(void)firstHeavy;\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(120000);
+
+    const int compilerBaseline = compilerProcessCountForBuildTests();
+    engine::CancelToken token;
+    int observed = 0;
+    std::thread canceller([&] {
+        waitUntil([&] {
+            observed = compilerProcessCountForBuildTests();
+            return observed >= compilerBaseline + 2;
+        }, 15000);
+        token.cancel();
+    });
+    const contracts::BuildResult result = buildScript(environment, request, token);
+    canceller.join();
+    if (result.status != contracts::BuildStatus::Cancelled) {
+        dumpBuildResult("buildScriptCancelled", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::Cancelled);
+    CHECK(observed >= compilerBaseline + 2);
+    checkBuildEcho(result, request, environment);
+    CHECK(result.artifactPathUtf8.empty());
+    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
+    fs::remove_all(dir);
+}
+
+void buildScriptTimedOut() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "timedout")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-build-timeout");
+    const fs::path scratch = dir / "build scratch";
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{46};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{11}, 1};
+    request.source =
+        "auto img = get().image();\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(1);
+
+    const int compilerBaseline = compilerProcessCountForBuildTests();
+    const contracts::BuildResult result = buildScript(environment, request);
+    if (result.status != contracts::BuildStatus::TimedOut) {
+        dumpBuildResult("buildScriptTimedOut", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::TimedOut);
+    checkBuildEcho(result, request, environment);
+    CHECK(result.artifactPathUtf8.empty());
+    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
+    fs::remove_all(dir);
+}
+
+void buildScriptToolchainUnavailable() {
+    const fs::path dir = unicodeTempDir("script-build-unavailable");
+    const fs::path scratch = dir / "build scratch";
+    ScriptEnvironment environment;
+    environment.build.compilerPath = utf8Path(dir / "missing-compiler.exe");
+    environment.build.compilerId = "Clang";
+    environment.build.sharedLibrarySuffix = ".dll";
+    environment.capabilities = Capabilities{false, false};
+
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{47};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 4};
+    request.source =
+        "auto img = get().image();\n"
+        "if (img.isValid()) {\n"
+        "    show(img);\n"
+        "}\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(300000);
+
+    const contracts::BuildResult result = buildScript(environment, request);
+    if (result.status != contracts::BuildStatus::ToolchainUnavailable) {
+        dumpBuildResult("buildScriptToolchainUnavailable", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::ToolchainUnavailable);
+    checkBuildEcho(result, request, environment);
+    CHECK(result.artifactPathUtf8.empty());
+    CHECK(result.diagnostics.empty());
+    CHECK(result.logUtf8.find("missing-compiler.exe") != std::string::npos);
+    fs::remove_all(dir);
+}
+
 // Parsing and code generation must not follow LC_NUMERIC (Qt hosts set it
 // from the environment). Uses a decimal-comma locale when one is installed.
 void numbersIgnoreCLocale() {
@@ -874,6 +1202,12 @@ int main() {
     capabilityDetection();
     configurationIds();
     realCompiles();
+    buildScriptSucceeded();
+    buildScriptFailedMapping();
+    buildScriptWarningOnly();
+    buildScriptCancelled();
+    buildScriptTimedOut();
+    buildScriptToolchainUnavailable();
     if (g_failures == 0) {
         std::printf("script_tests: all checks passed\n");
         return 0;

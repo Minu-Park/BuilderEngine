@@ -144,6 +144,21 @@ hosts pass `ToolchainDefaults`, extra include directories and the
 registry. `configurationId` is `environmentFingerprint` salted with the
 script ABI version (7) and the OpenCV/PCL capabilities.
 
+Script build: `buildScript` plans, writes and compiles one script on the
+calling worker thread and returns exactly one `BuildResult` carrying the
+request id and document version and `configurationId(environment)`.
+`Succeeded` requires exit 0 with an existing artifact (its path is then the
+only `artifactPathUtf8`); compiler errors or a crash are `Failed`,
+cancellation and timeout map to `Cancelled` and `TimedOut`, and environment
+validation, planning or compiler-start failures are
+`ToolchainUnavailable` with the reason in `logUtf8`. Mapped compiler
+diagnostics become `contracts::Diagnostic` byte ranges over the request
+source: the range starts at the reported line/column and covers the
+identifier there (or one character), a column-less location covers the
+whole line, locations outside the script are dropped, severity Note maps
+to Information, and `source` is `"compiler"`. `logUtf8` holds the mapped
+console lines bounded by `maxLogBytes` (`logTruncated` when cut).
+
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
 are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
