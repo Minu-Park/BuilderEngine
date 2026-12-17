@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -704,10 +705,8 @@ private slots:
         if (image.isNull()) {
             QSKIP("offscreen grabWindow returned no image");
         }
-        const QString path = QStringLiteral("/private/tmp/builder-script-editor-view.png");
-        if (!image.save(path)) {
-            QSKIP("could not write the screenshot under /private/tmp");
-        }
+        const QString path = QDir(QDir::tempPath()).filePath(QStringLiteral("builder-script-editor-view.png"));
+        QVERIFY2(image.save(path), qPrintable(QStringLiteral("could not write ") + path));
         qDebug() << "ScriptEditorView screenshot:" << path;
     }
 };
