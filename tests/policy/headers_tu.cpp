@@ -8,4 +8,5 @@
 #include "platform/lsp.hpp"
 #include "builder/engine/process.hpp"
 #include "builder/engine/toolchain.hpp"
+#include "builder/engine/language.hpp"
 int main() { return 0; }
