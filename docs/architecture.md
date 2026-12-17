@@ -46,7 +46,7 @@ The tests check each rule:
 ## Platform notes
 
 - macOS: `QProcess` passes argv in NFD. Tests assert the NFD bytes.
-- Linux follows the POSIX paths below.
+- Linux follows the POSIX paths below; it has not been validated yet.
 - POSIX: the child leads its own process group (`setpgid` in the
   `QProcess` child-process modifier). Cancel/timeout sends SIGTERM to the
   group, waits `terminateGrace`, then SIGKILL; leftover descendants of an
@@ -63,8 +63,9 @@ The tests check each rule:
   processes.) If creation-time assignment is rejected — for example when
   the caller itself runs in an incompatible job — startup retries once
   with a suspended start, assigns, then resumes; the primary thread has
-  not run yet, so this path is race-free too. Startup fails closed rather
-  than running a child that could not be contained.
+  not run yet, so this path is race-free too. This fallback is not yet
+  exercised by any test. Startup fails closed rather than running a child
+  that could not be contained.
 - Windows cancellation has no graceful phase: cancel/timeout terminates
   the whole job at once (`TerminateJobObject`), so `terminateGrace` is
   POSIX-only and ignored on Windows. After a leader exits, leftover job
