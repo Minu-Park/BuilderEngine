@@ -1,0 +1,10 @@
+#include "builder/contracts/build.hpp"
+#include "builder/contracts/diagnostic.hpp"
+#include "builder/contracts/result.hpp"
+#include "builder/contracts/text.hpp"
+#include "builder/engine/document.hpp"
+#include "builder/engine/tokenizer.hpp"
+#include "builder/engine/utf.hpp"
+#include "platform/lsp.hpp"
+#include "platform/process.hpp"
+int main() { return 0; }
