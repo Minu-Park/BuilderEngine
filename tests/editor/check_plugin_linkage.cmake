@@ -7,6 +7,12 @@
 # Required:
 #   -DNM=<nm executable> -DBINARY=<consumer test executable>
 #   -DEDITOR_ARCHIVE=<builder_editor static archive>
+# With -DBINARY_MAP=<MSVC linker map> (Windows), the binary counts come
+# from the map's public-symbol definitions instead of nm on the executable:
+# a linked MSVC executable has no COFF symbol table and its PDB omits
+# symbols from archives built without debug info, while the map lists
+# exactly the definitions the linker pulled in. llvm-nm still inspects
+# the editor archive, whose COFF members it can read.
 
 if(NOT DEFINED NM OR "${NM}" STREQUAL "")
     set(NM nm)
@@ -19,6 +25,9 @@ foreach(required_var IN ITEMS BINARY EDITOR_ARCHIVE)
         message(FATAL_ERROR "check_plugin_linkage: '${${required_var}}' does not exist")
     endif()
 endforeach()
+if(DEFINED BINARY_MAP AND NOT "${BINARY_MAP}" STREQUAL "" AND NOT EXISTS "${BINARY_MAP}")
+    message(FATAL_ERROR "check_plugin_linkage: '${BINARY_MAP}' does not exist")
+endif()
 
 function(read_nm out_var file)
     execute_process(
@@ -32,19 +41,34 @@ function(read_nm out_var file)
     set(${out_var} "${_stdout}" PARENT_SCOPE)
 endfunction()
 
-read_nm(binary_symbols "${BINARY}")
-string(REPLACE "\n" ";" binary_lines "${binary_symbols}")
 set(static_plugin_count 0)
 set(plugin_instance_count 0)
-foreach(line IN LISTS binary_lines)
-    # Defined text symbol lines only; nm formats the address then the type.
-    if(line MATCHES "^[0-9a-fA-F]+[ \t]+[TtWw][ \t]+.*qt_static_plugin_Playground_UIPluginv?$")
-        math(EXPR static_plugin_count "${static_plugin_count} + 1")
-    endif()
-    if(line MATCHES "^[0-9a-fA-F]+[ \t]+[TtWw][ \t]+.*qt_plugin_instance_Playground_UIPluginv?$")
-        math(EXPR plugin_instance_count "${plugin_instance_count} + 1")
-    endif()
-endforeach()
+if(DEFINED BINARY_MAP AND NOT "${BINARY_MAP}" STREQUAL "")
+    file(STRINGS "${BINARY_MAP}" binary_lines)
+    foreach(line IN LISTS binary_lines)
+        # Defined publics only: " seg:offset  ?mangled_name@@..." lines.
+        # Auxiliary entries ($unwind$, ?dtor$..., ?_instance@?1??...) start
+        # with a different token and do not match.
+        if(line MATCHES "^[ \t]*[0-9]+:[0-9a-fA-F]+[ \t]+\\?qt_static_plugin_Playground_UIPlugin@@")
+            math(EXPR static_plugin_count "${static_plugin_count} + 1")
+        endif()
+        if(line MATCHES "^[ \t]*[0-9]+:[0-9a-fA-F]+[ \t]+\\?qt_plugin_instance_Playground_UIPlugin@@")
+            math(EXPR plugin_instance_count "${plugin_instance_count} + 1")
+        endif()
+    endforeach()
+else()
+    read_nm(binary_symbols "${BINARY}")
+    string(REPLACE "\n" ";" binary_lines "${binary_symbols}")
+    foreach(line IN LISTS binary_lines)
+        # Defined text symbol lines only; nm formats the address then the type.
+        if(line MATCHES "^[0-9a-fA-F]+[ \t]+[TtWw][ \t]+.*qt_static_plugin_Playground_UIPluginv?$")
+            math(EXPR static_plugin_count "${static_plugin_count} + 1")
+        endif()
+        if(line MATCHES "^[0-9a-fA-F]+[ \t]+[TtWw][ \t]+.*qt_plugin_instance_Playground_UIPluginv?$")
+            math(EXPR plugin_instance_count "${plugin_instance_count} + 1")
+        endif()
+    endforeach()
+endif()
 message(STATUS "check_plugin_linkage: ${BINARY}: qt_static_plugin_Playground_UIPlugin=${static_plugin_count}, qt_plugin_instance_Playground_UIPlugin=${plugin_instance_count}")
 if(NOT static_plugin_count EQUAL 1)
     message(FATAL_ERROR

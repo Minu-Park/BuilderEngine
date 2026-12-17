@@ -23,10 +23,32 @@ builder_editor_add_test(work_counter_tests)
 builder_editor_add_test(theme_authority_tests)
 
 # Exactly one static Playground.UI plugin registration in the host binary,
-# none inside the editor archive.
+# none inside the editor archive. On Windows CMAKE_NM is empty and a linked
+# executable carries no COFF symbol table, so count the linked definitions
+# in the MSVC linker map (every public symbol pulled from the static
+# archives) and inspect the editor archive with llvm-nm instead.
+set(_builder_engine_plugin_nm "${CMAKE_NM}")
+set(_builder_engine_plugin_binary_map "")
+if(MSVC)
+    find_program(_builder_engine_llvm_nm NAMES llvm-nm
+        HINTS "C:/Program Files/LLVM/bin")
+    if(_builder_engine_llvm_nm)
+        set(_builder_engine_plugin_nm "${_builder_engine_llvm_nm}")
+    endif()
+    if(NOT _builder_engine_plugin_nm)
+        message(FATAL_ERROR
+            "editor_static_plugin_registration needs llvm-nm on Windows "
+            "(install LLVM or set CMAKE_NM) to inspect the editor archive")
+    endif()
+    set(_builder_engine_plugin_binary_map
+        "-DBINARY_MAP=$<TARGET_FILE_DIR:theme_authority_tests>/theme_authority_tests.map")
+    target_link_options(theme_authority_tests PRIVATE
+        "/MAP:$<TARGET_FILE_DIR:theme_authority_tests>/theme_authority_tests.map")
+endif()
 add_test(NAME editor_static_plugin_registration
     COMMAND ${CMAKE_COMMAND}
-        -DNM=${CMAKE_NM}
+        -DNM=${_builder_engine_plugin_nm}
+        ${_builder_engine_plugin_binary_map}
         -DBINARY=$<TARGET_FILE:theme_authority_tests>
         -DEDITOR_ARCHIVE=$<TARGET_FILE:BuilderEngineEditor>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_linkage.cmake)
