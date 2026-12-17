@@ -38,8 +38,8 @@ class CodeDocumentBridge;
 //
 // Lifetime: the bridge never sees a destroyed document. removeCurrent
 // attaches the neighbor the workspace will select before removing, then
-// calls forgetDocument for the removed id; host code must remove documents
-// through removeCurrent or select another document first.
+// calls forgetDocument for the removed id; host code removes the current
+// document only through removeCurrent (other documents directly).
 //
 // GUI thread only. Starts with one untitled document holding
 // script::document::defaultTemplate().
