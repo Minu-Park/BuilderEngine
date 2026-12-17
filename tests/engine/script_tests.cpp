@@ -904,26 +904,20 @@ void buildScriptFailedMapping() {
     ScriptBuildRequest request;
     request.id = contracts::BuildId{43};
     request.document = contracts::DocumentVersion{contracts::DocumentId{8}, 5};
-    // Line 1: Korean text and an emoji in a string literal precede the
-    // undefined identifier on the same line (byte columns must survive).
-    // @interactive lines are commented out in the generated source, so their
-    // errors come from the generated parameter declarations, which precede
-    // the #line directives: mapBuildLog reports the second declaration at
-    // script line 35 for this wrapper, so the duplicate parameter sits on
-    // line 35 and its redefinition error must land on its variable name.
+    // Korean text and an emoji in a string literal precede the undefined
+    // identifier on the same line (byte columns must survive the mapping).
+    // Errors in @interactive parameter declarations are not checked here:
+    // the generated declarations precede the #line directive, so their
+    // reported line numbers overlap the remapped script range (a Playground
+    // limitation kept for parity; see docs/architecture.md, "Script build").
     std::string source =
-        "const char* koreanLabel = \"한국어 😀 레이블\"; auto koreanValue = undefinedAfterKorean;\n"
-        "int dupParam = 1; // @interactive\n";
-    for (int line = 3; line <= 34; ++line) {
-        source += "// filler " + std::to_string(line) + "\n";
-    }
-    source +=
-        "int dupParam = 2; // @interactive\n"
+        "int gain = 1; // @interactive\n"
+        "const char* koreanLabel = \"\xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xf0\x9f\x98\x80\"; auto koreanValue = undefinedAfterKorean;\n"
         "auto img = get().image();\n"
         "if (img.isValid()) {\n"
         "    show(img);\n"
         "}\n"
-        "(void)koreanLabel; (void)koreanValue;\n";
+        "(void)koreanLabel; (void)koreanValue; (void)gain;\n";
     request.source = source;
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(300000);
@@ -931,19 +925,13 @@ void buildScriptFailedMapping() {
     const contracts::BuildResult result = buildScript(environment, request);
     const bool koreanOk = hasExactDiagnostic(result, request.source, "undefinedAfterKorean",
                                              contracts::Severity::Error, request.document);
-    const std::size_t secondParam = request.source.find("int dupParam = 2;");
-    CHECK(secondParam != std::string::npos);
-    const bool interactiveOk = hasExactDiagnostic(result, request.source, "dupParam",
-                                                  contracts::Severity::Error, request.document,
-                                                  secondParam);
-    if (!koreanOk || !interactiveOk) {
+    if (!koreanOk) {
         dumpBuildResult("buildScriptFailedMapping", result, request.source);
     }
     CHECK(result.status == contracts::BuildStatus::Failed);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
     CHECK(koreanOk);
-    CHECK(interactiveOk);
     CHECK(!result.logUtf8.empty());
     CHECK(result.logUtf8.find("dynamic_filter.cpp") != std::string::npos);
     fs::remove_all(dir);
