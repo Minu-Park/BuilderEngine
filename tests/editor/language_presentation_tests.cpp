@@ -308,6 +308,13 @@ private slots:
         QVERIFY(itemCount > 0);
         QVERIFY(listsGood);
 
+        QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
+        client->requestSignatureHelp(showParenByte);
+        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
+        const QVariantMap signature = signatureSpy.first().first().toMap();
+        QCOMPARE(signature.value(QStringLiteral("status")).toInt(), 0);
+        QVERIFY(signature.value(QStringLiteral("label")).toString().contains(QStringLiteral("show")));
+
         // Destroying the view destroys the client; the service is destroyed
         // on its worker thread (checked structurally in the teardown slot).
         delete local.view;
