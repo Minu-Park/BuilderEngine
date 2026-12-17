@@ -1040,10 +1040,18 @@ bool CodeDocumentBridge::languageReady() const {
     return languageClient_ && languageClient_->stateInt() == static_cast<int>(LanguageClient::State::Ready);
 }
 
+void CodeDocumentBridge::setScriptCapabilities(const builder::script::Capabilities& capabilities) {
+    if (capabilities.hasOpenCv == scriptCapabilities_.hasOpenCv && capabilities.hasPcl == scriptCapabilities_.hasPcl) {
+        return;
+    }
+    scriptCapabilities_ = capabilities;
+    localCatalogCache_.reset();
+}
+
 QVariantList CodeDocumentBridge::localCatalog() const {
     if (!localCatalogCache_) {
         localCatalogCache_ = mergeCompletions(cppKeywordCompletions(),
-                                              builder::script::completions(builder::script::Capabilities{}));
+                                              builder::script::completions(scriptCapabilities_));
     }
     QVariantList result;
     result.reserve(static_cast<qsizetype>(localCatalogCache_->size()));
@@ -1161,7 +1169,7 @@ void CodeDocumentBridge::clearPendingExpansion() {
 
 QString CodeDocumentBridge::builtinHelp(const QString& token, const QString& lineText) const {
     return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString(),
-                                                   builder::script::Capabilities{}));
+                                                   scriptCapabilities_));
 }
 
 QString CodeDocumentBridge::completionSymbolRole(const QString& symbol) const {

@@ -182,6 +182,25 @@ private slots:
         QVERIFY(l >= 170);
     }
 
+    // The local catalog and built-in help follow the host's capabilities.
+    void catalogFollowsScriptCapabilities() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        const auto hasEntry = [&](const QString& insertText) {
+            for (const QVariant& row : local.bridge->localCatalog()) {
+                if (row.toMap().value(QStringLiteral("insertText")).toString() == insertText) return true;
+            }
+            return false;
+        };
+        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
+        builder::script::Capabilities withOpenCv;
+        withOpenCv.hasOpenCv = true;
+        local.bridge->setScriptCapabilities(withOpenCv);
+        QVERIFY(hasEntry(QStringLiteral("cv::Mat")));
+        local.bridge->setScriptCapabilities(builder::script::Capabilities{});
+        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
+    }
+
     // No language client: '@' shows the local catalog, navigation and Escape
     // follow the legacy completer, and Enter commits a block marker with its
     // closer as one undo step.

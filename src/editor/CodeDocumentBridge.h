@@ -4,6 +4,7 @@
 #include "builder/contracts/diagnostic.hpp"
 #include "builder/engine/completion.hpp"
 #include "builder/engine/document.hpp"
+#include "builder/script/language.hpp"
 
 #include <QObject>
 #include <QPointer>
@@ -180,6 +181,9 @@ public:
     Q_INVOKABLE bool languageReady() const;
     // The local catalog: script completions merged with the C++ keywords.
     Q_INVOKABLE QVariantList localCatalog() const;
+    // Host-provided script capabilities (OpenCV/PCL helper families) for the
+    // local catalog and the built-in help. Defaults to none.
+    void setScriptCapabilities(const builder::script::Capabilities& capabilities);
     // Engine filterCompletions over a candidate list ({insertText,
     // annotation, kind} maps); returns candidate indices, counting rows.
     Q_INVOKABLE QVariantList filterCompletionIndices(const QVariantList& candidates, const QString& pattern);
@@ -303,6 +307,7 @@ private:
     qint64 assistRowsExamined_ = 0;
     std::optional<builder::engine::PendingExpansion> pendingExpansion_;
     mutable std::optional<std::vector<builder::engine::CompletionCandidate>> localCatalogCache_;
+    builder::script::Capabilities scriptCapabilities_{};
     QMetaObject::Connection clientCompletionConnection_;
     QMetaObject::Connection clientSignatureConnection_;
     QMetaObject::Connection clientHoverConnection_;

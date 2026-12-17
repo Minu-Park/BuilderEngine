@@ -499,10 +499,9 @@ before, and `CodeHighlighter` passes that dialect to the tokenizer, coloring
 `EmphasizedCall` spans with the emphasized-call color. The completion popup,
 signature help and hover tooltips are presented as described under
 [Completion, signature help and hover](#completion-signature-help-and-hover);
-the local catalog and built-in help there use the default (empty)
-`script::Capabilities`, because the bridge holds no host environment
-snapshot, so optional OpenCV/PCL catalog entries are absent until a host
-supplies capabilities.
+the local catalog and built-in help there follow the capabilities the host
+passes to `CodeDocumentBridge::setScriptCapabilities` (none by default, so
+the optional OpenCV/PCL entries appear only once the host supplies them).
 
 ## Platform notes
 
