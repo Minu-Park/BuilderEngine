@@ -1,9 +1,8 @@
 #pragma once
 
 // Playground processing-script language (Minu-Park/Playground#1053 P2c):
-// document format, @interactive parameters, capabilities and the single
-// catalog that feeds completion, hover, the processing reference and the AI
-// prompt. Qt-free and GUI-free; moved from Playground `src/Script/Language`
+// document format, @interactive parameters and the single catalog that
+// feeds completion, hover, the processing reference and the AI prompt. Qt-free and GUI-free; moved from Playground `src/Script/Language`
 // and `src/Script/Compile/ParameterParser`.
 //
 // Text is UTF-8. Columns are UTF-8 byte columns (0-based) unless stated.
@@ -17,18 +16,6 @@
 #include <vector>
 
 namespace builder::script {
-
-// Optional helper families enabled by configured library headers.
-struct Capabilities {
-    bool hasOpenCv = false;
-    bool hasPcl = false;
-    bool operator==(const Capabilities& o) const noexcept { return hasOpenCv == o.hasOpenCv && hasPcl == o.hasPcl; }
-};
-
-// Header-content detection over available libraries' include directories:
-// OpenCV when `opencv2/core.hpp` or `opencv2/opencv.hpp` exists, PCL when
-// `pcl/point_cloud.h` exists. Blocking (file system).
-Capabilities detectCapabilities(const std::vector<engine::Library>& libraries);
 
 // --- Document format (.pgscript) ---------------------------------------------
 
@@ -72,14 +59,14 @@ using CatalogEntry = engine::CompletionCandidate;
 // case-insensitively, as engine::sortCompletionsSemantically), with ties
 // broken bytewise so the order is the same on every standard library. The
 // editor merges these with engine::cppKeywordCompletions().
-std::vector<CatalogEntry> completions(const Capabilities& capabilities);
+std::vector<CatalogEntry> completions();
 // Calls inserted without placing the caret between the parentheses.
 std::vector<std::string> noParameterCompletions();
 // Built-in help markup for `token` on `lineText`; empty when none.
-std::string helpHtml(std::string_view token, std::string_view lineText, const Capabilities& capabilities);
+std::string helpHtml(std::string_view token, std::string_view lineText);
 // Processing reference (API `processing.reference`) and the AI prompt that wraps it.
-std::string referenceText(const Capabilities& capabilities);
-std::string aiPromptText(const Capabilities& capabilities);
+std::string referenceText();
+std::string aiPromptText();
 
 // Editor dialect. Colors are not engine data: each `role` names a theme
 // token the editor resolves (legacy colors, for the P4 theme mapping: init
@@ -94,20 +81,9 @@ struct Dialect {
     // ("script.call.emphasized") and noParameterCompletions (as
     // noParameterCompletions() below).
     engine::EditingDialect editing;
-    // Types whose declared variables get '.' / '->' correction (#1059).
-    std::vector<std::string> memberAccessTypes;  // {"cv::Mat"}
 };
 
 Dialect dialect();
-
-// Member-access resolver for engine::Document::cmdMemberAccess. Scans `text`
-// before `offset` (comments and string literals excluded) for the last
-// declaration of `identifier` with a dialect member-access type:
-// `T name`, `const T& name`, `T &name` -> Value; `T* name`, `T *name`,
-// `const T* name` -> Pointer. Unknown when there is none, when `offset` is
-// inside a comment or string, or for anything more complex (`T* a, b`).
-engine::MemberAccessKind memberAccessKind(std::string_view text, std::string_view identifier, std::size_t offset);
-engine::MemberAccessResolver memberAccessResolver();
 
 // True for wrapper-internal names that must not surface as completions
 // (generated helpers, ABI entry points).

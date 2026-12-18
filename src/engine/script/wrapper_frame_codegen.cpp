@@ -4,13 +4,9 @@
 
 namespace playground::script::codegen {
 
-void emitFrameAndOutputs(std::string& out, bool hasOpenCv, bool hasPcl) {
+void emitFrameAndOutputs(std::string& out) {
     // A Frame owns every logical image resource of the current revision. The first
     // resource is stored inline so the one-image get() path allocates no vector storage.
-    if (hasOpenCv) {
-        out += "Image imageFromMat(const cv::Mat& input);\n";
-        out += "Image imageFromMat(const cv::Mat& input, ImagePixelFormat format);\n";
-    }
     out += R"GEN(class Frame {
 public:
     struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
@@ -83,17 +79,6 @@ public:
         return _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,std::move(snapshot)});
     }
 )GEN";
-    if (hasOpenCv) {
-        out += R"GEN(    Frame& addImage(const char* id,const cv::Mat& value,const char* name=nullptr,const char* group=nullptr,const char* registered=nullptr,int registration=0) {
-        return addImage(id,imageFromMat(value),name,group,registered,registration);
-    }
-    Frame& addImage(const char* id,const cv::Mat& value,ImagePixelFormat format,const char* name=nullptr,const char* group=nullptr,const char* registered=nullptr,int registration=0) {
-        return addImage(id,imageFromMat(value,format),name,group,registered,registration);
-    }
-    Frame& setImage(const cv::Mat& value) { return setImage(imageFromMat(value)); }
-    Frame& setImage(const cv::Mat& value,ImagePixelFormat format) { return setImage(imageFromMat(value,format)); }
-)GEN";
-    }
     out += R"GEN(    const char* rangeId() const { return _rangeId.c_str(); } const char* rangeName() const { return _rangeName.c_str(); } const char* rangeGroupId() const { return _rangeGroup.c_str(); }
     const char* pointCloudId() const { return _pointId.c_str(); } const char* pointCloudName() const { return _pointName.c_str(); } const char* pointCloudGroupId() const { return _pointGroup.c_str(); }
     const Range& range() const { return _range; }
@@ -303,192 +288,6 @@ void show(const Frame& value,const char* name) { publishFrame(value,_dynamicFilt
 void showWindow(const Frame& value,const char* name) { publishFrame(value,_dynamicFilterNamedDestination(3U,name)); }
 
 )GEN";
-
-    if (hasOpenCv) {
-        out += R"GEN(ImagePixelFormat nativeFormatForMatType(int matType) {
-    switch (matType) {
-    case CV_8UC1: return ImagePixelFormat::Mono8;
-    case CV_16UC1: return ImagePixelFormat::Mono16;
-    case CV_32FC1: return ImagePixelFormat::Mono32Float;
-    case CV_32SC1: return ImagePixelFormat::Mono32Signed;
-    case CV_8UC3: return ImagePixelFormat::BGR24;
-    case CV_16UC3: return ImagePixelFormat::BGR48;
-    case CV_8UC4: return ImagePixelFormat::BGRA32;
-    case CV_16UC4: return ImagePixelFormat::BGRA64;
-    default: return ImagePixelFormat::Unknown;
-    }
-}
-static void _dynamicFilterCopyMatRowsTight(const cv::Mat& input, unsigned char* destination, std::size_t rowBytes) {
-    if (input.isContinuous() && (input.rows == 1 || input.step[0] == rowBytes)) {
-        std::memcpy(destination, input.data, static_cast<std::size_t>(input.rows) * rowBytes);
-        return;
-    }
-    for (int y = 0; y < input.rows; ++y)
-        std::memcpy(destination + static_cast<std::size_t>(y) * rowBytes, input.ptr(y), rowBytes);
-}
-static Image _dynamicFilterImageFromNativeMat(const cv::Mat& input, ImagePixelFormat format) {
-    if (input.dims != 2 || input.rows <= 0 || input.cols <= 0)
-        throw std::runtime_error("imageFromMat: expected non-empty 2D matrix");
-    const auto rowBytes = static_cast<std::size_t>(input.cols) * input.elemSize();
-    if (rowBytes == 0 || rowBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()) || input.step[0] < rowBytes)
-        throw std::runtime_error("imageFromMat: matrix stride is out of range");
-    if (static_cast<std::size_t>(input.rows) > (512U * 1024U * 1024U) / rowBytes)
-        throw std::runtime_error("imageFromMat: image exceeds storage limit");
-    const int bitsPerPixel = static_cast<int>(input.elemSize()) * 8;
-    Image result = Image::_dynamicFilterMakeOwnedUninitialized(input.cols, input.rows, input.channels(),
-        static_cast<int>(rowBytes), format, bitsPerPixel, 0, 0);
-    _dynamicFilterCopyMatRowsTight(input, result._dynamicFilterOwnedWritePtr(), rowBytes);
-    return result;
-}
-Image imageFromMat(const cv::Mat& input) {
-    if (input.empty() || !input.data || input.dims != 2 || input.rows <= 0 || input.cols <= 0)
-        throw std::runtime_error("imageFromMat: empty matrix");
-    const ImagePixelFormat format = nativeFormatForMatType(input.type());
-    if (format == ImagePixelFormat::Unknown)
-        throw std::runtime_error("imageFromMat: unsupported matrix type; use imageFromMat(mat, ImagePixelFormat::Mono32) for exact uint32 doubles");
-    return _dynamicFilterImageFromNativeMat(input, format);
-}
-Image imageFromMat(const cv::Mat& input, ImagePixelFormat format) {
-    if (input.empty() || !input.data || input.dims != 2 || input.rows <= 0 || input.cols <= 0)
-        throw std::runtime_error("imageFromMat: empty matrix");
-    if (format == ImagePixelFormat::Mono32 && input.type() == CV_64FC1) {
-        if (input.cols > std::numeric_limits<int>::max() / 4)
-            throw std::runtime_error("imageFromMat: image exceeds storage limit");
-        const auto step = static_cast<std::size_t>(input.cols) * 4U;
-        if (static_cast<std::size_t>(input.rows) > (512U * 1024U * 1024U) / step)
-            throw std::runtime_error("imageFromMat: image exceeds storage limit");
-        Image result = Image::_dynamicFilterMakeOwnedUninitialized(input.cols, input.rows, 1,
-            static_cast<int>(step), format, 32, 0, 0);
-        unsigned char* destination = result._dynamicFilterOwnedWritePtr();
-        for (int y = 0; y < input.rows; ++y) {
-            for (int x = 0; x < input.cols; ++x) {
-                const double value = input.at<double>(y, x);
-                if (!std::isfinite(value) || value < 0 || value > 4294967295.0 || value != std::trunc(value))
-                    throw std::runtime_error("imageFromMat: sample is not an exact uint32 code");
-                const std::uint32_t code = static_cast<std::uint32_t>(value);
-                std::memcpy(destination + static_cast<std::size_t>(y) * step + static_cast<std::size_t>(x) * 4U, &code, sizeof(code));
-            }
-        }
-        return result;
-    }
-    bool compatible = false;
-    switch (input.type()) {
-    case CV_8UC1:
-        compatible = format == ImagePixelFormat::Mono8 || format == ImagePixelFormat::BayerGR8 ||
-            format == ImagePixelFormat::BayerRG8 || format == ImagePixelFormat::BayerGB8 ||
-            format == ImagePixelFormat::BayerBG8 || format == ImagePixelFormat::Raw;
-        break;
-    case CV_16UC1:
-        compatible = format == ImagePixelFormat::Mono16 || format == ImagePixelFormat::BayerGR16 ||
-            format == ImagePixelFormat::BayerRG16 || format == ImagePixelFormat::BayerGB16 ||
-            format == ImagePixelFormat::BayerBG16;
-        break;
-    case CV_32SC1:
-        compatible = format == ImagePixelFormat::Mono32Signed;
-        break;
-    case CV_32FC1:
-        compatible = format == ImagePixelFormat::Mono32Float;
-        break;
-    case CV_8UC3:
-        compatible = format == ImagePixelFormat::RGB24 || format == ImagePixelFormat::BGR24;
-        break;
-    case CV_16UC3:
-        compatible = format == ImagePixelFormat::RGB48 || format == ImagePixelFormat::BGR48;
-        break;
-    case CV_8UC4:
-        compatible = format == ImagePixelFormat::RGBA32 || format == ImagePixelFormat::BGRA32 ||
-            format == ImagePixelFormat::RGBX32;
-        break;
-    case CV_16UC4:
-        compatible = format == ImagePixelFormat::RGBA64 || format == ImagePixelFormat::BGRA64 ||
-            format == ImagePixelFormat::RGBX64;
-        break;
-    default:
-        break;
-    }
-    if (!compatible)
-        throw std::runtime_error("imageFromMat: pixel format does not match the matrix type");
-    return _dynamicFilterImageFromNativeMat(input, format);
-}
-Range rangeFromMat(const cv::Mat& input) {
-    if (input.empty() || !input.data || input.dims != 2 || input.rows <= 0 || input.cols <= 0 || input.type() != CV_32FC1)
-        throw std::runtime_error("rangeFromMat: expected non-empty CV_32FC1 calibrated in mm");
-    const auto width = static_cast<std::size_t>(input.cols);
-    const auto height = static_cast<std::size_t>(input.rows);
-    if (height > (512U * 1024U * 1024U) / (width * sizeof(float)))
-        throw std::runtime_error("rangeFromMat: image exceeds storage limit");
-    const auto count = width * height;
-    auto values = _dynamicFilterAllocUninitialized<float>(count);
-    if (input.isContinuous() && (input.rows == 1 || input.step[0] == width * sizeof(float))) {
-        std::memcpy(values.get(), input.data, count * sizeof(float));
-    } else {
-        for (int y = 0; y < input.rows; ++y)
-            std::memcpy(values.get() + static_cast<std::size_t>(y) * width, input.ptr(y), width * sizeof(float));
-    }
-    return Range::_dynamicFilterFromOwnedZ(std::move(values), input.cols, input.rows, LengthUnit::Mm);
-}
-static void _dynamicFilterEmitMat(const cv::Mat& result, const DynamicFilterOutputDestinationView& destination) {
-    if (result.empty() || !result.data || result.dims != 2 || result.rows <= 0 || result.cols <= 0)
-        throw std::runtime_error("show(cv::Mat): empty input");
-    const ImagePixelFormat format = nativeFormatForMatType(result.type());
-    if (format == ImagePixelFormat::Unknown)
-        throw std::runtime_error("show(cv::Mat): unsupported pixel type; use imageFromMat(mat, ImagePixelFormat::Mono32) for exact uint32 doubles");
-    const int bitsPerPixel = static_cast<int>(result.elemSize()) * 8;
-    const auto minRowBytes = static_cast<std::size_t>(result.cols) * result.elemSize();
-    const std::size_t step = result.step[0];
-    if (step < minRowBytes || step > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        throw std::runtime_error("show(cv::Mat): matrix stride is out of range");
-    if (!result.isContinuous() || (result.rows > 1 && step != minRowBytes)) {
-        _dynamicFilterEmitImage(_dynamicFilterImageFromNativeMat(result, format), destination);
-        return;
-    }
-    if (static_cast<std::size_t>(result.rows) > (512U * 1024U * 1024U) / minRowBytes)
-        throw std::runtime_error("show(cv::Mat): image exceeds storage limit");
-    if (!_dynamicFilterFrameOutputCallback) return;
-    DynamicFilterImageResourceView imageView{result.data, result.cols, result.rows, result.channels(),
-        static_cast<int>(minRowBytes), static_cast<int>(format), bitsPerPixel, 0, 0,
-        "image", "Image", "script.output", nullptr, 0};
-    DynamicFilterFrameView view;
-    view.presentMask = 1U;
-    view.images = &imageView;
-    view.imageCount = 1;
-    _dynamicFilterFrameOutputCallback(&destination, &view, 0, _dynamicFilterFrameOutputUserData);
-}
-void show(const cv::Mat& result) { _dynamicFilterEmitMat(result, _dynamicFilterAnonymousDestination()); }
-void show(const cv::Mat& result, const char* name) { _dynamicFilterEmitMat(result, _dynamicFilterNamedDestination(2U, name)); }
-void showWindow(const cv::Mat& result, const char* name) { _dynamicFilterEmitMat(result, _dynamicFilterNamedDestination(3U, name)); }
-
-)GEN";
-    }
-
-    if (hasPcl) {
-        out += R"GEN(static void _dynamicFilterEmitPclCloud(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud, const DynamicFilterOutputDestinationView& destination) {
-    if (!cloud || cloud->points.empty()) return;
-    if (cloud->points.size() > static_cast<std::size_t>(std::numeric_limits<int>::max() / 3))
-        throw std::runtime_error("show(pcl::PointCloud): point count is out of range");
-    const auto count = cloud->points.size();
-    auto xyz = _dynamicFilterAllocUninitialized<float>(count * 3U);
-    auto rgb = _dynamicFilterAllocUninitialized<unsigned char>(count * 3U);
-    for (std::size_t i = 0; i < count; ++i) {
-        xyz[i * 3U] = cloud->points[i].x;
-        xyz[i * 3U + 1U] = cloud->points[i].y;
-        xyz[i * 3U + 2U] = cloud->points[i].z;
-        rgb[i * 3U] = cloud->points[i].r;
-        rgb[i * 3U + 1U] = cloud->points[i].g;
-        rgb[i * 3U + 2U] = cloud->points[i].b;
-    }
-    if (!_dynamicFilterFrameOutputCallback) return;
-    DynamicFilterFrameView view;
-    view.presentMask = 4U;
-    view.pointCloud = {xyz.get(), rgb.get(), static_cast<std::int32_t>(count), 12,
-        static_cast<std::int32_t>(count * 3U), 0, "point-cloud", "Point Cloud", "script.output"};
-    _dynamicFilterFrameOutputCallback(&destination, &view, 0, _dynamicFilterFrameOutputUserData);
-}
-void show(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud) { _dynamicFilterEmitPclCloud(cloud, _dynamicFilterAnonymousDestination()); }
-void show(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud, const char* name) { _dynamicFilterEmitPclCloud(cloud, _dynamicFilterNamedDestination(2U, name)); }
-void showWindow(pcl::PointCloud<pcl::PointXYZRGB>::Ptr cloud, const char* name) { _dynamicFilterEmitPclCloud(cloud, _dynamicFilterNamedDestination(3U, name)); }
-)GEN";
-    }
 
     out += "} // namespace\n\n";
     out += "#define cout _dynamicFilterCout\n";

@@ -10,11 +10,48 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# --- Release version and build identity (single version source of truth) ---
+# The CMake project version above is the only version number; releases are
+# the matching vX.Y.Z git tags. cmake/BuilderEngineVersion.cmake derives the
+# build identity (version, plus the commit and a "-dirty" mark for tracked
+# changes) and writes builder/version.hpp. It runs at configure time and
+# again before every build, so the identity follows commits and checkouts
+# without a reconfigure. CMAKE_CURRENT_SOURCE_DIR (not a parent's source
+# dir) keeps it correct under add_subdirectory, where BuilderEngine is
+# itself a submodule checkout.
+find_program(BUILDER_ENGINE_GIT_EXECUTABLE NAMES git)
+set(BUILDER_ENGINE_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+set(_be_version_args
+    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DVERSION=${PROJECT_VERSION}
+    -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.hpp.in
+    -DOUTPUT=${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    -DGIT_EXECUTABLE=${BUILDER_ENGINE_GIT_EXECUTABLE})
+set(SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+set(VERSION ${PROJECT_VERSION})
+set(TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.hpp.in)
+set(OUTPUT ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp)
+set(GIT_EXECUTABLE ${BUILDER_ENGINE_GIT_EXECUTABLE})
+include(cmake/BuilderEngineVersion.cmake)
+unset(SOURCE_DIR)
+unset(VERSION)
+unset(TEMPLATE)
+unset(OUTPUT)
+unset(GIT_EXECUTABLE)
+# Always out of date: re-derives the identity before each build; the header
+# changes (and dependents rebuild) only when the identity does.
+add_custom_target(builder_engine_version
+    COMMAND ${CMAKE_COMMAND} ${_be_version_args}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuilderEngineVersion.cmake
+    BYPRODUCTS ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    COMMENT "Checking the BuilderEngine build identity"
+    VERBATIM)
+
 option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
 option(BUILDER_ENGINE_BUILD_EDITOR
     "Build the BuilderEditor Qt Quick module (needs Qt Gui/Qml/Quick; its tests also need the PlaygroundUI SDK)" OFF)
 option(BUILDER_ENGINE_BUILD_LEGACY
-    "Build the imported legacy CodeEditor widget (reference only; not installed)" ${PROJECT_IS_TOP_LEVEL})
+    "Build the imported legacy CodeEditor widget (reference only; not installed)" OFF)
 option(BUILDER_ENGINE_BUILD_EXAMPLES
     "Build the script editor host example (needs BUILDER_ENGINE_BUILD_EDITOR; not installed)" OFF)
 
@@ -56,7 +93,6 @@ add_library(builder_engine_script OBJECT
     src/engine/script/script_document.cpp
     src/engine/script/script_catalog.cpp
     src/engine/script/script_analysis.cpp
-    src/engine/script/member_access.cpp
     src/engine/script/script_build.cpp
     src/engine/script/workspace.cpp
     src/engine/script/build_log.cpp
@@ -66,6 +102,7 @@ add_library(builder_engine_script OBJECT
     src/engine/script/wrapper_frame_codegen.cpp)
 target_include_directories(builder_engine_script PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 target_link_libraries(builder_engine_script PUBLIC BuilderEngineContracts)
 if(MSVC)
@@ -80,6 +117,7 @@ add_library(builder_engine_runtime OBJECT
     src/engine/runtime/library_loader.cpp)
 target_include_directories(builder_engine_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 target_link_libraries(builder_engine_runtime
     PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
@@ -93,6 +131,7 @@ add_library(BuilderEngine::Runtime ALIAS BuilderEngineRuntime)
 set_target_properties(BuilderEngineRuntime PROPERTIES EXPORT_NAME Runtime OUTPUT_NAME BuilderEngineRuntime)
 target_include_directories(BuilderEngineRuntime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(BuilderEngineRuntime
     PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
@@ -122,6 +161,7 @@ add_library(BuilderEngine::Engine ALIAS BuilderEngineEngine)
 set_target_properties(BuilderEngineEngine PROPERTIES EXPORT_NAME Engine OUTPUT_NAME BuilderEngine)
 target_include_directories(BuilderEngineEngine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 # The runtime objects live only in BuilderEngine::Runtime; Engine links
 # that target PUBLIC so Engine consumers also get the runtime without a
@@ -130,6 +170,9 @@ target_include_directories(BuilderEngineEngine PUBLIC
 target_link_libraries(BuilderEngineEngine
     PUBLIC BuilderEngineContracts BuilderEngineRuntime
     PRIVATE Qt6::Core Threads::Threads)
+
+add_dependencies(builder_engine_script builder_engine_version)
+add_dependencies(builder_engine_runtime builder_engine_version)
 
 builder_engine_forbid(BuilderEngineContracts ALL)
 builder_engine_forbid(builder_engine_document ALL)
@@ -154,6 +197,8 @@ install(TARGETS BuilderEngineContracts BuilderEngineEngine BuilderEngineRuntime
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY src/contracts/include/builder src/engine/include/builder
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/builder)
 install(EXPORT BuilderEngineTargets
     NAMESPACE BuilderEngine::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
@@ -187,6 +232,8 @@ endif()
 # separate Qt Widgets target outside the Engine boundary and is never
 # installed; the dependency policy forbids the Engine from linking it.
 if(BUILDER_ENGINE_BUILD_LEGACY)
-    set(CODEEDITOR_BUILD_TESTS ${BUILDER_ENGINE_BUILD_TESTS} CACHE BOOL "" FORCE)
+    # A plain directory-scope variable (the legacy option() reads it), not a
+    # cache entry forced into a parent build.
+    set(CODEEDITOR_BUILD_TESTS ${BUILDER_ENGINE_BUILD_TESTS})
     add_subdirectory(legacy/CodeEditor)
 endif()

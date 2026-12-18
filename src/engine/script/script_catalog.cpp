@@ -84,7 +84,7 @@ void replaceAllToken(std::string& text, const std::string& token, const std::str
 
 } // namespace
 
-std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
+std::vector<CatalogEntry> completions() {
     std::vector<std::string> words = {"@init\tIsolated worker initialization\tKeyword",
         "@endinit\tLifecycle boundary\tKeyword",
         "@release\tIsolated worker shutdown\tKeyword",
@@ -106,13 +106,11 @@ std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
         "Frame\tComposite frame wrapper\tClass", "Image\tBuilt-in wrapper\tClass",
         "ImagePixelFormat\tNative pixel format\tEnum", "cout\tScript log stream\tVariable",
         "cerr\tScript error stream\tVariable", "endl\tFlush script log\tConstant"};
-    if (capabilities.hasOpenCv) { words.push_back("imageFromMat()\t→ Image\tFunction"); words.push_back("rangeFromMat()\t→ Range\tFunction"); words.push_back("cv::Mat\tOpenCV matrix\tClass"); }
     for (const char* format : {"Mono8", "Mono16", "Mono32", "Mono32Signed", "Mono32Float", "RGB24", "BGR24", "RGBA32", "BGRA32"}) words.push_back(std::string("ImagePixelFormat::") + format + "\tNative pixel format\tEnumConstant");
     words.push_back("range()\t→ Range\tMethod"); words.push_back("pointCloud()\t→ PointCloud\tMethod"); words.push_back("mutableRange()\t→ Range&\tMethod"); words.push_back("mutablePointCloud()\t→ PointCloud&\tMethod"); words.push_back("mutableRgb()\t→ unsigned char*\tMethod"); words.push_back("setImage()\t→ Frame&\tMethod"); words.push_back("setRange()\t→ Frame&\tMethod"); words.push_back("setPointCloud()\t→ Frame&\tMethod");
     words.push_back("Range\tOrganized range wrapper\tClass"); words.push_back("PointCloud\tPoint geometry wrapper\tClass"); words.push_back("LengthUnit\tRange length unit\tEnum"); words.push_back("z()\t→ RangeChannel\tMethod"); words.push_back("x()\t→ RangeChannel\tMethod"); words.push_back("y()\t→ RangeChannel\tMethod"); words.push_back("intensity()\t→ ScalarChannel\tMethod"); words.push_back("confidence()\t→ ScalarChannel\tMethod"); words.push_back("sampleIsValid()\t→ bool\tMethod"); words.push_back("dx()\t→ std::optional<double>\tMethod"); words.push_back("dy()\t→ std::optional<double>\tMethod");
     words.push_back("nativeUnit()\t→ LengthUnit\tMethod"); words.push_back("zScale()\t→ double\tMethod"); words.push_back("zOffset()\t→ double\tMethod"); words.push_back("toPointCloud()\t→ PointCloud\tMethod");
     for (const char* unit : {"Mm", "Um", "Nm"}) words.push_back(std::string("LengthUnit::") + unit + "\tRange length unit\tEnumConstant");
-    if (capabilities.hasPcl) { words.push_back("toPcl()\t→ pcl::PointCloud::Ptr\tMethod"); words.push_back("pcl::PointCloud<pcl::PointXYZRGB>::Ptr\tPCL point cloud\tType"); }
     // QStringList::removeDuplicates keeps the first occurrence.
     std::vector<std::string> deduped;
     for (const std::string& word : words) {
@@ -139,15 +137,12 @@ std::vector<CatalogEntry> completions(const Capabilities& capabilities) {
 std::vector<std::string> noParameterCompletions() {
     // The PG catalog returns a QSet (unordered); the contract returns the
     // same entries sorted so the result is deterministic.
-    std::vector<std::string> completions = {"imageCount()", "imageId()", "imageName()", "imageGroupId()", "addImage()", "sampleAt()", "setSample()", "imageFromMat()", "rangeFromMat()", "get()", "image()", "range()", "pointCloud()", "setImage()", "setRange()", "setPointCloud()", "width()", "height()", "channels()", "data()", "at()", "isValid()", "z()", "x()", "y()", "intensity()", "confidence()", "sampleIsValid()", "dx()", "dy()", "nativeUnit()", "zScale()", "zOffset()", "toPointCloud()", "toPcl()", "clone()", "mutableData()", "mutableAt()", "mutableRgb()", "mutableRange()", "mutablePointCloud()"};
+    std::vector<std::string> completions = {"imageCount()", "imageId()", "imageName()", "imageGroupId()", "addImage()", "sampleAt()", "setSample()", "get()", "image()", "range()", "pointCloud()", "setImage()", "setRange()", "setPointCloud()", "width()", "height()", "channels()", "data()", "at()", "isValid()", "z()", "x()", "y()", "intensity()", "confidence()", "sampleIsValid()", "dx()", "dy()", "nativeUnit()", "zScale()", "zOffset()", "toPointCloud()", "clone()", "mutableData()", "mutableAt()", "mutableRgb()", "mutableRange()", "mutablePointCloud()"};
     std::sort(completions.begin(), completions.end());
     return completions;
 }
 
-std::string helpHtml(std::string_view token, std::string_view /*lineText*/, const Capabilities& capabilities) {
-    if (token == "toPcl" && !capabilities.hasPcl) {
-        return "<b>Unavailable in this Script Editor session</b><p>This API requires PCL.</p>";
-    }
+std::string helpHtml(std::string_view token, std::string_view /*lineText*/) {
     if (token == "@init" || token == "@release")
         return "<b>Worker lifecycle</b><p>Runs in the script's persistent isolated process under the configured native lifecycle deadline; worker startup, transport and OS cleanup do not consume that budget. A timeout or native crash stops the script and preserves the last successful view. Reapplication or Load creates a fresh worker. Stop and join script-created threads in <code>@release</code>; forced termination cannot undo external effects.</p>";
     if (token == "get") {
@@ -172,22 +167,16 @@ std::string helpHtml(std::string_view token, std::string_view /*lineText*/, cons
         return "<b>enum class LengthUnit { Mm, Um, Nm }</b>";
     }
     if (token == "show" || token == "showWindow") {
-        return "<b>show(value) / show(value, name) / showWindow(value, name)</b><p>Publishes one complete <code>Image</code>, <code>Range</code>, <code>PointCloud</code>, or <code>Frame</code> to a typed destination; the OpenCV and PCL adapters follow the same three forms. Unnamed <code>show(value)</code> takes the next anonymous tab ordinal (1-based, assigned per synchronous invocation and counting only unnamed calls; inputless asynchronous unnamed output uses ordinal 1) and never targets the raw Original. <code>show(value, name)</code> takes that named tab and <code>showWindow(value, name)</code> that named window; the two may share a name. A repeated call to the same named destination replaces its frame. Names are trimmed, nonempty, case-sensitive, and at most 128 UTF-16 code units; <code>Original</code> is reserved for tabs case-insensitively. A blank or otherwise invalid explicit name, or any invalid output, rejects the whole invocation and publishes nothing.</p>";
+        return "<b>show(value) / show(value, name) / showWindow(value, name)</b><p>Publishes one complete <code>Image</code>, <code>Range</code>, <code>PointCloud</code>, or <code>Frame</code> to a typed destination. Unnamed <code>show(value)</code> takes the next anonymous tab ordinal (1-based, assigned per synchronous invocation and counting only unnamed calls; inputless asynchronous unnamed output uses ordinal 1) and never targets the raw Original. <code>show(value, name)</code> takes that named tab and <code>showWindow(value, name)</code> that named window; the two may share a name. A repeated call to the same named destination replaces its frame. Names are trimmed, nonempty, case-sensitive, and at most 128 UTF-16 code units; <code>Original</code> is reserved for tabs case-insensitively. A blank or otherwise invalid explicit name, or any invalid output, rejects the whole invocation and publishes nothing.</p>";
     }
     if (token == "imageCount" || token == "imageId" || token == "imageName" || token == "imageGroupId") {
         return "<b>Frame image resources</b><p><code>imageCount()</code> returns all images in this revision. <code>imageId(index)</code>, <code>imageName(index)</code>, and <code>imageGroupId(index)</code> retain source identity. TIFF page order is zero-based and stable.</p>";
     }
     if (token == "addImage") {
-        return "<b>Frame&amp; addImage(const char* id, const Image&amp; value, const char* name=nullptr, const char* group=nullptr)</b><p>Appends an image: borrowed invocation input and unexposed owned storage are shared with no copy, while external buffers and writable-exposed images are snapshotted once. IDs must be non-empty and unique. <code>setImage()</code> replaces the entire image collection. With OpenCV, <code>addImage(id, mat)</code> and <code>addImage(id, mat, format)</code> copy the matrix into an owned Image once. <code>show(get())</code> republishes all input images.</p>";
+        return "<b>Frame&amp; addImage(const char* id, const Image&amp; value, const char* name=nullptr, const char* group=nullptr)</b><p>Appends an image: borrowed invocation input and unexposed owned storage are shared with no copy, while external buffers and writable-exposed images are snapshotted once. IDs must be non-empty and unique. <code>setImage()</code> replaces the entire image collection. <code>show(get())</code> republishes all input images.</p>";
     }
     if (token == "sampleAt" || token == "setSample") {
         return "<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Typed unpacked Mono8/16/32/Signed/Float sample access. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>";
-    }
-    if (token == "imageFromMat" && capabilities.hasOpenCv) {
-        return "<b>Image imageFromMat(const cv::Mat&amp; value)</b> and <b>Image imageFromMat(const cv::Mat&amp; value, ImagePixelFormat format)</b><p>Copies a matrix once into owned storage. The one-argument form accepts the native matrix types (Mono8/16, Mono32Signed/Float, BGR/RGB byte and 16-bit color). The two-argument form also accepts compatible native formats (for example CV_8UC1 as a Bayer format or CV_8UC3 as RGB24/BGR24) and converts CV_64FC1 to Mono32 uint codes, where every value must be finite, integral, and in [0, 4294967295]; invalid input fails the whole invocation.</p>";
-    }
-    if (token == "rangeFromMat" && capabilities.hasOpenCv) {
-        return "<b>Range rangeFromMat(const cv::Mat&amp; value)</b><p>Explicitly interprets CV_32FC1 as a pixel-grid range in millimeters. Only use this when the stored values are calibrated in mm; generic <code>show(cv::Mat)</code> keeps float32 as an image.</p>";
     }
     if (token == "image") {
         return "<b>image(), image(index), image(id)</b><p>Selects the first image, a zero-based page, or a stable resource ID. Keep the owning Frame alive while using references. Unknown indices/IDs on a const Frame return an empty Image.</p>";
@@ -240,13 +229,10 @@ std::string helpHtml(std::string_view token, std::string_view /*lineText*/, cons
     if (token == "isValid") {
         return "<b>bool isValid() const</b><p>Reports whether this component or frame currently holds usable data.</p>";
     }
-    if (token == "toPcl" && capabilities.hasPcl) {
-        return "<b>pcl::PointCloud&lt;pcl::PointXYZRGB&gt;::Ptr toPcl() const</b><p>Optional point-cloud view. The PCL <code>show</code>/<code>showWindow</code> adapters accept it directly with the same three destination forms; convert results into an owned <code>PointCloud</code> to keep them beyond this invocation.</p>";
-    }
     return {};
 }
 
-std::string referenceText(const Capabilities& capabilities) {
+std::string referenceText() {
     std::string prompt = R"REF(Return only Script Editor source: do not write `main()`, `process_frame()`, exported callbacks, or another wrapper function.
 
 [Execution Contract]
@@ -264,16 +250,8 @@ std::string referenceText(const Capabilities& capabilities) {
 - `ImagePixelFormat` is a scoped enum; check values such as `ImagePixelFormat::Mono8`, `ImagePixelFormat::Mono16`, `ImagePixelFormat::Mono32`, `ImagePixelFormat::Mono32Signed`, `ImagePixelFormat::Mono32Float`, `ImagePixelFormat::BGR24`, or `ImagePixelFormat::BGRA32` before raw byte access. Qt `QImage` is host-side compatibility input and is not available in script source.
 - `checkpoint(const char* label = nullptr)` and `checkpoint(const std::string&)` log total and delta time for the current per-frame call.
 - `cout`/`cerr` buffer normal/error script-console text; append `endl` to flush (`std::cout`, `std::cerr`, and `std::endl` are also accepted).
-- Every payload (`Image`, `Range`, `PointCloud`, `Frame`, and the OpenCV/PCL adapters) has the same three output forms, each publishing one complete frame to one typed destination: `show(value)` takes the next anonymous tab ordinal (1-based within the synchronous invocation, counting only unnamed calls and resetting each invocation; inputless asynchronous unnamed output uses the single default anonymous destination, ordinal 1), `show(value, name)` takes that named tab, and `showWindow(value, name)` takes that independent named window. A named tab and a named window may share a name; a repeated call to the same named destination replaces its frame, keeping first-occurrence order. Names are trimmed, nonempty, case-sensitive, valid UTF-8 within the wire bound, and at most 128 UTF-16 code units after trimming; the tab name `Original` is reserved case-insensitively, and a blank or null explicit name is invalid rather than anonymous (there is no unnamed `showWindow`). Any invalid call rejects the whole invocation and publishes nothing. No destination addresses the raw Original: an unnamed `show` is an anonymous output tab, never the Original.
+- Every payload (`Image`, `Range`, `PointCloud`, `Frame`) has the same three output forms, each publishing one complete frame to one typed destination: `show(value)` takes the next anonymous tab ordinal (1-based within the synchronous invocation, counting only unnamed calls and resetting each invocation; inputless asynchronous unnamed output uses the single default anonymous destination, ordinal 1), `show(value, name)` takes that named tab, and `showWindow(value, name)` takes that independent named window. A named tab and a named window may share a name; a repeated call to the same named destination replaces its frame, keeping first-occurrence order. Names are trimmed, nonempty, case-sensitive, valid UTF-8 within the wire bound, and at most 128 UTF-16 code units after trimming; the tab name `Original` is reserved case-insensitively, and a blank or null explicit name is invalid rather than anonymous (there is no unnamed `showWindow`). Any invalid call rejects the whole invocation and publishes nothing. No destination addresses the raw Original: an unnamed `show` is an anonymous output tab, never the Original.
 )REF";
-
-    if (capabilities.hasOpenCv) {
-        prompt += R"REF(- OpenCV is enabled. Read images without copying through a non-owning matrix view, e.g. `cv::Mat src(img.height(), img.width(), CV_8UC1, const_cast<unsigned char*>(img.data()), img.stride())` (treat the view as read-only input to OpenCV calls that write a separate destination). Convert a matrix to owned storage once with `imageFromMat(mat)` for native types or `imageFromMat(mat, format)` for compatible explicit formats; CV_64FC1 converts to Mono32 only through the two-argument form and every value must be a finite integral uint32 code. `frame.addImage(id, mat)` / `addImage(id, mat, format)` and `show(mat)` publish images directly, with the same destination forms as every payload: `show(mat)` is anonymous, `show(mat, name)` a named tab, and `showWindow(mat, name)` a named window. `show(CV_32FC1)` remains a generic float image. Use `show(rangeFromMat(mat))` only for explicit calibrated mm depth. Packed, binary, and YUV data require explicit decoding.
-)REF";
-    } else {
-        prompt += R"REF(- OpenCV is disabled in this environment. Do not use `cv::Mat` or OpenCV headers; operate on `Image` directly.
-)REF";
-    }
 
     prompt += R"REF(- 3D input is optional per frame. The generated API is always complete; use `Frame::range()` and per-channel `sampleIsValid()` only after checking `get().range().isValid()`. To edit Range alone without publishing a point cloud, copy `Range output = get().range()`, write through `output.z().mutableData()`, and publish with `show(output)` (only Z detaches; X/Y/RGB/masks stay shared). When mutating a range inside an assembled multi-component `Frame`, use `frame.mutableRange().z().mutableData()` (and replace or update `pointCloud()` if needed). Use `clone()` to keep planes across frames.
 - `Range` members: `isValid()`, `width()`, `height()`, `z()`, `x()`, `y()`, `intensity()`, `confidence()`, `sampleIsValid(x,y)`, `dx()`, `dy()`, `nativeUnit()`, `zScale()`, `zOffset()`, `toPointCloud()`. `RangeChannel` members: `isValid()`, `width()`, `height()`, `sampleIsValid(x,y)`, `at(x,y)` returning `LengthSample` (`.value`, `.valid`, `.to(LengthUnit)`), `to(LengthUnit)` returning `std::vector<float>`, read-only `data()`, writable `mutableData()`, `scale()`, `offset()`, `nativeUnit()`. There is no `step`, `stride`, `size` or `setSampleInvalid`; samples are row-major, `data()[y * width() + x]`, with no row padding. A sample is valid only when its mask bit is set and its Z value is finite, and the mask is read-only: invalidate a sample by writing `std::numeric_limits<float>::quiet_NaN()` into `z().mutableData()`.
@@ -282,17 +260,6 @@ std::string referenceText(const Capabilities& capabilities) {
 - `get()` projects the image list and one geometry cohort as before, and the host no longer synthesizes a point cloud into it: a Range without an explicit PointCloud peer in that cohort exposes an empty `pointCloud()`. To publish points derived from a Range, call `range.toPointCloud()` on demand and publish its owned result with `show(...)` or `frame.setPointCloud(...)`: packed XYZ in millimeters in row-major order, RGB carried when `rgbData()` is present, intensity/confidence not exposed. A sample becomes a point only when `sampleIsValid(x,y)` holds and its physical X/Y/Z in millimeters are all finite (explicit paired X/Y planes, or uniform `xOffset() + x * xScale()` / `yOffset() + y * yScale()` when no X/Y planes exist, both converted from `nativeUnit()`; Z uses `zScale()`/`zOffset()`). Calibration (`xScale()/xOffset()/zScale()/zOffset()`) is `double`, so coordinates are bit-identical to GraphicsEngine's derived point cloud. It returns an empty `PointCloud` (not an error) for an invalid range, pixel-grid geometry, or no valid samples, and calling it does not add a point cloud to `get()`. Loop the channels manually only for a custom point selection.
 - `get()` returns `Frame` by value: keep it in a named variable (`auto frame = get();`) before binding references such as `const auto& range = frame.range();`.
 )REF";
-    if (capabilities.hasOpenCv) {
-        prompt += R"REF(- OpenCV does not change the frame contract; `imageFromMat` copies a matrix into owned storage once, `show(mat)` / `show(mat, name)` / `showWindow(mat, name)` publish the matrix pixels through one host copy to the anonymous, named-tab, or named-window destination, and `frame.addImage(id, mat)` appends an owned image.
-)REF";
-    }
-    if (capabilities.hasPcl) {
-        prompt += R"REF(- PCL views are optional; `show(cloud)` / `show(cloud, name)` / `showWindow(cloud, name)` accept a PCL cloud with the same three destination forms, and results kept beyond the invocation are converted into an owned `PointCloud` first.
-)REF";
-    } else {
-        prompt += R"REF(- PCL is disabled. Do not use PCL types or `toPcl()`.
-)REF";
-    }
     prompt += R"REF(- X/Y geometry is either explicit paired planes or uniform metadata; missing coordinates remain unavailable. `Range::dx()`/`dy()` return `std::optional<double>` uniform pitch and are empty when explicit X/Y values exist.
 - Range Z samples are stored natively: `z * zScale() + zOffset()` is expressed in `nativeUnit()` (`LengthUnit::Mm`, `LengthUnit::Um`, or `LengthUnit::Nm`).
 )REF";
@@ -301,33 +268,6 @@ std::string referenceText(const Capabilities& capabilities) {
 - Interactive parameters: append `// @interactive` or `// @interactive-range(min, max)` to an `int`, `double`, `float`, or `bool` declaration.
 
 )REF";
-
-    if (capabilities.hasOpenCv) {
-        prompt += R"REF([Example: OpenCV Adapter]
-using namespace cv;
-int blurSize = 5; // @interactive-range(1, 21)
-if (blurSize % 2 == 0) blurSize++;
-
-auto img = get().image();
-if (!img.isValid()) return;
-Mat gray;
-if (img.pixelFormat() == ImagePixelFormat::Mono8) {
-    gray = Mat(img.height(), img.width(), CV_8UC1, const_cast<unsigned char*>(img.data()), img.stride());
-} else if (img.pixelFormat() == ImagePixelFormat::BGR24) {
-    Mat bgr(img.height(), img.width(), CV_8UC3, const_cast<unsigned char*>(img.data()), img.stride());
-    cvtColor(bgr, gray, COLOR_BGR2GRAY);
-} else {
-    return;
-}
-Mat blurred, edges;
-GaussianBlur(gray, blurred, Size(blurSize, blurSize), 0);
-
-double thresh = 50.0; // @interactive-range(10.0, 150.0)
-Canny(blurred, edges, thresh, thresh * 3);
-show(edges);
-
-)REF";
-    }
 
     prompt += R"REF([Example: Preserve a TIFF stack]
 Frame frame = get();
@@ -358,23 +298,23 @@ if (saved.isValid()) show(saved);
     return prompt;
 }
 
-std::string aiPromptText(const Capabilities& capabilities) {
+std::string aiPromptText() {
     // The persona line and the no-task reply exist only for a prompt pasted into a chat; the reference between them is what an API reader needs.
     return "You are an AI generating C++ code for the Playground Script Editor.\n"
-        + referenceText(capabilities)
+        + referenceText()
         + "\n---\n"
         "If no specific task is provided below, do NOT generate any code yet. Just reply with: \"Playground C++ Script environment loaded. What would you like to process?\"\n"
-        "If a specific task IS provided below, follow the active capability rules above and generate only the requested script source.\n";
+        "If a specific task IS provided below, follow the rules above and generate only the requested script source.\n";
 }
 
 Dialect dialect() {
-    // Worker containment changes execution, not the ABI v7 marker grammar.
+    // Worker containment changes execution, not the marker grammar.
     // Colors stay with the editor theme; roles name the theme tokens.
     Dialect result;
     result.editing.blockMarkers = {
         {"@init", "@endinit", "script.lifecycle.init"},
         {"@release", "@endrelease", "script.lifecycle.release"}};
-    result.editing.emphasizedCalls = {"get", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "imageFromMat", "rangeFromMat", "clone", "toPointCloud", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
+    result.editing.emphasizedCalls = {"get", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "clone", "toPointCloud", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
     result.editing.emphasizedCallRole = "script.call.emphasized";
 
     CommentDirective interactive;
@@ -385,7 +325,6 @@ Dialect dialect() {
     interactive.tabExpansionCursorOffset = -1;
     result.editing.commentDirectives = {interactive};
     result.editing.noParameterCompletions = noParameterCompletions();
-    result.memberAccessTypes = {"cv::Mat"};
     return result;
 }
 

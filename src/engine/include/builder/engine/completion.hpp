@@ -27,7 +27,7 @@ namespace builder::engine {
 // --- Candidates, ranking and filtering --------------------------------------
 
 struct CompletionCandidate {
-    std::string insertText;  // e.g. "get()", "@init", "cv::Mat"
+    std::string insertText;  // e.g. "get()", "@init", "Image"
     std::string annotation;  // right-aligned hint, may be empty
     std::string kind;        // "Function", "Method", "Class", ... (may be empty)
 };

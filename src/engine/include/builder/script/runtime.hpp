@@ -1,7 +1,7 @@
 #pragma once
 
-// Qt-free, transport-agnostic script runtime: generated-library loading,
-// script ABI v7 invocation, @init/@release lifecycle, parameters, and
+// Qt-free, transport-agnostic script runtime: generated-library loading
+// and invocation, @init/@release lifecycle, parameters, and
 // typed outputs/failures, driven by any host with borrowed input views
 // and output callbacks. Isolation (worker processes, transport) is host
 // policy and stays out of this header; see `docs/architecture.md`.
@@ -13,6 +13,7 @@
 
 #include "builder/script/abi.hpp"
 #include "builder/script/output_destination.hpp"
+#include "builder/version.hpp"
 
 // The native loader is a private implementation detail
 // (`src/engine/runtime/library_loader.hpp`, never installed); the
@@ -33,6 +34,7 @@ class LibraryLoader;
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <vector>
 
@@ -56,6 +58,22 @@ enum class ProcessFailureCode : std::uint8_t
     }
     return nullptr;
 }
+
+/**
+ * @brief Decides whether a generated library may be loaded by a runtime.
+ * @details Pure predicate over the exported semantic versions
+ * (`MAJOR.MINOR.PATCH`) and full build identities (`builder::kVersion` /
+ * `builder::kBuildIdentity` on the runtime side, the library's own
+ * `builder_engine_version` / `builder_engine_build_identity` exports on the
+ * library side). Missing (empty) or malformed versions or identities are
+ * never compatible. From 1.0.0 onward the rule is: a runtime accepts a
+ * library from the same major whose minor is not newer than its own
+ * (patch and build identity are ignored). Before 1.0.0 only an exact
+ * build-identity match is accepted, because pre-1.0 minors may break
+ * anything. `Runtime::loadLibrary` applies this predicate transactionally.
+ */
+[[nodiscard]] bool isCompatible(std::string_view libraryVersion, std::string_view libraryIdentity,
+                                std::string_view runtimeVersion, std::string_view runtimeIdentity);
 
 /** Copies a callback image into consumer-owned storage; independent outputs originate outside a process invocation. */
 using ImageSnapshotFactory = std::function<std::shared_ptr<const std::uint8_t>(
@@ -160,7 +178,7 @@ enum class RuntimeLengthUnit : std::uint8_t
 
 /**
  * @brief Borrowed, C-layout organized range view.
- * @note Script ABI v7 uses this one layout for process input and frame output.
+ * @note The generated wrapper uses this one layout for process input and frame output.
  *       The generated wrapper declares the same field order.
  */
 struct RuntimeRangeView
@@ -191,7 +209,7 @@ struct RuntimeRangeView
 
 /**
  * @brief Borrowed unorganized point geometry view.
- * @note Script ABI v7 uses this one layout for process input and frame output.
+ * @note The generated wrapper uses this one layout for process input and frame output.
  *       The generated wrapper declares the same field order.
  */
 struct RuntimePointCloudView
@@ -596,7 +614,11 @@ public:
     void setSampleStorageFactory(SampleStorageFactory factory);
 
     /**
-     * Loads a generated library transactionally and installs its ABI callbacks.
+     * Loads a generated library transactionally and installs its generated
+     * callbacks. The library is accepted only when its exported version and
+     * build identity are compatible with this runtime's compiled-in
+     * `builder::kVersion` / `builder::kBuildIdentity` (see `isCompatible`);
+     * a rejected load leaves the previous library untouched.
      * @param path Shared-library path (UTF-8).
      * @param dependencyDirectories Runtime dependency directories.
      * @param processSymbol Exported per-frame function name.
@@ -641,8 +663,6 @@ public:
         ProcessFailureCode* failureCode = nullptr);
 
 private:
-    /** Exact generated-library ABI accepted by this runtime. */
-    static constexpr int kAbiVersion = kScriptAbiVersion;
     /** Status returned by generated entry points on success; other values report failure. */
     static constexpr std::int32_t kStatusOk = 0;
     using ProcessFrameFunc = std::int32_t (*) (
@@ -653,7 +673,8 @@ private:
         const RuntimePointCloudView* pointCloudView,
         const RuntimeImageResourceView* images, std::int32_t imageCount,
         const double* params, std::int32_t paramCount);
-    using AbiVersionFunc = int (*)();
+    using VersionFunc = const char* (*)();
+    using BuildIdentityFunc = const char* (*)();
     using InitializeScriptFunc = std::int32_t (*)();
     using ReleaseScriptFunc = std::int32_t (*)();
     using ScriptLogCallbackFunc = void (*)(const char* message, int isError, void* userData);
@@ -679,7 +700,8 @@ private:
 
     std::shared_ptr<detail::LibraryLoader> _loader;
     ProcessFrameFunc _func = nullptr;
-    AbiVersionFunc _abiVersion = nullptr;
+    VersionFunc _versionFunc = nullptr;
+    BuildIdentityFunc _buildIdentityFunc = nullptr;
     InitializeScriptFunc _initializeFunc = nullptr;
     ReleaseScriptFunc _releaseFunc = nullptr;
     SetScriptLogCallbackFunc _setLogCallback = nullptr;

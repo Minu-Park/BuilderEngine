@@ -36,7 +36,7 @@ builder::engine::LanguageService::Options makeOptions(const QString& scratchDir)
     builder::engine::LanguageService::Options options;
     options.environment = environment.build;
     options.scratchDir = scratchDir.toStdString();
-    options.documentBuilder = builder::script::analysisDocumentBuilder(environment.capabilities);
+    options.documentBuilder = builder::script::analysisDocumentBuilder();
     options.completionFilter = builder::script::analysisCompletionFilter();
     return options;
 }
@@ -182,23 +182,18 @@ private slots:
         QVERIFY(l >= 170);
     }
 
-    // The local catalog and built-in help follow the host's capabilities.
-    void catalogFollowsScriptCapabilities() {
+    // The local catalog carries no built-in library helper families: the
+    // removed OpenCV/PCL entries stay absent.
+    void catalogHasNoLibraryHelpers() {
         LocalView local;
         QVERIFY2(local.load(), "Builder.Editor view failed to load");
-        const auto hasEntry = [&](const QString& insertText) {
-            for (const QVariant& row : local.bridge->localCatalog()) {
-                if (row.toMap().value(QStringLiteral("insertText")).toString() == insertText) return true;
-            }
-            return false;
-        };
-        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
-        builder::script::Capabilities withOpenCv;
-        withOpenCv.hasOpenCv = true;
-        local.bridge->setScriptCapabilities(withOpenCv);
-        QVERIFY(hasEntry(QStringLiteral("cv::Mat")));
-        local.bridge->setScriptCapabilities(builder::script::Capabilities{});
-        QVERIFY(!hasEntry(QStringLiteral("cv::Mat")));
+        for (const QVariant& row : local.bridge->localCatalog()) {
+            const QString insertText = row.toMap().value(QStringLiteral("insertText")).toString();
+            QVERIFY2(!insertText.contains(QStringLiteral("cv::")), "catalog contains a removed helper");
+            QVERIFY2(!insertText.contains(QStringLiteral("imageFromMat")), "catalog contains a removed helper");
+            QVERIFY2(!insertText.contains(QStringLiteral("toPcl")), "catalog contains a removed helper");
+        }
+        QVERIFY(local.bridge->builtinHelp(QStringLiteral("imageFromMat"), QString()).isEmpty());
     }
 
     // No language client: '@' shows the local catalog, navigation and Escape

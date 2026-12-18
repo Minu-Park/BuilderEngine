@@ -26,16 +26,20 @@ Only regenerate when the PG sources at the recorded commit change.
 
 ## Intentional differences checked by the test
 
+- The exported `builder_engine_version` / `builder_engine_build_identity`
+  literals change with the configure-time git state, so the goldens record
+  `<version>` / `<identity>` placeholders and `BuilderEngineScriptTests` normalizes the
+  generated text before comparing.
 - `#line` directives around generated `@interactive` parameter declarations
   are a BuilderEngine fix (parameter-line compiler errors map to the script
-  line). `script_tests` verifies each directive's number, removes exactly
+  line). `BuilderEngineScriptTests` verifies each directive's number, removes exactly
   those lines and shifts the source map back before comparing with the
   `.gen.txt` goldens, which stay the unmodified Playground output.
 
 ## Formats
 
-- `<fixture>.<combo>.gen.txt` — `generateUnifiedSource` output per
-  capability combo (`none`/`opencv`/`pcl`/`both`): header lines
+- `<fixture>.<combo>.gen.txt` — `generateUnifiedSource` output for the single
+  remaining variant (`none`): header lines
   `userScriptStartLine=`, `sourceMap=<count>`, one
   `wrapperLine<TAB>wrapperColumnOffset<TAB>sourceColumnStart<TAB>sourceColumnLength`
   row per script line (columns converted to UTF-8 bytes by the generator),
@@ -43,14 +47,14 @@ Only regenerate when the PG sources at the recorded commit change.
 - `parameters.<fixture>.txt` — `ParameterParser::parseCode` rows:
   `varName<TAB>displayName<TAB>min<TAB>max<TAB>default<TAB>decimals<TAB>isBool<TAB>sourceLine<TAB>variableColumn`
   with doubles at `%.17g` and the variable column in UTF-8 bytes.
-- `completions.<combo>.txt` — catalog display rows
+- `completions.none.txt` — catalog display rows
   (`insert<TAB>annotation<TAB>kind`), semantically sorted by CE.
 - `noParameterCompletions.txt` — the PG `QSet` contents, sorted bytewise
   (the PG set is unordered; the BE contract returns the sorted list).
-- `reference.<combo>.txt`, `ai.<combo>.txt` — `referenceText` / `aiPromptText`
+- `reference.none.txt`, `ai.none.txt` — `referenceText` / `aiPromptText`
   verbatim.
-- `help.<combo>.txt` — one `<escaped token><TAB><escaped helpHtml>` line per
-  token for every capability combo. Tokens are the completion names (call
+- `help.none.txt` — one `<escaped token><TAB><escaped helpHtml>` line per
+  token. Tokens are the completion names (call
   and scope stripped), every raw insert text, and a few unknowns. Fields are
   escaped (`\\`, `\t`, `\n`, `\r`) so empty help stays visible.
 - `dialect.txt` — PG dialect data without the editor applying colors:

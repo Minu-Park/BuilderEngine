@@ -4,7 +4,7 @@
 
 namespace playground::script::codegen {
 
-void emitGeometryTypes(std::string& out, bool hasPcl) {
+void emitGeometryTypes(std::string& out) {
     // Neutral organized range and point-cloud wrappers. Input views are borrowed for the
     // active invocation; writable access detaches only the plane being written.
     {
@@ -544,29 +544,6 @@ public:
     int rgbByteCount() const { return _rgbByteCount; }
     int coordinateUnit() const { return _coordinateUnit; }
 )GEN";
-        if (hasPcl) {
-            out += R"GEN(    pcl::PointCloud<pcl::PointXYZRGB>::Ptr toPcl() const {
-        _dynamicFilterRequireValidBorrow();
-        auto cloud = pcl::PointCloud<pcl::PointXYZRGB>::Ptr(new pcl::PointCloud<pcl::PointXYZRGB>());
-        if (!isValid()) return cloud;
-        cloud->points.resize(static_cast<std::size_t>(_count));
-        for (int i = 0; i < _count; ++i) {
-            const float* point = reinterpret_cast<const float*>(reinterpret_cast<const char*>(_xyz) + static_cast<std::size_t>(i) * static_cast<std::size_t>(_step));
-            cloud->points[static_cast<std::size_t>(i)].x = point[0];
-            cloud->points[static_cast<std::size_t>(i)].y = point[1];
-            cloud->points[static_cast<std::size_t>(i)].z = point[2];
-            if (_rgb) {
-                cloud->points[static_cast<std::size_t>(i)].r = _rgb[i * 3];
-                cloud->points[static_cast<std::size_t>(i)].g = _rgb[i * 3 + 1];
-                cloud->points[static_cast<std::size_t>(i)].b = _rgb[i * 3 + 2];
-            }
-        }
-        cloud->width = static_cast<std::uint32_t>(cloud->points.size());
-        cloud->height = 1;
-        return cloud;
-    }
-)GEN";
-        }
         out += R"GEN(private:
     friend class Range;
     static std::shared_ptr<float[]> _dynamicFilterPackXyz(const float* xyz, int count, int step) {

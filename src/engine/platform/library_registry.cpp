@@ -2,8 +2,8 @@
 // LibraryRegistry (see docs/provenance.md). The Qt Core logic (QSettings INI
 // persistence, QDir/QFileInfo validation) is kept; the process-wide singleton
 // and QObject signals are replaced by host ownership, a change handler and a
-// revision counter. The INI keys are byte-identical to the legacy registry so
-// an existing host settings file is shared without migration.
+// revision counter. Persistence uses the BuilderEngine INI keys; the legacy
+// CodeEditor keys are neither read nor migrated.
 
 #include "builder/engine/toolchain.hpp"
 
@@ -110,18 +110,18 @@ void resolveAllEntries(LibraryMap& libraries) {
     }
 }
 
-// Persists the entries with exactly the legacy CodeEditor INI keys.
+// Persists the entries under the BuilderEngine INI keys.
 void writeSettings(const std::string& settingsPath, const LibraryMap& libraries) {
     if (settingsPath.empty()) {
         return;
     }
     QSettings settings = librarySettings(toQt(settingsPath));
-    settings.remove(QStringLiteral("CodeEditor/Libraries"));
+    settings.remove(QStringLiteral("BuilderEngine/Libraries"));
 
     QStringList ids;
     for (const auto& [id, library] : libraries) {
         ids.append(toQt(id));
-        const QString group = QStringLiteral("CodeEditor/Libraries/%1").arg(toQt(id));
+        const QString group = QStringLiteral("BuilderEngine/Libraries/%1").arg(toQt(id));
         settings.setValue(group + QStringLiteral("/DisplayName"), toQt(library.displayName));
         settings.setValue(group + QStringLiteral("/IncludeDir"), toQt(library.includeDir));
         settings.setValue(group + QStringLiteral("/LibraryDir"), toQt(library.libraryDir));
@@ -131,7 +131,7 @@ void writeSettings(const std::string& settingsPath, const LibraryMap& libraries)
                           joinSemicolon(library.signatureHeaders));
     }
 
-    settings.setValue(QStringLiteral("CodeEditor/Libraries/List"), ids);
+    settings.setValue(QStringLiteral("BuilderEngine/Libraries/List"), ids);
     settings.sync();
 }
 
@@ -338,9 +338,9 @@ void LibraryRegistry::load() {
     }
 
     QSettings settings = librarySettings(toQt(impl_->settingsPath));
-    if (!settings.contains(QStringLiteral("CodeEditor/Libraries/List"))) {
-        // Legacy loadDefaults(): no inferred defaults, and the empty registry
-        // is persisted so the canonical List key exists from now on.
+    if (!settings.contains(QStringLiteral("BuilderEngine/Libraries/List"))) {
+        // No inferred defaults, and the empty registry is persisted so the
+        // canonical List key exists from now on.
         const bool changed = !impl_->libraries.empty();
         impl_->libraries.clear();
         writeSettings(impl_->settingsPath, impl_->libraries);
@@ -351,13 +351,13 @@ void LibraryRegistry::load() {
         return;
     }
 
-    const QStringList ids = settings.value(QStringLiteral("CodeEditor/Libraries/List")).toStringList();
+    const QStringList ids = settings.value(QStringLiteral("BuilderEngine/Libraries/List")).toStringList();
     LibraryMap loaded;
     for (const QString& id : ids) {
         if (id.trimmed().isEmpty()) {
             continue;
         }
-        const QString group = QStringLiteral("CodeEditor/Libraries/%1").arg(id);
+        const QString group = QStringLiteral("BuilderEngine/Libraries/%1").arg(id);
         Library lib;
         lib.id = toStd(id);
         lib.displayName = toStd(settings.value(group + QStringLiteral("/DisplayName"), id).toString());
@@ -525,7 +525,7 @@ std::string LibraryRegistry::lastBrowseDirectory() const {
         return {};
     }
     return toStd(librarySettings(toQt(impl_->settingsPath))
-                     .value(QStringLiteral("CodeEditor/LastBrowseDirectory"))
+                     .value(QStringLiteral("BuilderEngine/LastBrowseDirectory"))
                      .toString());
 }
 
@@ -534,7 +534,7 @@ void LibraryRegistry::setLastBrowseDirectory(const std::string& directory) {
         return;
     }
     QSettings settings = librarySettings(toQt(impl_->settingsPath));
-    settings.setValue(QStringLiteral("CodeEditor/LastBrowseDirectory"),
+    settings.setValue(QStringLiteral("BuilderEngine/LastBrowseDirectory"),
                       QDir::cleanPath(toQt(directory)));
     settings.sync();
     // Not an entry change: revision and the change handler are unaffected.

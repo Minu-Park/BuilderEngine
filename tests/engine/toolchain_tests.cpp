@@ -98,12 +98,13 @@ void registryPersistsConfiguredEntries() {
         CHECK(registry.isAvailable("Demo"));
     }
 
-    // The INI keys are exactly the legacy CodeEditor ones. QSettings' INI
-    // writer puts the first key component in a [CodeEditor] section and
-    // flattens the remaining '/'-separated components with '\'
-    // (e.g. CodeEditor/Libraries/Demo/DisplayName -> Libraries\Demo\DisplayName).
+    // The INI keys are the BuilderEngine ones. QSettings' INI writer puts
+    // the first key component in a [BuilderEngine] section and flattens the
+    // remaining '/'-separated components with '\'
+    // (e.g. BuilderEngine/Libraries/Demo/DisplayName -> Libraries\Demo\DisplayName).
     const std::string text = readFile(settingsPath);
-    CHECK(contains(text, "[CodeEditor]"));
+    CHECK(contains(text, "[BuilderEngine]"));
+    CHECK(!contains(text, "[CodeEditor]"));
     CHECK(contains(text, "Libraries\\List="));
     CHECK(contains(text, "Libraries\\Demo\\DisplayName=Demo Library"));
     CHECK(contains(text, "Libraries\\Demo\\IncludeDir="));
@@ -127,12 +128,12 @@ void registryPersistsConfiguredEntries() {
     }
     CHECK(reloaded.libraryIds() == std::vector<std::string>{"Demo"});
 
-    // Last browse directory persists under the legacy key without a revision.
+    // Last browse directory persists under the BuilderEngine key without a revision.
     const std::uint64_t before = reloaded.revision();
     reloaded.setLastBrowseDirectory(utf8Path(dir / "somewhere" / ".." / "target"));
     CHECK(reloaded.revision() == before);
     CHECK(!reloaded.lastBrowseDirectory().empty());
-    CHECK(contains(readFile(settingsPath), "[CodeEditor]"));
+    CHECK(contains(readFile(settingsPath), "[BuilderEngine]"));
     CHECK(contains(readFile(settingsPath), "LastBrowseDirectory="));
 
     fs::remove_all(dir);
@@ -152,10 +153,29 @@ void registryIgnoresPredecessorKeys() {
     CHECK(registry.libraryIds().empty());
     CHECK(!registry.library("Old").has_value());
 
-    // The canonical key now exists (the legacy loadDefaults persisted it).
+    // The canonical key now exists (loadDefaults persisted the empty
+    // registry under the BuilderEngine keys).
     const std::string text = readFile(settingsPath);
-    CHECK(contains(text, "[CodeEditor]"));
+    CHECK(contains(text, "[BuilderEngine]"));
     CHECK(contains(text, "Libraries\\List="));
+
+    // The legacy CodeEditor keys are neither read nor migrated: a settings
+    // file written with only the old keys loads as an empty registry with
+    // no last-browse directory, and the old section is left untouched.
+    const fs::path legacySettingsPath = dir / "legacy.ini";
+    writeFile(legacySettingsPath,
+              "[CodeEditor]\n"
+              "Libraries\\List=Demo\n"
+              "Libraries\\Demo\\DisplayName=Demo Library\n"
+              "LastBrowseDirectory=/old/browse\n");
+    LibraryRegistry legacyRegistry(utf8Path(legacySettingsPath));
+    CHECK(legacyRegistry.libraryIds().empty());
+    CHECK(!legacyRegistry.library("Demo").has_value());
+    CHECK(legacyRegistry.lastBrowseDirectory().empty());
+    const std::string legacyText = readFile(legacySettingsPath);
+    CHECK(contains(legacyText, "[BuilderEngine]"));
+    CHECK(contains(legacyText, "[CodeEditor]")); // old keys stay, unmigrated
+    CHECK(contains(legacyText, "DisplayName=Demo Library"));
 
     fs::remove_all(dir);
 }

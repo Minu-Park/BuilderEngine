@@ -25,3 +25,5 @@ cv::Mat	1
 neverHeardOfThis	1
 initialize_scriptx	1
 	1
+builder_engine_version	0
+builder_engine_build_identity	0

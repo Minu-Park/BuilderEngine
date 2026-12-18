@@ -93,21 +93,13 @@ void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
     if (bridge_) {
         bridgeEditedConnection_ =
             connect(bridge_, &CodeDocumentBridge::coreEdited, this, &ScriptEditorModel::onBridgeEdited);
-        const auto& environment = buildClient_->environment();
-        bridge_->setScriptCapabilities(environment ? environment->capabilities
-                                                   : builder::script::Capabilities{});
         attachCurrent();
     }
     emit bridgeChanged();
 }
 
 void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
-    const builder::script::Capabilities capabilities =
-        environment ? environment->capabilities : builder::script::Capabilities{};
     buildClient_->setEnvironment(std::move(environment));
-    if (bridge_) {
-        bridge_->setScriptCapabilities(capabilities);
-    }
     emit buildStateChanged();
 }
 
@@ -367,11 +359,8 @@ void ScriptEditorModel::setParameterValue(int index, double value) {
 }
 
 void ScriptEditorModel::copyAiPrompt() {
-    const builder::script::Capabilities capabilities =
-        buildClient_->environment() ? buildClient_->environment()->capabilities
-                                     : builder::script::Capabilities{};
     QGuiApplication::clipboard()->setText(
-        QString::fromUtf8(builder::script::aiPromptText(capabilities).c_str()));
+        QString::fromUtf8(builder::script::aiPromptText().c_str()));
 }
 
 void ScriptEditorModel::attachCurrent() {

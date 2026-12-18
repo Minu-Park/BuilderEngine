@@ -17,6 +17,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -160,19 +161,23 @@ std::string formatDouble17(double value) {
     return buffer;
 }
 
-struct Combo {
-    Capabilities capabilities;
-    const char* name;
-};
-
-const std::vector<Combo>& combos() {
-    static const std::vector<Combo> list = {
-        {{false, false}, "none"},
-        {{true, false}, "opencv"},
-        {{false, true}, "pcl"},
-        {{true, true}, "both"},
-    };
+// The built-in OpenCV/PCL helper families were removed (Playground#1053
+// pre-integration cleanup): there is a single generated-source variant,
+// recorded in the "none" goldens for continuity with the original port.
+const std::vector<const char*>& comboNames() {
+    static const std::vector<const char*> list = {"none"};
     return list;
+}
+
+// The generated wrapper must never emit the removed library helpers.
+void checkNoLibraryHelpers(const std::string& text, const std::string& tag) {
+    for (const char* forbidden : {"cv::", "opencv", "pcl", "imageFromMat", "rangeFromMat", "toPcl"}) {
+        if (text.find(forbidden) != std::string::npos) {
+            std::fprintf(stderr, "FAIL %s: generated text contains removed helper text '%s'\n",
+                         tag.c_str(), forbidden);
+            ++g_failures;
+        }
+    }
 }
 
 const std::vector<const char*>& fixtureNames() {
@@ -181,6 +186,27 @@ const std::vector<const char*>& fixtureNames() {
         "unicode", "crlf", "empty", "buildlog-script",
     };
     return names;
+}
+
+// The exported version/build-identity literals change with every configure
+// (git state), so the goldens record placeholders for them.
+std::string normalizedBuildExports(std::string text) {
+    const std::pair<const char*, const char*> exports[] = {
+        {"builder_engine_version()", "<version>"},
+        {"builder_engine_build_identity()", "<identity>"},
+    };
+    for (const auto& [marker, placeholder] : exports) {
+        const std::size_t pos = text.find(marker);
+        if (pos == std::string::npos) {
+            continue;
+        }
+        const std::size_t open = text.find('"', pos);
+        const std::size_t close = open == std::string::npos ? std::string::npos : text.find('"', open + 1);
+        if (open != std::string::npos && close != std::string::npos) {
+            text.replace(open + 1, close - open - 1, placeholder);
+        }
+    }
+    return text;
 }
 
 std::string serializeGenerated(const GeneratedSource& generated) {
@@ -356,11 +382,14 @@ void generatedSourceGoldens() {
     for (const char* name : fixtureNames()) {
         const std::string text = fixture(name);
         const std::vector<Parameter> parameters = parseParameters(text);
-        for (const Combo& combo : combos()) {
-            const GeneratedSource generated = generateUnifiedSource(combo.capabilities, text, parameters);
-            checkBytesEqual(std::string(name) + "." + combo.name + ".gen",
-                            golden(std::string(name) + "." + combo.name + ".gen.txt"),
-                            serializeGenerated(withoutParameterLineDirectives(generated, parameters)));
+        for (const char* comboName : comboNames()) {
+            const GeneratedSource generated = generateUnifiedSource(text, parameters);
+            checkNoLibraryHelpers(generated.text, std::string(name) + "." + comboName);
+            GeneratedSource comparable = withoutParameterLineDirectives(generated, parameters);
+            comparable.text = normalizedBuildExports(comparable.text);
+            checkBytesEqual(std::string(name) + "." + comboName + ".gen",
+                            golden(std::string(name) + "." + comboName + ".gen.txt"),
+                            serializeGenerated(comparable));
         }
         std::string paramsOut;
         for (const Parameter& parameter : parameters) {
@@ -379,24 +408,25 @@ void generatedSourceGoldens() {
 }
 
 void catalogGoldens() {
-    for (const Combo& combo : combos()) {
-        const std::vector<CatalogEntry> entries = completions(combo.capabilities);
+    for (const char* comboName : comboNames()) {
+        const std::vector<CatalogEntry> entries = completions();
         std::string rows;
         for (const CatalogEntry& entry : entries) {
             rows += entry.insertText + "\t" + entry.annotation + "\t" + entry.kind + "\n";
         }
-        checkBytesEqual(std::string("completions.") + combo.name,
-                        golden(std::string("completions.") + combo.name + ".txt"), rows);
-        checkBytesEqual(std::string("reference.") + combo.name,
-                        golden(std::string("reference.") + combo.name + ".txt"),
-                        referenceText(combo.capabilities));
-        checkBytesEqual(std::string("ai.") + combo.name,
-                        golden(std::string("ai.") + combo.name + ".txt"),
-                        aiPromptText(combo.capabilities));
+        checkBytesEqual(std::string("completions.") + comboName,
+                        golden(std::string("completions.") + comboName + ".txt"), rows);
+        checkBytesEqual(std::string("reference.") + comboName,
+                        golden(std::string("reference.") + comboName + ".txt"),
+                        referenceText());
+        checkNoLibraryHelpers(referenceText(), std::string("reference.") + comboName);
+        checkBytesEqual(std::string("ai.") + comboName,
+                        golden(std::string("ai.") + comboName + ".txt"),
+                        aiPromptText());
 
         // help.<combo>.txt: <escaped token>\t<escaped help> per line; the
         // token universe is owned by the generator.
-        const std::vector<std::string> lines = splitLines(golden(std::string("help.") + combo.name + ".txt"));
+        const std::vector<std::string> lines = splitLines(golden(std::string("help.") + comboName + ".txt"));
         for (const std::string& line : lines) {
             const std::vector<std::string> parts = splitTabs(line);
             CHECK(parts.size() == 2);
@@ -404,10 +434,10 @@ void catalogGoldens() {
                 continue;
             }
             const std::string token = unescapeField(parts[0]);
-            const std::string actual = escapeField(helpHtml(token, "", combo.capabilities));
+            const std::string actual = escapeField(helpHtml(token, ""));
             if (actual != parts[1]) {
                 std::fprintf(stderr, "MISMATCH help.%s token '%s'\n  expected: %s\n  actual:   %s\n",
-                             combo.name, token.c_str(), parts[1].c_str(), actual.c_str());
+                             comboName, token.c_str(), parts[1].c_str(), actual.c_str());
                 ++g_failures;
             }
         }
@@ -496,7 +526,7 @@ void generatedSymbolGoldens() {
 
 void buildLogGoldens() {
     const std::string script = fixture("buildlog-script");
-    const GeneratedSource generated = generateUnifiedSource({}, script, parseParameters(script));
+    const GeneratedSource generated = generateUnifiedSource(script, parseParameters(script));
     const std::vector<std::optional<int>> mapped = columnOffsets(generated.sourceMap);
     const std::vector<std::optional<int>> unknown(mapped.size(), std::nullopt);
     const std::vector<std::optional<int>> raw;
@@ -590,15 +620,15 @@ void documentGoldens() {
 void analysisBuilderMatchesGenerator() {
     for (const char* name : fixtureNames()) {
         const std::string text = fixture(name);
-        for (const Combo& combo : combos()) {
-            const engine::DocumentBuilder builder = analysisDocumentBuilder(combo.capabilities);
+        for (const char* comboName : comboNames()) {
+            (void)comboName;
+            const engine::DocumentBuilder builder = analysisDocumentBuilder();
             const auto document = builder(text);
             CHECK(document.has_value());
             if (!document) {
                 continue;
             }
-            const GeneratedSource generated = generateUnifiedSource(
-                combo.capabilities, text, parseParameters(text));
+            const GeneratedSource generated = generateUnifiedSource(text, parseParameters(text));
             CHECK(document->text == generated.text);
             CHECK(document->sourceMap.size() == generated.sourceMap.size());
             const std::size_t count = std::min(document->sourceMap.size(), generated.sourceMap.size());
@@ -614,58 +644,27 @@ void analysisBuilderMatchesGenerator() {
     }
 }
 
-void capabilityDetection() {
-    const fs::path root = makeTempDir("capabilities");
-    const fs::path includeDir = root / "include-opencv";
-    const fs::path pclIncludeDir = root / "include-pcl";
+void scriptEnvironmentDetection() {
+    const fs::path root = makeTempDir("script-env");
+    const fs::path includeDir = root / "include-demo";
     const fs::path libDir = root / "lib";
-    fs::create_directories(includeDir / "opencv2");
-    fs::create_directories(pclIncludeDir / "pcl");
+    fs::create_directories(includeDir);
     fs::create_directories(libDir);
-    writeFile(includeDir / "opencv2" / "core.hpp", "#pragma once\n");
-    writeFile(pclIncludeDir / "pcl" / "point_cloud.h", "#pragma once\n");
+    writeFile(includeDir / "demo.h", "#pragma once\n");
 
-    engine::Library opencv;
-    opencv.id = "FakeOpenCV";
-    opencv.includeDir = utf8Path(includeDir);
-    opencv.libraryDir = utf8Path(libDir);
-    opencv.available = true;
-    const Capabilities caps = detectCapabilities({opencv});
-    CHECK(caps.hasOpenCv);
-    CHECK(!caps.hasPcl);
-
-    engine::Library unavailable = opencv;
-    unavailable.available = false;
-    const Capabilities none = detectCapabilities({unavailable});
-    CHECK(!none.hasOpenCv && !none.hasPcl);
-
-    // '|' separated include dirs with surrounding spaces (PG registry form).
-    engine::Library split;
-    split.id = "Split";
-    split.includeDir = " " + utf8Path(root / "empty") + " | " + utf8Path(includeDir) + " | " + utf8Path(pclIncludeDir) + " ";
-    split.libraryDir = utf8Path(libDir);
-    split.available = true;
-    fs::create_directories(root / "empty");
-    const Capabilities splitCaps = detectCapabilities({split});
-    CHECK(splitCaps.hasOpenCv && splitCaps.hasPcl);
-
-    // detectScriptEnvironment over a registry: availability is resolved,
-    // extra include dirs are appended, capabilities follow header content.
+    engine::Library demo;
+    demo.id = "Demo";
+    demo.includeDir = utf8Path(includeDir);
+    demo.libraryDir = utf8Path(libDir);
+    demo.runtimeDir = utf8Path(libDir);
     engine::LibraryRegistry registry;
-    engine::Library registered;
-    registered.id = "FakeOpenCV";
-    registered.includeDir = utf8Path(includeDir);
-    registered.libraryDir = utf8Path(libDir);
-    // Windows library validation requires a runtime directory; POSIX
-    // validation ignores this field.
-    registered.runtimeDir = utf8Path(libDir);
-    registry.setLibraries({registered});
+    registry.setLibraries({demo});
+    CHECK(registry.isAvailable("Demo"));
+
     const ScriptEnvironment env = detectScriptEnvironment(
         engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, {"/opt/host-extra"});
-    CHECK(env.capabilities.hasOpenCv);
-    CHECK(!env.capabilities.hasPcl);
+    CHECK(env.build.libraries.size() == 1 && env.build.libraries[0].id == "Demo");
     CHECK(!env.build.extraIncludeDirs.empty() && env.build.extraIncludeDirs.back() == "/opt/host-extra");
-
     fs::remove_all(root);
 }
 
@@ -676,25 +675,15 @@ void configurationIds() {
     build.sharedLibrarySuffix = ".dylib";
     ScriptEnvironment env;
     env.build = build;
-    env.capabilities = {false, false};
     const auto id = configurationId(env);
     CHECK(id == configurationId(env));
-
-    ScriptEnvironment withOpenCv = env;
-    withOpenCv.capabilities.hasOpenCv = true;
-    CHECK(configurationId(withOpenCv).value != id.value);
-
-    ScriptEnvironment withPcl = env;
-    withPcl.capabilities.hasPcl = true;
-    CHECK(configurationId(withPcl).value != id.value);
-    CHECK(configurationId(withPcl).value != configurationId(withOpenCv).value);
 
     ScriptEnvironment otherCompiler = env;
     otherCompiler.build.compilerPath = "/usr/bin/g++";
     CHECK(configurationId(otherCompiler).value != id.value);
 }
 
-void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
+void compileAndLoad(const std::string& tag,
                     const std::vector<engine::Library>& libraries,
                     const std::string& scriptText) {
     const fs::path dir = unicodeTempDir(tag.c_str());
@@ -710,7 +699,6 @@ void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
     build.libraries = libraries;
     ScriptEnvironment env;
     env.build = build;
-    env.capabilities = capabilities;
 
     std::string error;
     const std::string scratch = utf8Path(dir);
@@ -723,8 +711,8 @@ void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
     }
     CHECK(plan->configuration == configurationId(env));
     // prepareScriptBuild wrote the unified source the generator produces.
-    const GeneratedSource generated = generateUnifiedSource(
-        capabilities, scriptText, parseParameters(scriptText));
+    const GeneratedSource generated = generateUnifiedSource(scriptText, parseParameters(scriptText));
+    checkNoLibraryHelpers(generated.text, tag);
     checkBytesEqual(tag + " written source", generated.text,
                     readFile(scratch + "/" + kUnifiedSourceFileName));
 
@@ -744,13 +732,19 @@ void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
     LibraryHandle library = loadLibrary(outcome.libraryPath);
     CHECK(library.handle != nullptr);
     if (library.handle) {
-        using AbiVersionFn = int (*)();
-        const auto abiVersion = reinterpret_cast<AbiVersionFn>(
-            lookupSymbol(library, "playground_script_abi_version"));
-        CHECK(abiVersion != nullptr);
-        if (abiVersion) {
-            CHECK(abiVersion() == kScriptAbiVersion);
+        using StringFn = const char* (*)();
+        const auto version = reinterpret_cast<StringFn>(lookupSymbol(library, kVersionSymbolName));
+        CHECK(version != nullptr);
+        if (version) {
+            CHECK(std::string(version()) == builder::kVersion);
         }
+        const auto identity = reinterpret_cast<StringFn>(lookupSymbol(library, kBuildIdentitySymbolName));
+        CHECK(identity != nullptr);
+        if (identity) {
+            CHECK(std::string(identity()) == builder::kBuildIdentity);
+        }
+        // The integer ABI export is gone.
+        CHECK(lookupSymbol(library, "playground_script_abi_version") == nullptr);
         CHECK(lookupSymbol(library, kProcessSymbolName) != nullptr);
         CHECK(lookupSymbol(library, "initialize_script") != nullptr);
         CHECK(lookupSymbol(library, "release_script") != nullptr);
@@ -760,60 +754,6 @@ void compileAndLoad(const std::string& tag, const Capabilities& capabilities,
     fs::remove_all(dir);
 }
 
-#if !defined(_WIN32)
-// Probes a system OpenCV/PCL install for the compile combos this machine
-// supports. Returns false (combo skipped) when headers or libraries are
-// absent.
-bool probeSystemLibrary(const std::vector<std::string>& includeRoots,
-                        const std::string& header,
-                        const std::vector<std::string>& libDirs,
-                        const std::string& coreLibrary,
-                        engine::Library* library) {
-    std::string includeRoot;
-    for (const std::string& root : includeRoots) {
-        if (regularFileExists(fs::path(root) / header)) {
-            includeRoot = root;
-            break;
-        }
-    }
-    if (includeRoot.empty()) {
-        return false;
-    }
-    std::string libDir;
-    for (const std::string& dir : libDirs) {
-        if (anyFileWithPrefix(fs::path(dir), "lib" + coreLibrary + ".")) {
-            libDir = dir;
-            break;
-        }
-    }
-    if (libDir.empty()) {
-        return false;
-    }
-    library->id = "Probe" + coreLibrary;
-    library->includeDir = includeRoot;
-    library->libraryDir = libDir;
-    library->available = true;
-    library->libraries = {coreLibrary};
-    for (const char* extra : {"imgproc", "kdtree", "octree", "search", "features", "sample_consensus", "filters", "common"}) {
-        const std::string name = std::string("opencv_") + extra;
-        if (name == coreLibrary) {
-            continue;
-        }
-        if (anyFileWithPrefix(fs::path(libDir), "lib" + name + ".")) {
-            library->libraries.push_back(name);
-        }
-        const std::string pclName = std::string("pcl_") + extra;
-        if (pclName == coreLibrary) {
-            continue;
-        }
-        if (anyFileWithPrefix(fs::path(libDir), "lib" + pclName + ".")) {
-            library->libraries.push_back(pclName);
-        }
-    }
-    return true;
-}
-#endif
-
 void realCompiles() {
     const std::string script =
         "int gain = 5; // @interactive-range(0, 10)\n"
@@ -821,37 +761,9 @@ void realCompiles() {
         "if (img.isValid()) {\n"
         "    show(img);\n"
         "}\n";
-    compileAndLoad("script-none", {false, false}, {}, script);
+    compileAndLoad("script-none", {}, script);
     // The lifecycle template exercises the coroutine path on the host toolchain.
-    compileAndLoad("script-lifecycle", {false, false}, {}, document::defaultTemplate());
-
-#if !defined(_WIN32)
-    engine::Library openCvLibrary;
-    engine::Library pclLibrary;
-    const bool hasOpenCv = probeSystemLibrary(
-        {"/opt/homebrew/include/opencv5", "/opt/homebrew/include", "/usr/local/include", "/usr/include"},
-        "opencv2/opencv.hpp",
-        {"/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"},
-        "opencv_core", &openCvLibrary);
-    const bool hasPcl = probeSystemLibrary(
-        {"/opt/homebrew/include", "/usr/local/include", "/usr/include"},
-        "pcl/point_cloud.h",
-        {"/opt/homebrew/lib", "/usr/local/lib", "/usr/lib"},
-        "pcl_common", &pclLibrary);
-    if (hasOpenCv) {
-        compileAndLoad("script-opencv", {true, false}, {openCvLibrary}, script);
-    } else {
-        std::fprintf(stderr, "skip compile script-opencv: OpenCV headers/libraries not found\n");
-    }
-    if (hasPcl) {
-        compileAndLoad("script-pcl", {false, true}, {pclLibrary}, script);
-    } else {
-        std::fprintf(stderr, "skip compile script-pcl: PCL headers/libraries not found\n");
-    }
-    if (hasOpenCv && hasPcl) {
-        compileAndLoad("script-both", {true, true}, {openCvLibrary, pclLibrary}, script);
-    }
-#endif
+    compileAndLoad("script-lifecycle", {}, document::defaultTemplate());
 }
 
 
@@ -1147,7 +1059,6 @@ void buildScriptToolchainUnavailable() {
     environment.build.compilerPath = utf8Path(dir / "missing-compiler.exe");
     environment.build.compilerId = "Clang";
     environment.build.sharedLibrarySuffix = ".dll";
-    environment.capabilities = Capabilities{false, false};
 
     ScriptBuildRequest request;
     request.id = contracts::BuildId{47};
@@ -1177,7 +1088,7 @@ void buildScriptToolchainUnavailable() {
 void numbersIgnoreCLocale() {
     const std::string source = "double gain = 0.5; // @interactive-range(0.25, 1.5)\n";
     const auto expectedParams = parseParameters(source);
-    const std::string expectedText = generateUnifiedSource(Capabilities{}, source, expectedParams).text;
+    const std::string expectedText = generateUnifiedSource(source, expectedParams).text;
     const char* candidates[] = {"de_DE.UTF-8", "de_DE.utf8", "de_DE", "German_Germany.1252", "de-DE"};
     const char* active = nullptr;
     for (const char* name : candidates) {
@@ -1194,81 +1105,20 @@ void numbersIgnoreCLocale() {
         CHECK(params[0].minValue == 0.25);
         CHECK(params[0].maxValue == 1.5);
     }
-    CHECK(generateUnifiedSource(Capabilities{}, source, params).text == expectedText);
+    CHECK(generateUnifiedSource(source, params).text == expectedText);
     std::setlocale(LC_NUMERIC, "C");
 }
 
 
-// #1059 acceptance: '.' -> '->' and '->' -> '.' for a declared cv::Mat and
-// cv::Mat*, no correction when the kind is unknown.
-void memberAccessCorrection() {
-    using builder::engine::MemberAccessKind;
-    auto kindAt = [](const std::string& text, const char* name) {
-        return memberAccessKind(text, name, text.size());
-    };
-    // Declaration forms.
-    CHECK(kindAt("cv::Mat img;\n", "img") == MemberAccessKind::Value);
-    CHECK(kindAt("cv::Mat img = imread(path);\n", "img") == MemberAccessKind::Value);
-    CHECK(kindAt("const cv::Mat& ref = img;\n", "ref") == MemberAccessKind::Value);
-    CHECK(kindAt("cv::Mat* ptr = &img;\n", "ptr") == MemberAccessKind::Pointer);
-    CHECK(kindAt("cv::Mat *ptr2;\n", "ptr2") == MemberAccessKind::Pointer);
-    CHECK(kindAt("const cv::Mat* cptr = nullptr;\n", "cptr") == MemberAccessKind::Pointer);
-    CHECK(kindAt("void f(cv::Mat* out, cv::Mat in) {\n", "out") == MemberAccessKind::Pointer);
-    CHECK(kindAt("void f(cv::Mat* out, cv::Mat in) {\n", "in") == MemberAccessKind::Value);
-    // The last declaration wins.
-    CHECK(kindAt("cv::Mat m;\n{ cv::Mat* m = nullptr;\n", "m") == MemberAccessKind::Pointer);
-    // Unknown: undeclared, other types, ambiguous declarators, look-alike types.
-    CHECK(kindAt("auto img = get().image();\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("Image img;\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Mat* a, b;\n", "b") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Mat* a, b;\n", "a") == MemberAccessKind::Unknown);
-    CHECK(kindAt("mycv::Mat img;\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Matrix img;\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Mat imgs;\n", "img") == MemberAccessKind::Unknown);
-    // Declarations in comments or strings do not count; typing inside them
-    // never corrects; declarations after the caret are not seen.
-    CHECK(kindAt("// cv::Mat* img;\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("/* cv::Mat* img; */\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("auto s = \"cv::Mat* img;\";\n", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Mat* img;\n// img", "img") == MemberAccessKind::Unknown);
-    CHECK(kindAt("cv::Mat* img;\nauto s = \"img", "img") == MemberAccessKind::Unknown);
-    {
-        const std::string text = "x = img\ncv::Mat* img;\n";
-        CHECK(memberAccessKind(text, "img", text.find("\n")) == MemberAccessKind::Unknown);
-    }
-    // Korean/emoji before the declaration do not matter.
-    CHECK(kindAt("// \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80\ncv::Mat* ptr;\n", "ptr") == MemberAccessKind::Pointer);
-    CHECK(dialect().memberAccessTypes == std::vector<std::string>{"cv::Mat"});
-
-    // End to end through the native document command.
-    const auto resolver = memberAccessResolver();
-    auto typeAtEnd = [&](const std::string& text, char typed, bool* corrected) {
-        builder::engine::Document doc(builder::engine::DocumentId{1}, text);
-        const std::size_t end = text.size();
-        const auto r = doc.cmdMemberAccess(doc.version(), builder::engine::Selection{end, end}, typed, resolver, corrected);
-        CHECK(r.isOk());
-        return std::string(doc.textView());
-    };
-    bool corrected = false;
-    const std::string decl = "cv::Mat img;\ncv::Mat* ptr = &img;\n";
-    CHECK(typeAtEnd(decl + "ptr", '.', &corrected) == decl + "ptr->" && corrected);
-    CHECK(typeAtEnd(decl + "img-", '>', &corrected) == decl + "img." && corrected);
-    CHECK(typeAtEnd(decl + "img", '.', &corrected) == decl + "img." && !corrected);
-    CHECK(typeAtEnd(decl + "ptr-", '>', &corrected) == decl + "ptr->" && !corrected);
-    CHECK(typeAtEnd(decl + "other", '.', &corrected) == decl + "other." && !corrected);
-    CHECK(typeAtEnd(decl + "other-", '>', &corrected) == decl + "other->" && !corrected);
-}
-
 int main() {
     numbersIgnoreCLocale();
-    memberAccessCorrection();
     generatedSourceGoldens();
     catalogGoldens();
     generatedSymbolGoldens();
     buildLogGoldens();
     documentGoldens();
     analysisBuilderMatchesGenerator();
-    capabilityDetection();
+    scriptEnvironmentDetection();
     configurationIds();
     realCompiles();
     buildScriptSucceeded();

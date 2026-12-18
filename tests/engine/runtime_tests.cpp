@@ -35,6 +35,9 @@ namespace fs = std::filesystem;
 #ifndef BUILDER_ENGINE_SOURCE_DIR
 #define BUILDER_ENGINE_SOURCE_DIR "."
 #endif
+#ifndef BUILDER_ENGINE_GENERATED_INCLUDE_DIR
+#define BUILDER_ENGINE_GENERATED_INCLUDE_DIR "."
+#endif
 
 namespace {
 
@@ -93,8 +96,11 @@ using namespace builder::script;
 #if defined(FIXTURE_WITH_DEP)
 extern "C" int fixture_dep_value();
 #endif
-#ifndef FIXTURE_ABI_VALUE
-#define FIXTURE_ABI_VALUE 7
+#ifndef FIXTURE_VERSION_VALUE
+#define FIXTURE_VERSION_VALUE "0.0.0"
+#endif
+#ifndef FIXTURE_IDENTITY_VALUE
+#define FIXTURE_IDENTITY_VALUE "0.0.0+fixture"
 #endif
 
 #if defined(_WIN32)
@@ -165,8 +171,9 @@ extern "C" {
 
 FIXTURE_EXPORT int playgroundDynamicLoaderFixtureValue() { return 42; }
 
-#ifndef FIXTURE_NO_ABI
-FIXTURE_EXPORT int playground_script_abi_version() { return FIXTURE_ABI_VALUE; }
+FIXTURE_EXPORT const char* builder_engine_version() { return FIXTURE_VERSION_VALUE; }
+#ifndef FIXTURE_NO_IDENTITY
+FIXTURE_EXPORT const char* builder_engine_build_identity() { return FIXTURE_IDENTITY_VALUE; }
 #endif
 
 FIXTURE_EXPORT void set_script_log_callback(LogCallback callback, void* userData) {
@@ -446,8 +453,8 @@ struct FixtureBuild {
     std::string reason;
     fs::path dir;
     std::string libPath;
-    std::string abi6Path;
-    std::string noAbiPath;
+    std::string mismatchIdentityPath;
+    std::string noIdentityPath;
     std::string depMainPath;
     std::string depDirUtf8;
     std::string depReason;  // set when the dependency case cannot run
@@ -478,7 +485,8 @@ std::optional<std::string> compileFixture(const fs::path& dir, const std::string
     engine::CompileRequest request;
     request.scratchDir = utf8Path(dir);
     request.sourceFileName = sourceName;
-    request.extraIncludeDirs = {std::string(BUILDER_ENGINE_SOURCE_DIR) + "/src/engine/include"};
+    request.extraIncludeDirs = {std::string(BUILDER_ENGINE_SOURCE_DIR) + "/src/engine/include",
+                                std::string(BUILDER_ENGINE_GENERATED_INCLUDE_DIR)};
     std::string error;
     std::optional<engine::CompilePlan> plan = engine::prepareCompile(env, request, &error);
     CHECK(plan.has_value());
@@ -510,29 +518,38 @@ bool ensureFixtures() {
     build.attempted = true;
     build.dir = unicodeTempDir("runtime-fixture");
 
-    build.libPath = compileFixture(build.dir, "fixture.cpp", kFixtureSource, {}, &build.reason)
+    const auto planIsMsvc = [](const engine::CompilePlan& plan) {
+        return plan.compilerPath.find("cl.exe") != std::string::npos
+            || plan.compilerPath.find("clang-cl") != std::string::npos;
+    };
+    const auto versionIdentityDefines = [&planIsMsvc](const std::string& version, const std::string& identity) {
+        return [&planIsMsvc, version, identity](engine::CompilePlan& plan) {
+            insertDefine(plan, "FIXTURE_VERSION_VALUE=\"" + version + "\"", planIsMsvc(plan));
+            insertDefine(plan, "FIXTURE_IDENTITY_VALUE=\"" + identity + "\"", planIsMsvc(plan));
+        };
+    };
+
+    build.libPath = compileFixture(build.dir, "fixture.cpp", kFixtureSource,
+                                   versionIdentityDefines(builder::kVersion, builder::kBuildIdentity),
+                                   &build.reason)
                         .value_or("");
     if (build.libPath.empty()) return false;
 
-    build.abi6Path = compileFixture(build.dir, "fixture_abi6.cpp", kFixtureSource,
-                                    [](engine::CompilePlan& plan) {
-                                        const bool msvc = plan.compilerPath.find("cl.exe") != std::string::npos
-                                            || plan.compilerPath.find("clang-cl") != std::string::npos;
-                                        insertDefine(plan, "FIXTURE_ABI_VALUE=6", msvc);
-                                    },
-                                    &build.reason)
-                         .value_or("");
-    if (build.abi6Path.empty()) return false;
+    build.mismatchIdentityPath = compileFixture(build.dir, "fixture_mismatch.cpp", kFixtureSource,
+                                                versionIdentityDefines("0.0.9",
+                                                                       std::string(builder::kBuildIdentity) + "0"),
+                                                &build.reason)
+                                     .value_or("");
+    if (build.mismatchIdentityPath.empty()) return false;
 
-    build.noAbiPath = compileFixture(build.dir, "fixture_noabi.cpp", kFixtureSource,
-                                     [](engine::CompilePlan& plan) {
-                                         const bool msvc = plan.compilerPath.find("cl.exe") != std::string::npos
-                                             || plan.compilerPath.find("clang-cl") != std::string::npos;
-                                         insertDefine(plan, "FIXTURE_NO_ABI=1", msvc);
-                                     },
-                                     &build.reason)
-                          .value_or("");
-    if (build.noAbiPath.empty()) return false;
+    build.noIdentityPath = compileFixture(build.dir, "fixture_noidentity.cpp", kFixtureSource,
+                                          [&planIsMsvc, &versionIdentityDefines](engine::CompilePlan& plan) {
+                                              versionIdentityDefines(builder::kVersion, builder::kBuildIdentity)(plan);
+                                              insertDefine(plan, "FIXTURE_NO_IDENTITY=1", planIsMsvc(plan));
+                                          },
+                                          &build.reason)
+                               .value_or("");
+    if (build.noIdentityPath.empty()) return false;
 
     // Dependency library in a Korean subdirectory, then the main fixture
     // linked against it. The main library lives in the (already Unicode)
@@ -582,7 +599,8 @@ bool ensureFixtures() {
     if (build.depReason.empty()) {
         const std::string depDirUtf8 = build.depDirUtf8;
         build.depMainPath = compileFixture(build.dir, "fixture_dep.cpp", kFixtureSource,
-                                           [depDirUtf8, &env](engine::CompilePlan& plan) {
+                                           [depDirUtf8, &env, &versionIdentityDefines](engine::CompilePlan& plan) {
+                                               versionIdentityDefines(builder::kVersion, builder::kBuildIdentity)(plan);
                                                insertDefine(plan, "FIXTURE_WITH_DEP=1", env.isMsvc());
                                                if (env.isMsvc()) {
                                                    for (std::size_t i = 0; i < plan.arguments.size(); ++i) {
@@ -840,9 +858,52 @@ void runtimeValueTypes() {
     CHECK(std::string(processFailureCodeName(ProcessFailureCode::RuntimeFailed)) == "runtime-failed");
     CHECK(std::string(processFailureCodeName(ProcessFailureCode::OutputRefused)) == "output-refused");
 
-    // ABI constants.
-    CHECK(kScriptAbiVersion == 7);
+    // Version, build identity and export-name constants.
+    CHECK(isCompatible(builder::kVersion, builder::kBuildIdentity,
+                       builder::kVersion, builder::kBuildIdentity));
     CHECK(std::string(kProcessSymbolName) == "process_frame");
+    CHECK(std::string(kVersionSymbolName) == "builder_engine_version");
+    CHECK(std::string(kBuildIdentitySymbolName) == "builder_engine_build_identity");
+}
+
+// The load-compatibility rule, exercised directly because this runtime is
+// itself pre-1.0 (0.x): the >= 1 branches cannot be reached through a real
+// fixture load here and are covered by this table instead.
+void compatibilityPredicate() {
+    // Pre-1.0 runtime: only an exact build-identity match loads.
+    CHECK(isCompatible("0.1.0", "0.1.0+g111111111111", "0.1.0", "0.1.0+g111111111111"));
+    CHECK(isCompatible("0.0.0", "0.0.0", "0.0.0", "0.0.0"));
+    CHECK(!isCompatible("0.1.0", "0.1.0+g111111111111", "0.1.0", "0.1.0+g222222222222"));
+    CHECK(!isCompatible("0.1.0", "0.1.0+g111111111111-dirty", "0.1.0", "0.1.0+g111111111111"));
+    CHECK(!isCompatible("0.2.0", "0.2.0+g111111111111", "0.1.0", "0.1.0+g111111111111"));
+    CHECK(!isCompatible("0.1.0", "0.1.0+g111111111111", "0.2.0", "0.2.0+g111111111111"));
+
+    // Runtime major >= 1: same major, library minor not newer; patch and
+    // build identity are ignored.
+    CHECK(isCompatible("1.0.0", "1.0.0+gabc", "1.2.0", "1.2.0+gxyz"));
+    CHECK(isCompatible("1.2.9", "library-build", "1.2.0", "runtime-build"));
+    CHECK(isCompatible("1.2.0", "1.2.0", "1.2.0", "1.2.0"));
+    CHECK(isCompatible("3.1.0", "a", "3.5.2", "b"));
+    CHECK(isCompatible("1.9.9", "x", "1.9.0", "y"));
+    CHECK(!isCompatible("1.3.0", "1.3.0", "1.2.0", "1.2.0")); // newer minor
+    CHECK(!isCompatible("1.3.0", "1.3.0+g111", "1.2.9", "1.2.9+g111")); // newer minor, same patch family
+    CHECK(!isCompatible("2.0.0", "2.0.0", "1.9.0", "1.9.0")); // newer major
+    CHECK(!isCompatible("2.1.0", "2.1.0", "1.2.0", "1.2.0")); // other major, older minor number
+    CHECK(!isCompatible("0.9.0", "0.9.0", "1.0.0", "1.0.0")); // older major
+
+    // Missing or malformed versions and identities never load.
+    CHECK(!isCompatible("", "", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1.2", "1.2", "1.2.0", "1.2.0"));
+    CHECK(!isCompatible("1.2.3.4", "1.2.3.4", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("v1.2.3", "v1.2.3", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1.2.x", "1.2.x", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1..3", "1..3", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("-1.2.3", "-1.2.3", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1.2.3 ", "1.2.3", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1.2.3", "", "1.2.3", "1.2.3"));
+    CHECK(!isCompatible("1.2.3", "1.2.3", "1.2", "1.2"));
+    CHECK(!isCompatible("1.2.3", "1.2.3", "", ""));
+    CHECK(!isCompatible("99999999999999999999.0.0", "x", "1.0.0", "y"));
 }
 
 // ---------------------------------------------------------------------------
@@ -921,8 +982,8 @@ void fixtureLifecycle() {
     }
 }
 
-void transactionalLoadAndAbi() {
-    if (!fixturesUsable("transactionalLoadAndAbi")) return;
+void transactionalLoadAndCompatibility() {
+    if (!fixturesUsable("transactionalLoadAndCompatibility")) return;
     const std::string& lib = fixtureBuild().libPath;
     const fs::path dir = fixtureBuild().dir;
 
@@ -962,11 +1023,14 @@ void transactionalLoadAndAbi() {
     const fs::path invalidPath = dir / "invalid_lib.bin";
     writeFile(invalidPath, "not a dynamic library");
     CHECK(!runtime.loadLibrary(utf8Path(invalidPath), {}, "process_frame", {}, &error));
-    // ABI version mismatch and missing ABI export.
-    CHECK(!runtime.loadLibrary(fixtureBuild().abi6Path, {}, "process_frame", {}, &error));
-    CHECK(error.find("Unsupported generated script ABI version 6; expected 7.") != std::string::npos);
-    CHECK(!runtime.loadLibrary(fixtureBuild().noAbiPath, {}, "process_frame", {}, &error));
-    CHECK(error.find("does not export playground_script_abi_version") != std::string::npos);
+    // Build-identity mismatch and missing identity export.
+    CHECK(!runtime.loadLibrary(fixtureBuild().mismatchIdentityPath, {}, "process_frame", {}, &error));
+    CHECK(error.find("Incompatible generated library") != std::string::npos);
+    CHECK(error.find("library version '0.0.9'") != std::string::npos);
+    CHECK(error.find(std::string(builder::kBuildIdentity) + "0") != std::string::npos);
+    CHECK(error.find(std::string(builder::kBuildIdentity)) != std::string::npos);
+    CHECK(!runtime.loadLibrary(fixtureBuild().noIdentityPath, {}, "process_frame", {}, &error));
+    CHECK(error.find("does not export builder_engine_build_identity") != std::string::npos);
 
     // Every failed load above kept the previous library active.
     CHECK(runtime.isLoaded());
@@ -1899,7 +1963,8 @@ int main() {
     destinationValidation();
     runtimeValueTypes();
     fixtureLifecycle();
-    transactionalLoadAndAbi();
+    compatibilityPredicate();
+    transactionalLoadAndCompatibility();
     failedInvocationsPublishNothing();
     malformedPayloadsRejected();
     namedWindowAndTypedOutputs();

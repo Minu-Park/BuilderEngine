@@ -16,4 +16,5 @@
 #include "builder/script/language.hpp"
 #include "builder/script/output_destination.hpp"
 #include "builder/script/runtime.hpp"
+#include "builder/version.hpp"
 int main() { return 0; }

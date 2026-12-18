@@ -42,7 +42,7 @@ builder::engine::LanguageService::Options makeOptions(const QString& scratchDir)
     builder::engine::LanguageService::Options options;
     options.environment = environment.build;
     options.scratchDir = scratchDir.toStdString();
-    options.documentBuilder = builder::script::analysisDocumentBuilder(environment.capabilities);
+    options.documentBuilder = builder::script::analysisDocumentBuilder();
     options.completionFilter = builder::script::analysisCompletionFilter();
     return options;
 }

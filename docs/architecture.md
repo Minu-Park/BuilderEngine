@@ -20,19 +20,29 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_runtime` | Object library: generated-library loader, script ABI v7 invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`) | None | Inside `BuilderEngine::Runtime` |
+| `builder_engine_script` | Object library: script document format, `@interactive` parameters, catalog/dialect, wrapper codegen, build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_runtime` | Object library: generated-library loader and invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`, generated `builder/version.hpp`) | None | Inside `BuilderEngine::Runtime` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a`; links `BuilderEngine::Runtime` PUBLIC (the runtime objects exist only in the Runtime archive) | Qt Core as a link-only dependency | Yes |
 | `BuilderEngine::Editor` | Static library `libBuilderEditor.a` and the `Builder.Editor 1.0` static QML module (BuilderEditor); built only with `BUILDER_ENGINE_BUILD_EDITOR=ON` | Qt Gui, Qml, Quick | Not yet |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
-| `script-editor-host` | Opt-in Widgets host example mounting `ScriptEditorView` (MDI, dialogs, background toolchain/clangd); built only with `BUILDER_ENGINE_BUILD_EDITOR` + `BUILDER_ENGINE_BUILD_EXAMPLES` | Qt Widgets, QuickWidgets | No |
+| `BuilderEngineScriptEditorHost` | Opt-in Widgets host example mounting `ScriptEditorView` (MDI, dialogs, background toolchain/clangd); built only with `BUILDER_ENGINE_BUILD_EDITOR` + `BUILDER_ENGINE_BUILD_EXAMPLES` | Qt Widgets, QuickWidgets | No |
 
 Public headers (`builder/contracts/*`, `builder/engine/*`) include no Qt
 header. Consumers compile against them without a Qt include directory. The
 installed package still needs Qt Core at link time, because the platform layer
 uses `QProcess` and Qt JSON.
+
+Embedding with `add_subdirectory`: every target and ctest name is
+BuilderEngine-prefixed (`BuilderEngineDocumentTests` and so on), so a
+parent build cannot collide with them. `BUILDER_ENGINE_BUILD_LEGACY` and
+`BUILDER_ENGINE_BUILD_EXAMPLES` default OFF;
+`BUILDER_ENGINE_BUILD_TESTS` may be set ON by the parent. The
+`BuilderEngineParentProject` test configures a throwaway parent that
+add_subdirectory()s this project with tests ON next to its own
+`document_tests` target and verifies configure, build and ctest
+discovery.
 
 ## Enforced rules
 
@@ -48,11 +58,11 @@ link closure once all targets exist and fails configuration on a violation.
 
 The tests check each rule:
 
-- `policy_headers_qt_free` compiles every public and platform header with no Qt on the include path.
-- `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts, the document core, the script core (`src/engine/script`) and the runtime (`src/engine/runtime`).
-- `policy_rejects_runtime_qt_link` configures a project that links `Qt6::Core` into `BuilderEngine::Runtime` and expects the policy error.
-- `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error. With the editor enabled, `policy_rejects_editor_widgets` and `policy_rejects_editor_sdk_link` do the same for `Qt6::Widgets` and `Playground::UIQml` linked into the editor.
-- `installed_consumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
+- `BuilderEnginePolicyHeadersQtFree` compiles every public and platform header with no Qt on the include path.
+- `BuilderEnginePolicySourcesQtFree` rejects Qt includes and Qt macros in the contracts, the document core, the script core (`src/engine/script`) and the runtime (`src/engine/runtime`).
+- `BuilderEnginePolicyRejectsRuntimeQtLink` configures a project that links `Qt6::Core` into `BuilderEngine::Runtime` and expects the policy error.
+- `BuilderEnginePolicyRejectsGuiLink` configures a project that links `Qt6::Gui` into the Engine and expects the policy error. With the editor enabled, `BuilderEnginePolicyRejectsEditorWidgets` and `BuilderEnginePolicyRejectsEditorSdkLink` do the same for `Qt6::Widgets` and `Playground::UIQml` linked into the editor.
+- `BuilderEngineInstalledConsumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
 
 ## Toolchain
 
@@ -72,10 +82,11 @@ Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
 `vswhere`, compiler) and must run on a worker thread, never a UI thread.
 
-Settings compatibility: persistence uses the legacy CodeEditor INI keys
-(`CodeEditor/Libraries/List`, `CodeEditor/Libraries/<id>/...`,
-`CodeEditor/LastBrowseDirectory`, same `;`/`|` separators), so an existing
-host settings file is shared with the legacy registry without migration.
+Settings keys: persistence uses the BuilderEngine INI keys
+(`BuilderEngine/Libraries/List`, `BuilderEngine/Libraries/<id>/...`,
+`BuilderEngine/LastBrowseDirectory`, same `;`/`|` separators). The legacy
+CodeEditor keys are neither read nor migrated; before 1.0 there are no
+legacy compatibility paths.
 
 ## Language service
 
@@ -155,8 +166,10 @@ dependency policy. It uses only the public toolchain API
 (`detectBuildEnvironment`, `prepareCompile`, `environmentFingerprint`):
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
-registry. `configurationId` is `environmentFingerprint` salted with the
-script ABI version (7) and the OpenCV/PCL capabilities.
+registry. `configurationId` is `environmentFingerprint` salted with the full
+build identity (`builder::kBuildIdentity`), so any BuilderEngine change
+rebuilds cached scripts; load-time compatibility is separate (see
+[Script runtime](#script-runtime)).
 
 Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
 open script documents, the selection, file persistence and build state,
@@ -212,11 +225,12 @@ by goldens recorded from the original PG code:
   normal build) that compiles the original PG sources plus the legacy
   CodeEditor and writes `tests/script/golden/`; regeneration commands are
   in `tests/script/golden/README.md`.
-- `script_tests` compares the implementation byte-for-byte with every
-  golden and compiles the generated source for each capability combo the
-  machine supports (probed OpenCV/PCL installs; at least none) into a
-  shared library in a Unicode scratch directory, checking the exported
-  ABI v7 symbols.
+- `BuilderEngineScriptTests` compares the implementation byte-for-byte with every
+  golden and compiles the generated source into a shared library in a
+  Unicode scratch directory, checking the exported version and
+  build-identity symbols. The
+  generated source carries no built-in library helper families: users
+  register any library themselves and convert to the native types.
 
 ## Script runtime
 
@@ -235,20 +249,44 @@ links or includes the document, script-language/build, platform (Qt
 Core) or editor code; `BuilderEngine::Runtime` links only
 `BuilderEngine::Contracts`, Threads and `${CMAKE_DL_LIBS}`, and
 `BuilderEngine::Engine` exposes it by linking the Runtime target
-PUBLIC (its objects exist once, in the Runtime archive). The ABI
-constants live in `builder/script/abi.hpp` so this header includes no
-build/language/toolchain declaration.
+PUBLIC (its objects exist once, in the Runtime archive). The exported
+symbol names live in `builder/script/abi.hpp` and the version/build
+identity values in the generated `builder/version.hpp`, so this header
+includes no build/language/toolchain declaration and the Runtime target
+links no script codegen or build objects.
 
 Ownership and failure semantics (unchanged from Playground):
 
 - `loadLibrary` is transactional: the candidate library is mapped,
-  its process symbol resolved, and its ABI version exactly matched
-  (7) before the previous library is released. A failed load —
-  missing file, missing symbol, missing/mismatched
-  `playground_script_abi_version` — leaves the previous library,
-  parameters and lifecycle untouched and reports the reason in
-  `error` (UTF-8). On success, parameter values carry over by name
-  from the previous specs; new names start at their defaults.
+  its process symbol resolved, and its exported version
+  (`builder_engine_version`) and build identity
+  (`builder_engine_build_identity`) checked with
+  `builder::script::isCompatible` against the Runtime's compiled-in
+  `builder::kVersion` / `builder::kBuildIdentity` before the previous
+  library is released. A failed load — missing file, missing symbol,
+  missing export, malformed version, or an incompatible
+  version/identity — leaves the previous library, parameters and
+  lifecycle untouched and reports the reason in `error` (UTF-8),
+  naming both the library's and the runtime's version and identity
+  for an incompatibility. On success, parameter values carry over by
+  name from the previous specs; new names start at their defaults.
+
+Version compatibility contract: the version is the release version
+(the CMake `project(BuilderEngine VERSION ...)`, released as the
+matching `vX.Y.Z` git tag) and the build identity is that version plus
+the configure-time source commit (`0.1.0+g<12-hex>`, `-dirty` for a
+dirty tree) or the plain version outside a git checkout. Before 1.0.0
+a runtime accepts only a library whose build identity matches its own
+exactly. From 1.0.0 onward, within one major the generated-wrapper /
+Runtime interface may change only additively: exported symbols, the
+field order and types of the shared view structs, the callback table
+and failure semantics. A new minor may add optional exports that older
+libraries lack and the Runtime must tolerate their absence; patch
+releases change neither side. Any breaking change bumps the major,
+and such a library is then rejected by older-major runtimes. This
+contract governs loading an already-built library only:
+`configurationId` always salts with the full build identity, so the
+generator rebuilds after any BuilderEngine change.
   `initialize()` runs `@init`; a failure status or exception logs
   through the log callback, returns false, and `isLoaded()` stays
   false until a later successful load/initialize.
@@ -310,10 +348,12 @@ plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path
 conversion in both directions (never the ANSI code page). See `docs/provenance.md` for the recorded
 deviations (error texts are the OS loader's, not QLibrary's).
 
-`runtime_tests` builds real generated libraries through `buildScript`
-and a hand-written ABI fixture through the same toolchain path, then
-exercises the cases above; toolchain-dependent cases skip with a
-printed reason, pure value/validation cases always run.
+`BuilderEngineRuntimeTests` builds real generated libraries through `buildScript`
+and hand-written fixtures through the same toolchain path, then
+exercises the cases above plus a direct `isCompatible` table (the
+>= 1 branches are unreachable through a real load while the runtime
+itself is 0.x); toolchain-dependent cases skip with a printed reason,
+pure value/validation cases always run.
 
 ## BuilderEditor
 
@@ -352,18 +392,18 @@ static `Playground.UI` plugin and theme authority.
 
 | Test | Checks |
 | --- | --- |
-| `bridge_tests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
-| `work_counter_tests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
-| `theme_authority_tests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
-| `language_presentation_tests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
-| `assist_presentation_tests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
-| `bridge_attached_tests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
-| `script_editor_model_tests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
-| `build_client_tests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
-| `script_editor_view_tests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests, AI-prompt clipboard copy), the document combo (`*` marker, activation switching, delete enablement), page tabs, the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
-| `mount_tests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
-| `mount_tests_hidpi` | The same binary's HiDPI slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): `grabFramebuffer` is non-empty at the doubled pixel size and logical geometry is unchanged. The slot skips at DPR < 2 in the plain entry |
-| `editor_static_plugin_registration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
+| `BuilderEngineBridgeTests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
+| `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
+| `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
+| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
+| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
+| `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
+| `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
+| `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
+| `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests, AI-prompt clipboard copy), the document combo (`*` marker, activation switching, delete enablement), page tabs, the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
+| `BuilderEngineMountTests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
+| `BuilderEngineMountTestsHidpi` | The same binary's HiDPI slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): `grabFramebuffer` is non-empty at the doubled pixel size and logical geometry is unchanged. The slot skips at DPR < 2 in the plain entry |
+| `BuilderEngineEditorStaticPluginRegistration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
 
 ### Language presentation
 
@@ -521,26 +561,6 @@ rich text; clangd hover text (markdown or plain from the engine) renders
 through a documented minimal subset — code fences dropped, inline ``code``
 spans as `<tt>`, line breaks preserved, everything else escaped plain text.
 
-## Member-access correction
-
-`Document::cmdMemberAccess` types `.` or `>` with the `.`/`->` correction
-(Minu-Park/Playground#1059). For a caret right after a plain identifier, `.`
-becomes `->` when the resolver reports a pointer, and a `->` being completed
-becomes `.` when it reports a value; anything else is ordinary coalescible
-typing, and a correction is its own undo step. The document core holds no
-language knowledge: `builder::script::memberAccessResolver()` supplies it from
-the dialect's `memberAccessTypes` (`cv::Mat`). It scans the text before the
-caret once, without copying, skipping comments and literals, and takes the
-last `T name`, `const T& name` (value) or `T* name` (pointer) declaration.
-Anything it cannot classify, such as `T* a, b`, qualified or member names,
-and typing inside comments or strings, is left uncorrected. The editor
-bridge routes `.` and `>` keystrokes through `cmdMemberAccess` with a
-bridge-configurable resolver (default `builder::script::memberAccessResolver()`);
-after ordinary typed text has been inserted by the `TextEdit`, it queues
-`cmdMoveDirectiveIntoComment` once (as the legacy editor did at the end of
-`keyPressEvent`), so a completed directive token moves behind `//` as its
-own undo step after the typing step.
-
 ## Editing dialect and completion assistance
 
 `builder/engine/dialect.hpp` declares the host-supplied `EditingDialect`: block-marker
@@ -552,8 +572,7 @@ text nor history. Colors are not engine data: each `role` names a theme token
 the editor resolves. `builder::script::dialect().editing` supplies the
 Playground dialect (`@init`/`@endinit`, `@release`/`@endrelease`, the
 `@interactive` directive, the emphasized entry calls, and
-`noParameterCompletions()`); `memberAccessTypes` stays beside it for the
-member-access resolver.
+`noParameterCompletions()`).
 
 The document commands are dialect-driven, each as one undo step, and an
 unchanged outcome creates no undo step and does not bump the revision:
@@ -613,9 +632,8 @@ before, and `CodeHighlighter` passes that dialect to the tokenizer, coloring
 `EmphasizedCall` spans with the emphasized-call color. The completion popup,
 signature help and hover tooltips are presented as described under
 [Completion, signature help and hover](#completion-signature-help-and-hover);
-the local catalog and built-in help there follow the capabilities the host
-passes to `CodeDocumentBridge::setScriptCapabilities` (none by default, so
-the optional OpenCV/PCL entries appear only once the host supplies them).
+the local catalog and built-in help there are the fixed script catalog:
+there are no library-dependent entries.
 
 ### Host-owned documents, builds and the script editor model
 
@@ -690,11 +708,11 @@ host to present; dialogs themselves stay with the host (`requestOpen`,
 
 A Widgets host mounts `ScriptEditorView` as a `QQuickWidget` in
 `SizeRootObjectToView` mode (one per MDI subwindow is the reference
-composition proven by `mount_tests`; the runnable miniature is
+composition proven by `BuilderEngineMountTests`; the runnable miniature is
 `examples/script-editor-host`). The host installs the design system and
 links `Playground::UIQml` once, then owns the model, the dialogs and
 execution requests. Three focus/keyboard facts are part of the mount
-contract, all verified by `mount_tests` offscreen:
+contract, all verified by `BuilderEngineMountTests` offscreen:
 
 - **Initial focus delegates to the code surface.** `ScriptEditorView` is
   a `FocusScope` with `focus: true` chaining to the embedded
@@ -709,7 +727,7 @@ contract, all verified by `mount_tests` offscreen:
   key to the `TextEdit`, whose `Keys` handler indents/outdents. The host
   therefore forwards Tab/Backtab to the QQuick window while the code
   surface is the active focus item (a 15-line `event()` override in both
-  `mount_tests` and the example). Outside the code surface the widget's
+  `BuilderEngineMountTests` and the example). Outside the code surface the widget's
   traversal runs: Tab walks the QML controls (AI prompt, load toggle,
   limits, page tabs, document combo, new/load/save, splitter) and ends
   at the editor. From inside, Tab/Backtab stay indent/outdent by owner
