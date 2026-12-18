@@ -5,7 +5,7 @@
 // canonical-path ownership, dependency-directory preparation (PATH on
 // every platform, persistent AddDllDirectory registrations on Windows),
 // and serialized setup. The mapping itself is dlopen/dlsym/dlclose on
-// POSIX and LoadLibraryExW/GetProcAddress/FreeLibrary on Windows.
+// POSIX and LoadLibraryW/GetProcAddress/FreeLibrary on Windows.
 
 #include <memory>
 #include <mutex>

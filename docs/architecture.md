@@ -305,9 +305,9 @@ prepends existing dependency directories to `PATH` under a lock on
 every platform, and on Windows registers them persistently with
 `AddDllDirectory` (with `SetDefaultDllDirectories` configured once).
 Mapping is `dlopen`/`dlsym`/`dlclose` (`RTLD_LAZY|RTLD_LOCAL`) on
-POSIX and `LoadLibraryExW` with the default/user/dll-load-dir search
-flags plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to
-wide path conversion. See `docs/provenance.md` for the recorded
+POSIX and plain `LoadLibraryW` (the process search order, as QLibrary)
+plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path
+conversion in both directions (never the ANSI code page). See `docs/provenance.md` for the recorded
 deviations (error texts are the OS loader's, not QLibrary's).
 
 `runtime_tests` builds real generated libraries through `buildScript`

@@ -83,6 +83,12 @@ fs::path pathFromUtf8(const std::string& utf8) {
     return fs::path(utf8ToWide(utf8));
 }
 
+// path::string() converts through the ANSI code page on Windows, which
+// throws or mangles non-ANSI names; go through the wide form instead.
+std::string pathToUtf8(const fs::path& path) {
+    return wideToUtf8(path.wstring());
+}
+
 // Native ('\') separators in a UTF-8 path string.
 std::string toNativeSeparators(const std::string& utf8) {
     std::string native = utf8;
@@ -119,6 +125,10 @@ fs::path pathFromUtf8(const std::string& utf8) {
     return fs::path(utf8);
 }
 
+std::string pathToUtf8(const fs::path& path) {
+    return path.string();
+}
+
 std::string foldCase(const std::string& utf8) {
     std::string folded = utf8;
     for (char& ch : folded) {
@@ -136,7 +146,7 @@ std::string cleanAbsolutePath(const std::string& path) {
     const fs::path absolute = fs::absolute(pathFromUtf8(path), ec);
     if (ec) return path;
     const fs::path cleaned = fs::weakly_canonical(absolute, ec);
-    return ec ? absolute.string() : cleaned.string();
+    return ec ? pathToUtf8(absolute) : pathToUtf8(cleaned);
 }
 
 // Stable key for exclusive library-path ownership: the canonical path
@@ -148,7 +158,7 @@ std::string canonicalLibraryKey(const std::string& path) {
         key = fs::weakly_canonical(fs::absolute(pathFromUtf8(path), ec), ec);
         if (ec) return path;
     }
-    std::string result = key.string();
+    std::string result = pathToUtf8(key);
 #if defined(_WIN32)
     result = foldCase(result);
 #endif
@@ -337,18 +347,12 @@ std::shared_ptr<LibraryLoader> LibraryLoader::load(
     prepareProcessRuntimePaths(dependencyDirectories);
 
 #if defined(_WIN32)
-    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR keeps a dependency sitting next to
-    // the loaded library discoverable, as the default altered-search-path
-    // loading did; the registered user directories above carry the
-    // host-supplied runtime folders.
-#ifndef LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
-#define LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR 0x00000100
-#endif
+    // Plain LoadLibraryW, as QLibrary does: dependencies resolve through the
+    // process search order, which is the registered user directories once a
+    // host has supplied dependency directories, and the standard order
+    // (including PATH) before that.
     const std::wstring wide = utf8ToWide(path);
-    HMODULE module = LoadLibraryExW(
-        wide.c_str(), nullptr,
-        LOAD_LIBRARY_SEARCH_DEFAULT_DIRS | LOAD_LIBRARY_SEARCH_USER_DIRS
-            | LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR);
+    HMODULE module = LoadLibraryW(wide.c_str());
     loader->_handle = module;
     if (!module) {
         const std::string loadError = formatLastError();
