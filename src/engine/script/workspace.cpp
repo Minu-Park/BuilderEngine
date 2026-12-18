@@ -416,6 +416,17 @@ WorkspaceResult<DocumentState> ScriptWorkspace::requireBuild(std::string_view id
     return describe(id);
 }
 
+bool ScriptWorkspace::requireBuildForAll() {
+    bool changed = false;
+    for (auto& entry : entries_) {
+        if (setBuildDirty(entry, true)) changed = true;
+    }
+    if (changed && onChanged_) {
+        onChanged_();
+    }
+    return changed;
+}
+
 WorkspaceResult<DocumentState> ScriptWorkspace::markBuildSucceeded(std::string_view id,
                                                                    std::uint64_t revision) {
     WorkspaceError error;
