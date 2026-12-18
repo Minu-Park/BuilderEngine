@@ -60,10 +60,21 @@ jobs:
       - name: Provide the real clang and clangd toolchain (macOS)
         if: runner.os == 'macOS'
         run: |
-          toolchain_bin="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
-          export PATH="$toolchain_bin:$PATH"
-          echo "$toolchain_bin" >> "$GITHUB_PATH"
           xcodebuild -version | head -2
+          # The /usr/bin/clang++ shim locates the SDK itself; the raw
+          # XcodeDefault toolchain binaries do not ('algorithm' file not
+          # found) unless SDKROOT names the SDK. Export SDKROOT either way
+          # so script compiles spawned by the tests find the stdlib, and
+          # only fall back to the toolchain bin directory if the clangd
+          # shim is missing.
+          sdk_root="$(xcrun --show-sdk-path)"
+          export SDKROOT="$sdk_root"
+          echo "SDKROOT=$sdk_root" >> "$GITHUB_ENV"
+          if ! command -v clangd >/dev/null; then
+            toolchain_bin="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+            export PATH="$toolchain_bin:$PATH"
+            echo "$toolchain_bin" >> "$GITHUB_PATH"
+          fi
           which clangd clang++
           clangd --version | head -1
           clang++ --version | head -1

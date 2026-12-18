@@ -31,10 +31,16 @@ jobs:
       pull-requests: read
       statuses: write
     steps:
-      - name: Check out only the recorded base tree
+      # Unlike GE's trusted-main dispatch, BE runs automatically from the
+      # candidate head, and the recorded base tree may not contain this
+      # publisher yet (bootstrap). The status is display-only and the
+      # script re-verifies the exact PR/head/base binding and the official
+      # run through the GitHub API before posting; the merge gate never
+      # trusts this status.
+      - name: Check out the candidate head tree
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.base }}
+          ref: ${{ inputs.head }}
           persist-credentials: false
       - name: Publish display-only candidate commit status
         env:

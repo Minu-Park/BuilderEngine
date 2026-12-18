@@ -388,7 +388,7 @@ class AutomaticTriggerTests(unittest.TestCase):
         self.assertNotIn("secrets.", headless)
         self.assertIn("\npermissions:\n  contents: read\n", headless)
 
-    def test_status_publisher_only_uses_plan_outputs_and_base_tree(self):
+    def test_status_publisher_only_uses_plan_outputs_and_candidate_tree(self):
         caller = WORKFLOW.read_text(encoding="utf-8")
         publish = WORKFLOW.with_name("be-validation-status.yml").read_text(encoding="utf-8")
         self.assertIn("\n  status-pending:\n    needs: plan\n"
@@ -402,8 +402,11 @@ class AutomaticTriggerTests(unittest.TestCase):
         self.assertIn("      result: pending", caller)
         self.assertIn("\non:\n  workflow_call:\n", publish)
         self.assertNotRegex(publish, r"(?m)^  (?:push|pull_request|pull_request_target|workflow_dispatch):")
-        self.assertIn("ref: ${{ inputs.base }}", publish)
-        self.assertNotIn("ref: ${{ inputs.head }}", publish)
+        # The automatic model checks out the candidate head (the base tree
+        # may not contain the publisher yet); the script re-verifies the
+        # binding through the API and the status is display-only.
+        self.assertIn("ref: ${{ inputs.head }}", publish)
+        self.assertNotIn("ref: ${{ inputs.base }}", publish)
         self.assertIn("persist-credentials: false", publish)
         self.assertNotIn("admission", publish)
         self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", publish), ["statuses"])
