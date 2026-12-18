@@ -3,6 +3,7 @@
 
 #include "builder/script/build.hpp"
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -156,6 +157,64 @@ bool matchesIncludeDirective(std::string_view line) {
     return false;
 }
 
+// Only recognize an include prologue, not general preprocessor input.
+std::string_view directiveName(std::string_view text) {
+    using builder::script::detail::trimScriptWhitespace;
+    text = trimScriptWhitespace(text);
+    if (text.empty() || text.front() != '#') return {};
+    text = trimScriptWhitespace(text.substr(1));
+    return text.substr(0, text.find_first_not_of(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"));
+}
+
+bool opensConditional(std::string_view name) {
+    return name == "if" || name == "ifdef" || name == "ifndef";
+}
+
+bool prologueTrivia(std::string_view trimmed) {
+    return trimmed.empty() || trimmed.substr(0, 2) == "//";
+}
+
+// Find a balanced group of only literal includes, conditional directives
+// and trivia. Copy its original physical lines, including line splices.
+std::optional<std::size_t> guardedIncludeEnd(
+    const std::vector<ScriptSourceLine>& lines, std::size_t first) {
+    int depth = 0;
+    bool withInclude = false;
+    for (std::size_t i = first; i < lines.size(); ++i) {
+        std::string logical;
+        for (;;) {
+            const auto& physical = lines[i].text;
+            if (lines[i].lineNumber != lines[first].lineNumber + static_cast<int>(i - first)
+                || physical.find("/*") != std::string::npos) {
+                return std::nullopt;
+            }
+            const bool continued = !physical.empty() && physical.back() == '\\';
+            if (!continued) {
+                const auto trimmed = builder::script::detail::trimScriptWhitespace(physical);
+                // Leave compiler-specific trailing-space splices to the old path.
+                if (!trimmed.empty() && trimmed.back() == '\\') return std::nullopt;
+                logical += physical;
+                break;
+            }
+            logical.append(physical, 0, physical.size() - 1);
+            if (++i == lines.size()) return std::nullopt;
+        }
+        const auto name = directiveName(logical);
+        if (opensConditional(name)) {
+            ++depth;
+        } else if (name == "endif") {
+            if (--depth == 0) return withInclude ? std::optional<std::size_t>(i) : std::nullopt;
+        } else if (matchesIncludeDirective(logical)) {
+            withInclude = true;
+        } else if (name != "elif" && name != "else"
+                   && !prologueTrivia(builder::script::detail::trimScriptWhitespace(logical))) {
+            return std::nullopt;
+        }
+    }
+    return std::nullopt;
+}
+
 // Matches the unanchored, case-insensitive `//\s*@interactive` search.
 bool containsInteractiveComment(std::string_view line) {
     using namespace builder::script::detail;
@@ -214,15 +273,42 @@ GeneratedSource generateUnifiedSource(
         return result;
     }
 
-    // Parse user script to extract #include directives for hoisting.
-    std::vector<ScriptSourceLine> hoistedIncludes;
+    struct HoistedLine {
+        ScriptSourceLine line;
+        bool groupStart = false;
+        bool groupEnd = false;
+    };
+    std::vector<HoistedLine> hoistedIncludes;
     const auto hoistIncludes = [&](std::vector<ScriptSourceLine>& lines) {
-        for (ScriptSourceLine& sourceLine : lines) {
-            if (matchesIncludeDirective(sourceLine.text)) {
-                hoistedIncludes.push_back(sourceLine);
+        bool leading = true;
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            auto& line = lines[i];
+            leading = leading && line.lineNumber == static_cast<int>(i) + 1;
+            if (leading && opensConditional(directiveName(line.text))) {
+                if (const auto end = guardedIncludeEnd(lines, i)) {
+                    for (auto j = i; j <= *end; ++j) {
+                        hoistedIncludes.push_back({lines[j], j == i, j == *end});
+                        // Leave the original rows in the wrapper; their source map now
+                        // points to the real relocated directive instead.
+                        lines[j].text.clear();
+                    }
+                    i = *end;
+                    continue;
+                }
+                leading = false;
+            }
+            const bool include = matchesIncludeDirective(line.text);
+            if (leading) {
+                const auto trimmed = trimScriptWhitespace(line.text);
+                leading = (include || prologueTrivia(trimmed))
+                    && trimmed.find("/*") == std::string_view::npos
+                    && (trimmed.empty() || trimmed.back() != '\\');
+            }
+            if (include) {
+                hoistedIncludes.push_back({line});
                 const std::string generatedPrefix = "// [hoisted] ";
-                sourceLine.text.insert(0, generatedPrefix);
-                sourceLine.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
+                line.text.insert(0, generatedPrefix);
+                line.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
             }
         }
     };
@@ -259,10 +345,25 @@ GeneratedSource generateUnifiedSource(
         source += "#include <coroutine>\n\n";
     }
 
-    // Hoisted user includes
+    // `#line` for the next line's own physical (1-based) number.
+    const auto restorePhysicalLines = [](std::string& out) {
+        out += "#line ";
+        out += std::to_string(countNewlines(out) + 2);
+        out += " \"dynamic_filter.cpp\"\n";
+    };
+
+    // Hoisted user includes. Guarded groups need diagnostics at their
+    // original script lines; the common logical base is known after the prelude.
+    std::vector<std::pair<std::size_t, int>> guardedLineDirectives;
     if (!hoistedIncludes.empty()) {
         source += "// Hoisted user includes\n";
-        for (const ScriptSourceLine& includeLine : hoistedIncludes) {
+        for (const auto& include : hoistedIncludes) {
+            const auto& includeLine = include.line;
+            if (include.groupStart) {
+                source += "#line ";
+                guardedLineDirectives.emplace_back(source.size(), includeLine.lineNumber);
+                source += "0 \"dynamic_filter.cpp\"\n";
+            }
             if (includeLine.lineNumber > 0
                 && includeLine.lineNumber <= static_cast<int>(result.sourceMap.size())) {
                 engine::SourceMapEntry& entry = result.sourceMap[static_cast<std::size_t>(includeLine.lineNumber - 1)];
@@ -271,6 +372,7 @@ GeneratedSource generateUnifiedSource(
             }
             source += includeLine.text;
             source += "\n";
+            if (include.groupEnd) restorePhysicalLines(source);
         }
         source += "\n";
     }
@@ -368,15 +470,11 @@ GeneratedSource generateUnifiedSource(
     playground::script::codegen::emitGeometryTypes(source);
     playground::script::codegen::emitFrameAndOutputs(source);
 
-    // `#line` for the next line's own physical (1-based) number.
-    const auto restorePhysicalLines = [](std::string& out) {
-        out += "#line ";
-        out += std::to_string(countNewlines(out) + 2);
-        out += " \"dynamic_filter.cpp\"\n";
-    };
-
     const int userScriptBaseLine = countNewlines(source);
     result.userScriptStartLine = userScriptBaseLine;
+    for (auto it = guardedLineDirectives.rbegin(); it != guardedLineDirectives.rend(); ++it) {
+        source.replace(it->first, 1, std::to_string(userScriptBaseLine + it->second));
+    }
 
     const auto emitUserLines = [&](const std::vector<ScriptSourceLine>& lines, const std::string& indent) {
         if (lines.empty()) {

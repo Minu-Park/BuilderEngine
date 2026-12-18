@@ -880,6 +880,74 @@ void buildScriptSucceeded() {
     fs::remove_all(dir);
 }
 
+void buildScriptPreservesLeadingConditionalIncludes() {
+    auto environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "conditional includes")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("conditional-includes");
+    environment.build.extraIncludeDirs.push_back(utf8Path(dir));
+#if defined(_WIN32)
+    writeFile(dir / "be_platform_windows.hpp", "inline constexpr int fromPlatform = 11;\n");
+#else
+    writeFile(dir / "be_platform_posix.hpp", "inline constexpr int fromPlatform = 11;\n");
+#endif
+    writeFile(dir / "be_unconditional.hpp", "inline constexpr int fromUnconditional = 22;\n");
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{55};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{8}, 5};
+    request.scratchDir = utf8Path(dir / "build");
+    request.timeout = std::chrono::milliseconds(300000);
+    request.source = R"SCRIPT(#if 0
+#include <be_disabled_missing.hpp>
+#endif
+
+#if defined(_WIN32)
+#if 1 && \
+    0
+#include <be_nested_disabled_missing.hpp>
+#elif 1
+#include <be_platform_windows.hpp>
+#else
+#include <be_nested_else_missing.hpp>
+#endif
+#elif defined(__APPLE__) || defined(__linux__)
+#if 1 && \
+    0
+#include <be_nested_disabled_missing.hpp>
+#elif 1
+#include <be_platform_posix.hpp>
+#else
+#include <be_nested_else_missing.hpp>
+#endif
+#else
+#include <be_other_platform_missing.hpp>
+#endif
+#include <be_unconditional.hpp>
+static_assert(fromPlatform + fromUnconditional == 33);
+auto img = get().image();
+if (img.isValid()) show(img);
+)SCRIPT";
+    const auto built = buildScript(environment, request);
+    if (built.status != contracts::BuildStatus::Succeeded) {
+        dumpBuildResult("buildScriptPreservesLeadingConditionalIncludes", built, request.source);
+    }
+    CHECK(built.status == contracts::BuildStatus::Succeeded);
+
+    request.scratchDir = utf8Path(dir / "missing");
+    request.source = "// user line 1\n#if 1\n#include <be_active_missing.hpp>\n#endif\n";
+    const auto missing = buildScript(environment, request);
+    const auto lineStart = request.source.find("#include");
+    const auto lineEnd = request.source.find('\n', lineStart);
+    CHECK(missing.status == contracts::BuildStatus::Failed);
+    CHECK(missing.logUtf8.find("be_active_missing.hpp") != std::string::npos);
+    CHECK(std::any_of(missing.diagnostics.begin(), missing.diagnostics.end(), [&](const auto& diagnostic) {
+        return diagnostic.severity == contracts::Severity::Error && diagnostic.document == request.document
+               && diagnostic.range.start >= lineStart && diagnostic.range.end <= lineEnd;
+    }));
+    fs::remove_all(dir);
+}
+
 void buildScriptFailedMapping() {
     const ScriptEnvironment environment = detectedBuildEnvironment();
     if (!buildEnvironmentUsable(environment, "failed")) {
@@ -1119,6 +1187,7 @@ int main() {
     configurationIds();
     realCompiles();
     buildScriptSucceeded();
+    buildScriptPreservesLeadingConditionalIncludes();
     buildScriptFailedMapping();
     buildScriptWarningOnly();
     buildScriptCancelled();
