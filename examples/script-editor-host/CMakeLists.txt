@@ -8,25 +8,25 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickWidgets Widgets)
 find_package(PlaygroundUI CONFIG REQUIRED)
 set(CMAKE_AUTOMOC ON)
 
-qt_add_executable(script-editor-host main.cpp)
-target_link_libraries(script-editor-host PRIVATE
+qt_add_executable(BuilderEngineScriptEditorHost main.cpp)
+target_link_libraries(BuilderEngineScriptEditorHost PRIVATE
     BuilderEngine::Editor BuilderEngineEditorplugin
     Playground::UIQml Playground::UI
     Qt6::Widgets Qt6::QuickWidgets Qt6::Quick Qt6::Qml Qt6::Gui)
 if(MSVC)
-    target_compile_options(script-editor-host PRIVATE /utf-8)
+    target_compile_options(BuilderEngineScriptEditorHost PRIVATE /utf-8)
 endif()
 
 # Smoke: starts offscreen, opens one editor and quits after the first frames.
 if(WIN32)
-    add_test(NAME script-editor-host-smoke
+    add_test(NAME BuilderEngineScriptEditorHostSmoke
         COMMAND ${CMAKE_COMMAND} -E env
                 "PATH=$<TARGET_FILE_DIR:Qt6::Core>;${_builder_engine_extra_path}$ENV{PATH}"
                 "QT_QPA_PLATFORM=offscreen"
-                $<TARGET_FILE:script-editor-host> --smoke)
+                $<TARGET_FILE:BuilderEngineScriptEditorHost> --smoke)
 else()
-    add_test(NAME script-editor-host-smoke
-        COMMAND script-editor-host --smoke)
-    set_tests_properties(script-editor-host-smoke PROPERTIES
+    add_test(NAME BuilderEngineScriptEditorHostSmoke
+        COMMAND BuilderEngineScriptEditorHost --smoke)
+    set_tests_properties(BuilderEngineScriptEditorHostSmoke PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
 endif()

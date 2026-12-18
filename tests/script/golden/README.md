@@ -28,11 +28,11 @@ Only regenerate when the PG sources at the recorded commit change.
 
 - The exported `builder_engine_version` / `builder_engine_build_identity`
   literals change with the configure-time git state, so the goldens record
-  `<version>` / `<identity>` placeholders and `script_tests` normalizes the
+  `<version>` / `<identity>` placeholders and `BuilderEngineScriptTests` normalizes the
   generated text before comparing.
 - `#line` directives around generated `@interactive` parameter declarations
   are a BuilderEngine fix (parameter-line compiler errors map to the script
-  line). `script_tests` verifies each directive's number, removes exactly
+  line). `BuilderEngineScriptTests` verifies each directive's number, removes exactly
   those lines and shifts the source map back before comparing with the
   `.gen.txt` goldens, which stay the unmodified Playground output.
 

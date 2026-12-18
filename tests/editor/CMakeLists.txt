@@ -5,8 +5,8 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickWidgets Widgets Test
 find_package(PlaygroundUI CONFIG REQUIRED)
 set(CMAKE_AUTOMOC ON)
 
-function(builder_editor_add_test target)
-    qt_add_executable(${target} ${target}.cpp)
+function(builder_editor_add_test target source)
+    qt_add_executable(${target} ${source}.cpp)
     target_link_libraries(${target} PRIVATE
         BuilderEngine::Editor BuilderEngineEditorplugin
         Playground::UIQml Playground::UI
@@ -16,44 +16,44 @@ function(builder_editor_add_test target)
 endfunction()
 
 # Reconciliation between the QML TextEdit projection and the native document.
-builder_editor_add_test(bridge_tests)
+builder_editor_add_test(BuilderEngineBridgeTests bridge_tests)
 # Deterministic per-keystroke work counters (no wall-clock thresholds).
-builder_editor_add_test(work_counter_tests)
+builder_editor_add_test(BuilderEngineWorkCounterTests work_counter_tests)
 # One Playground.UI theme authority shared by several QML engines.
-builder_editor_add_test(theme_authority_tests)
+builder_editor_add_test(BuilderEngineThemeAuthorityTests theme_authority_tests)
 # Language presentation (P4b2): diagnostics, semantic tokens, decorations,
 # palette, member-access/directive keys and clangd teardown (real clangd).
-builder_editor_add_test(language_presentation_tests)
+builder_editor_add_test(BuilderEngineLanguagePresentationTests language_presentation_tests)
 # Assistance presentation (P4b3): completion popup, signature help and hover
 # tooltips over the engine assistance functions (real clangd).
-builder_editor_add_test(assist_presentation_tests)
+builder_editor_add_test(BuilderEngineAssistPresentationTests assist_presentation_tests)
 # Host-owned documents in the bridge (P4c2): attach/detach, coreEdited
 # counts, build-diagnostic merging (real clangd for the client slot).
-builder_editor_add_test(bridge_attached_tests)
+builder_editor_add_test(BuilderEngineBridgeAttachedTests bridge_attached_tests)
 # Script editor model (P4c2): workspace attachment, persistence, console,
 # parameters; build slots use a real toolchain and skip without one.
-builder_editor_add_test(script_editor_model_tests)
+builder_editor_add_test(BuilderEngineScriptEditorModelTests script_editor_model_tests)
 # BuildClient and the model build flow (P4c2) with a real toolchain.
-builder_editor_add_test(build_client_tests)
+builder_editor_add_test(BuilderEngineBuildClientTests build_client_tests)
 # ScriptEditorView composition (P4c2b): toolbar, tabs, combo, status bar,
 # console and the parameters grid over a real build where needed.
-builder_editor_add_test(script_editor_view_tests)
+builder_editor_add_test(BuilderEngineScriptEditorViewTests script_editor_view_tests)
 # Mount proof (P4d): ScriptEditorView in a Widgets host through QQuickWidget
 # (MDI focus/Tab/shortcuts, resize, shutdown, theme, accessibility, large
 # documents). Real-build/LanguageClient slots skip without toolchain/clangd.
-builder_editor_add_test(mount_tests)
-set_tests_properties(mount_tests PROPERTIES TIMEOUT 600)
+builder_editor_add_test(BuilderEngineMountTests mount_tests)
+set_tests_properties(BuilderEngineMountTests PROPERTIES TIMEOUT 600)
 # Same binary, one slot, QT_SCALE_FACTOR set before QApplication.
 if(WIN32)
-    add_test(NAME mount_tests_hidpi
+    add_test(NAME BuilderEngineMountTestsHidpi
         COMMAND ${CMAKE_COMMAND} -E env
                 "PATH=$<TARGET_FILE_DIR:Qt6::Core>;${_builder_engine_extra_path}$ENV{PATH}"
                 "QT_QPA_PLATFORM=offscreen" "QT_SCALE_FACTOR=2"
-                $<TARGET_FILE:mount_tests> hidpiRendersAtDoubleScale)
+                $<TARGET_FILE:BuilderEngineMountTests> hidpiRendersAtDoubleScale)
 else()
-    add_test(NAME mount_tests_hidpi
-        COMMAND mount_tests hidpiRendersAtDoubleScale)
-    set_tests_properties(mount_tests_hidpi PROPERTIES
+    add_test(NAME BuilderEngineMountTestsHidpi
+        COMMAND BuilderEngineMountTests hidpiRendersAtDoubleScale)
+    set_tests_properties(BuilderEngineMountTestsHidpi PROPERTIES
         ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2" TIMEOUT 120)
 endif()
 
@@ -76,14 +76,14 @@ if(MSVC)
             "(install LLVM or set CMAKE_NM) to inspect the editor archive")
     endif()
     set(_builder_engine_plugin_binary_map
-        "-DBINARY_MAP=$<TARGET_FILE_DIR:theme_authority_tests>/theme_authority_tests.map")
-    target_link_options(theme_authority_tests PRIVATE
-        "/MAP:$<TARGET_FILE_DIR:theme_authority_tests>/theme_authority_tests.map")
+        "-DBINARY_MAP=$<TARGET_FILE_DIR:BuilderEngineThemeAuthorityTests>/BuilderEngineThemeAuthorityTests.map")
+    target_link_options(BuilderEngineThemeAuthorityTests PRIVATE
+        "/MAP:$<TARGET_FILE_DIR:BuilderEngineThemeAuthorityTests>/BuilderEngineThemeAuthorityTests.map")
 endif()
-add_test(NAME editor_static_plugin_registration
+add_test(NAME BuilderEngineEditorStaticPluginRegistration
     COMMAND ${CMAKE_COMMAND}
         -DNM=${_builder_engine_plugin_nm}
         ${_builder_engine_plugin_binary_map}
-        -DBINARY=$<TARGET_FILE:theme_authority_tests>
+        -DBINARY=$<TARGET_FILE:BuilderEngineThemeAuthorityTests>
         -DEDITOR_ARCHIVE=$<TARGET_FILE:BuilderEngineEditor>
         -P ${CMAKE_CURRENT_SOURCE_DIR}/check_plugin_linkage.cmake)

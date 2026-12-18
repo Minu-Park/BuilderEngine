@@ -4,7 +4,7 @@ A minimal Qt Widgets host that mounts the Qt Quick `ScriptEditorView`
 (QML module `Builder.Editor`) through `QQuickWidget`, one editor per MDI
 subwindow. It exists so the owner can hand-check what offscreen tests
 cannot: IME composition, assistive-technology names, true HiDPI rendering
-and real MDI focus. The automated mount proof is `mount_tests`
+and real MDI focus. The automated mount proof is `BuilderEngineMountTests`
 (`tests/editor/mount_tests.cpp`); the host wiring here is the reference
 composition described under "Host mounting" in `docs/architecture.md`.
 
@@ -24,7 +24,7 @@ cmake -S . -B build-editor \
   -DBUILDER_ENGINE_BUILD_EXAMPLES=ON \
   -DCMAKE_PREFIX_PATH="/opt/homebrew;<sdk-prefix>"
 cmake --build build-editor --parallel 4
-./build-editor/examples/script-editor-host/script-editor-host
+./build-editor/examples/script-editor-host/BuilderEngineScriptEditorHost
 ```
 
 Windows (x64 developer prompt, Ninja, Qt 6 MSVC kit):
@@ -35,13 +35,13 @@ cmake -S . -B build-editor -G Ninja ^
   -DBUILDER_ENGINE_BUILD_EXAMPLES=ON ^
   -DCMAKE_PREFIX_PATH="<qt-prefix>;<sdk-prefix>"
 cmake --build build-editor --parallel 4
-build-editor\examples\script-editor-host\script-editor-host.exe
+build-editor\examples\script-editor-host\BuilderEngineScriptEditorHost.exe
 ```
 
-Offscreen smoke (also registered as the `script-editor-host-smoke` ctest):
+Offscreen smoke (also registered as the `BuilderEngineScriptEditorHostSmoke` ctest):
 
 ```sh
-QT_QPA_PLATFORM=offscreen ./script-editor-host --smoke
+QT_QPA_PLATFORM=offscreen ./BuilderEngineScriptEditorHost --smoke
 ```
 
 `--smoke` opens one editor and quits after the first frames. Toolchain
@@ -70,7 +70,7 @@ console. Closing a subwindow destroys its view and model.
 - **HiDPI.** On a 2x (macOS Retina) or 150% (Windows scaling) display,
   confirm the editor text and toolbar icons are sharp, layout does not
   change size, and resizing stays smooth. Compare with
-  `QT_SCALE_FACTOR=2` offscreen grab size from `mount_tests_hidpi`.
+  `QT_SCALE_FACTOR=2` offscreen grab size from `BuilderEngineMountTestsHidpi`.
 - **MDI focus.** Open two editors, type in each, and switch subwindows by
   click and by title bar: typing, caret and undo stay in the active
   subwindow only. Close one subwindow while a build is running in it.
