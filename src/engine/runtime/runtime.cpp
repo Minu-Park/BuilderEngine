@@ -1058,12 +1058,23 @@ void Runtime::dispatchScriptFrame(
         }
         return;
     }
-    if (invocation) invocation->producedOutput = true;
+    const auto reportCallbackFailure = [self, invocation](const char* detail) noexcept {
+        if (invocation) invocation->rejected = true;
+        // Diagnostics must not replace the refusal or unwind into the script.
+        try {
+            self->dispatchLog(
+                detail ? std::string("Script frame callback exception: ") + detail
+                       : "Unknown script frame callback exception.",
+                true);
+        } catch (...) {
+        }
+    };
     try {
         if (invocation) {
             if (invocation->callbacks.frameOutput) {
                 invocation->callbacks.frameOutput(destination, std::move(outputFrame));
             }
+            invocation->producedOutput = true;
         } else {
             RuntimeOutput output;
             output.destination = destination;
@@ -1071,9 +1082,9 @@ void Runtime::dispatchScriptFrame(
             self->dispatchAsyncOutput(std::move(output));
         }
     } catch (const std::exception& exception) {
-        self->dispatchLog(std::string("Script frame callback exception: ") + exception.what(), true);
+        reportCallbackFailure(exception.what());
     } catch (...) {
-        self->dispatchLog("Unknown script frame callback exception.", true);
+        reportCallbackFailure(nullptr);
     }
 }
 
