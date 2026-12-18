@@ -6,9 +6,11 @@
 #include "builder/script/language.hpp"
 
 #include <QDir>
+#include <QPointer>
 #include <QUuid>
 
 #include <algorithm>
+#include <exception>
 #include <cctype>
 #include <sstream>
 #include <utility>
@@ -287,8 +289,40 @@ QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
 }
 
 void ScriptEditorModel::build() {
-    if (!canBuild()) {
+    if (!canBuild() || admitting_) {
         return;
+    }
+    if (buildAdmission_) {
+        // The host decides before any build state is read or taken. A build
+        // requested from inside the callback (e.g. under a modal prompt) is
+        // ignored, and everything below is read only after it returns, so
+        // a document or environment change made meanwhile is honored.
+        // Invoke a copy (the callback may replace or clear the hook), treat
+        // a throwing callback as a refusal so Build never stays locked, and
+        // touch nothing if the model was destroyed while it ran (e.g. the
+        // editor closed under a modal prompt).
+        const BuildAdmission admission = buildAdmission_;
+        const QPointer<ScriptEditorModel> alive(this);
+        admitting_ = true;
+        std::string refusal;
+        try {
+            refusal = admission();
+        } catch (const std::exception& error) {
+            refusal = std::string("Build admission failed: ") + error.what();
+        } catch (...) {
+            refusal = "Build admission failed.";
+        }
+        if (!alive) {
+            return;
+        }
+        admitting_ = false;
+        if (!refusal.empty()) {
+            appendConsole(QString::fromStdString(refusal), QStringLiteral("error"), 0, workspace_.currentId());
+            return;
+        }
+        if (!canBuild()) {
+            return;
+        }
     }
     const std::string current = workspace_.currentId();
     builder::engine::Document* native = workspace_.document(current);
@@ -332,6 +366,8 @@ void ScriptEditorModel::build() {
     ++nextBuildId_;
     emit buildStateChanged();
 }
+
+void ScriptEditorModel::setBuildAdmission(BuildAdmission admission) { buildAdmission_ = std::move(admission); }
 
 void ScriptEditorModel::cancelBuild() { buildClient_->cancel(); }
 
