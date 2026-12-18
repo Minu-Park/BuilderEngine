@@ -1,0 +1,139 @@
+name: BE Validation
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: be-validation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: Plan BE validation
+    # Draft PRs are skipped; ready_for_review (or a later synchronize) starts the run.
+    if: ${{ github.event_name == 'push' || !github.event.pull_request.draft }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      pr: ${{ steps.scope.outputs.pr }}
+      scope: ${{ steps.scope.outputs.scope }}
+      head_sha: ${{ steps.scope.outputs.head_sha }}
+      base_sha: ${{ steps.scope.outputs.base_sha }}
+    steps:
+      - name: Check out the exact candidate head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check changed Markdown and select validation lanes
+        id: scope
+        shell: bash
+        env:
+          BE_VALIDATION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BE_VALIDATION_BASE: ${{ github.event.pull_request.base.sha }}
+          BE_VALIDATION_PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            if git rev-parse --verify -q 'HEAD^' >/dev/null; then
+              BE_VALIDATION_BASE=$(git rev-parse 'HEAD^')
+            else
+              BE_VALIDATION_BASE=$BE_VALIDATION_HEAD
+            fi
+            export BE_VALIDATION_BASE
+          fi
+          python3 -B .github/scripts/be_validation_plan.py
+          printf 'pr=%s\n' "$BE_VALIDATION_PR" >> "$GITHUB_OUTPUT"
+
+  status-pending:
+    needs: plan
+    if: ${{ github.event_name == 'pull_request' && needs.plan.result == 'success' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/be-validation-status.yml
+    with:
+      pr: ${{ needs.plan.outputs.pr }}
+      head: ${{ needs.plan.outputs.head_sha }}
+      base: ${{ needs.plan.outputs.base_sha }}
+      result: pending
+
+  headless:
+    needs: plan
+    if: ${{ needs.plan.outputs.scope == 'full' }}
+    uses: ./.github/workflows/be-headless.yml
+    with:
+      revision: ${{ needs.plan.outputs.head_sha }}
+
+  validation:
+    name: BE Validation
+    needs: [plan, headless]
+    if: ${{ always() && (github.event_name == 'push' || !github.event.pull_request.draft) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all planned validation lanes
+        shell: bash
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          PLAN_SCOPE: ${{ needs.plan.outputs.scope }}
+          TESTED_PR: ${{ needs.plan.outputs.pr }}
+          TESTED_HEAD: ${{ needs.plan.outputs.head_sha }}
+          TESTED_BASE: ${{ needs.plan.outputs.base_sha }}
+          EXPECTED_PR: ${{ github.event.pull_request.number }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED_BASE: ${{ github.event.pull_request.base.sha }}
+          HEADLESS: ${{ needs.headless.result }}
+        run: |
+          if [[ "$PLAN_RESULT" != success || -z "$TESTED_HEAD" || -z "$TESTED_BASE" ||
+                "$TESTED_HEAD" != "$EXPECTED_HEAD" ]]; then
+            echo "::error::BE validation plan failed, is missing, or has the wrong revision"
+            exit 1
+          fi
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            if [[ ! "$TESTED_PR" =~ ^[1-9][0-9]{0,9}$ || "$TESTED_PR" != "$EXPECTED_PR" ||
+                  "$TESTED_BASE" != "$EXPECTED_BASE" ]]; then
+              echo "::error::BE validation plan does not bind the exact PR head and base"
+              exit 1
+            fi
+          fi
+          case "$PLAN_SCOPE" in
+            full) expected=success ;;
+            docs) expected=skipped ;;
+            *) echo "::error::Unknown BE validation plan"; exit 1 ;;
+          esac
+          if [[ "$HEADLESS" != "$expected" ]]; then
+            echo "::error::headless result was '$HEADLESS', expected '$expected' for scope '$PLAN_SCOPE'"
+            exit 1
+          fi
+          printf 'BE validation: scope %s (%s -> %s)\n' "$PLAN_SCOPE" "$TESTED_BASE" "$TESTED_HEAD"
+      - name: 'Verified BE PR #${{ needs.plan.outputs.pr }} head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
+        if: github.event_name == 'pull_request'
+        run: 'true'
+      - name: 'Verified BE push head ${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'
+        if: github.event_name == 'push'
+        run: 'true'
+
+  status-result:
+    needs: [plan, status-pending, validation]
+    if: ${{ always() && github.event_name == 'pull_request' && needs.plan.result == 'success' }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    uses: ./.github/workflows/be-validation-status.yml
+    with:
+      pr: ${{ needs.plan.outputs.pr }}
+      head: ${{ needs.plan.outputs.head_sha }}
+      base: ${{ needs.plan.outputs.base_sha }}
+      result: ${{ needs.validation.result }}

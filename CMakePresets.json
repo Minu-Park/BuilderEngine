@@ -1,0 +1,83 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "be-headless",
+      "hidden": true,
+      "displayName": "BE headless (tests on; editor, legacy and examples off)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/headless",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILDER_ENGINE_BUILD_TESTS": "ON",
+        "BUILDER_ENGINE_BUILD_EDITOR": "OFF",
+        "BUILDER_ENGINE_BUILD_LEGACY": "OFF",
+        "BUILDER_ENGINE_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "be-headless-linux",
+      "inherits": "be-headless",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      }
+    },
+    {
+      "name": "be-headless-macos",
+      "inherits": "be-headless",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      }
+    },
+    {
+      "name": "be-headless-windows",
+      "inherits": "be-headless",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "be-headless-linux",
+      "configurePreset": "be-headless-linux"
+    },
+    {
+      "name": "be-headless-macos",
+      "configurePreset": "be-headless-macos"
+    },
+    {
+      "name": "be-headless-windows",
+      "configurePreset": "be-headless-windows"
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "be-headless-linux",
+      "configurePreset": "be-headless-linux",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "be-headless-macos",
+      "configurePreset": "be-headless-macos",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "be-headless-windows",
+      "configurePreset": "be-headless-windows",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
+  ]
+}

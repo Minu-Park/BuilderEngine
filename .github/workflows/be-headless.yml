@@ -1,0 +1,110 @@
+name: BE headless checks
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        description: Exact source head selected by BE Validation
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  headless:
+    # Fail closed on visibility changes: this lane is for public repositories only.
+    if: ${{ toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            qt-arch: linux_gcc_64
+          - os: windows-2022
+            qt-arch: win64_msvc2022_64
+          - os: macos-latest
+            qt-arch: clang_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+
+      # Qt 6.12.0 everywhere. aqtinstall 3.3.0 cannot read the Qt >= 6.11
+      # Windows repository layout, so the installer is pinned to the
+      # aqtinstall master commit that supports it (verified 2026-12-18:
+      # 6.12.0 win64_msvc2022_64 listed and dry-run resolved).
+      - name: Install Qt 6.12.0
+        id: qt
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.12.0'
+          arch: ${{ matrix.qt-arch }}
+          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
+
+      - name: Provide the real clang and clangd toolchain (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends clang clangd lld
+          clang++ --version | head -1
+          clangd --version | head -1
+          cmake --version | head -1
+          ninja --version
+
+      - name: Provide the real clang and clangd toolchain (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          toolchain_bin="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
+          export PATH="$toolchain_bin:$PATH"
+          echo "$toolchain_bin" >> "$GITHUB_PATH"
+          xcodebuild -version | head -2
+          which clangd clang++
+          clangd --version | head -1
+          clang++ --version | head -1
+          cmake --version | head -1
+          ninja --version || echo "ninja not on PATH (CMake will report it)"
+
+      - name: Provide pinned clang-cl and clangd (Windows)
+        if: runner.os == 'Windows'
+        run: python .github/scripts/bootstrap_llvm.py
+
+      - name: Check candidate Python PR tooling
+        if: runner.os == 'Linux'
+        run: |
+          test -f tools/git/test_workflow.py
+          python3 -B -m unittest discover -s tools/git -p 'test_*.py'
+          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
+
+      - name: Build, test and verify the no-skip roster (Linux/macOS)
+        if: runner.os != 'Windows'
+        env:
+          CMAKE_PREFIX_PATH: ${{ steps.qt.outputs.qt-root-dir }}
+        run: python3 .github/scripts/check-headless.py
+
+      - name: Build, test and verify the no-skip roster (Windows x64)
+        if: runner.os == 'Windows'
+        shell: cmd
+        env:
+          CMAKE_PREFIX_PATH: ${{ steps.qt.outputs.qt-root-dir }}
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64
+          if errorlevel 1 exit /b 1
+          python .github/scripts/check-headless.py
+
+      - name: Upload headless test logs
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: be-headless-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/headless/ctest.log
+            build/headless/ctest-junit.xml
+            build/headless/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 7
