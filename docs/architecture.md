@@ -167,7 +167,9 @@ dependency policy. It uses only the public toolchain API
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
 registry. `configurationId` is `environmentFingerprint` salted with the full
-build identity (`builder::kBuildIdentity`), so any BuilderEngine change
+build identity (`builder::kBuildIdentity`). The fingerprint preserves the
+compiler's configured library order because header and link search precedence
+can change the artifact. Any BuilderEngine change
 rebuilds cached scripts; load-time compatibility is separate (see
 [Script runtime](#script-runtime)).
 
