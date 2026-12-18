@@ -79,6 +79,9 @@ class Fake:
         self.status = ""
         self.remote = {"main": BASE, BRANCH: HEAD}
         self.ancestor_error = False
+        self.common_base = BASE
+        self.raw_diffs = {}
+        self.merge_conflict = False
         self.absent_ancestor_pairs = set()
         self.writes = []
         self.calls = []
@@ -129,6 +132,8 @@ class Fake:
             branch = ref.removeprefix("refs/heads/")
             return f"{self.remote[branch]}\t{ref}\n" if branch in self.remote else ""
         if operation == "merge-base":
+            if args[0] == "--all":
+                return self.common_base + "\n"
             if self.ancestor_error or tuple(args[1:]) in self.absent_ancestor_pairs:
                 raise flow.Refused("git ancestry returns nonzero")
             return ""
@@ -137,7 +142,13 @@ class Fake:
             if name == "CMakeLists.txt":
                 return f"project(BuilderEngine VERSION {self.version if oid == HEAD else '0.1.0'})\n"
             return (flow.ROOT / name).read_text(encoding="utf-8") if self.trusted_tools else "old tool\n"
+        if operation == "merge-tree":
+            if self.merge_conflict:
+                raise flow.Refused("conflict")
+            return TREE + "\n"
         if operation == "diff":
+            if args[0] == "--raw":
+                return self.raw_diffs.get(tuple(args[-3:-1]), "")
             if args[:2] == ("--name-only", "-z"):
                 return "\0".join(path for path in self.changed_paths if
                                  any(path == part or path.startswith(part + "/") for part in args[4:]))
@@ -285,7 +296,7 @@ class ToolTest(unittest.TestCase):
         self.assertIn("draft", self.merge_dry(success=False))
         self.fake.pr = pr_state()
         self.fake.ancestor_error = True
-        self.assertIn("not integrated", self.merge_dry(success=False))
+        self.assertIn("not an ancestor", self.merge_dry(success=False))
 
     def test_stale_self_comment_and_outsider_cannot_approve(self):
         self.fake.review_rows = [review(head=OTHER), review(reviewer="pr-author", ident=2),
@@ -631,13 +642,37 @@ class ToolTest(unittest.TestCase):
         self.assertFalse(self.fake.writes)
 
 
-    def test_diverged_head_requires_current_main_integration(self):
+    def test_ci_proof_base_must_be_in_head(self):
         common = (str(PR), "--expect-head", HEAD)
         self.fake.absent_ancestor_pairs.add((BASE, HEAD))
-        self.assertIn("does not include current main", self.cli(validate_pr, *common, success=False))
+        self.assertIn("not an ancestor", self.cli(validate_pr, *common, success=False))
         self.assertEqual(self.fake.writes, [])
         self.fake.absent_ancestor_pairs.clear()
         self.assertIn("Ready:", self.cli(validate_pr, *common))
+
+    def test_previous_base_requires_safe_prospective_squash(self):
+        raw = ":100644 100644 aaaaaaa bbbbbbb M\0"
+        self.fake.common_base = OTHER
+        self.fake.jobs[0]["steps"][0]["name"] = (
+            f"Verified BE PR #{PR} head {HEAD} base {OTHER}")
+        self.fake.raw_diffs.update({
+            (OTHER, BASE): raw + "src/engine/unrelated.cpp\0",
+            (OTHER, HEAD): raw + "src/editor/changed.cpp\0",
+            (HEAD, TREE): raw + "src/engine/unrelated.cpp\0",
+        })
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+        self.fake.raw_diffs[(OTHER, BASE)] = raw + "CMakeLists.txt\0"
+        self.fake.raw_diffs[(HEAD, TREE)] = raw + "CMakeLists.txt\0"
+        self.assertIn("shared build, contract or policy", self.merge_dry(success=False))
+        self.fake.raw_diffs[(OTHER, BASE)] = raw + "src/editor/changed.cpp\0"
+        self.fake.raw_diffs[(HEAD, TREE)] = raw + "src/editor/changed.cpp\0"
+        self.assertIn("overlaps the exact tested change", self.merge_dry(success=False))
+        self.fake.merge_conflict = True
+        self.assertIn("prospective squash conflicts", self.merge_dry(success=False))
+        self.fake.merge_conflict = False
+        self.fake.absent_ancestor_pairs.add((OTHER, BASE))
+        self.assertIn("not an ancestor of current main", self.merge_dry(success=False))
 
     def test_rerun_of_same_head_is_accepted_and_newer_run_supersedes(self):
         self.fake.runs = [run(ident=19), run(attempt=2)]

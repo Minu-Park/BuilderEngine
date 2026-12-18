@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Squash a reviewed, green BuilderEngine PR whose exact head includes current main."""
+"""Squash a reviewed, green BuilderEngine PR after verifying its prospective squash against current main."""
 
 from __future__ import annotations
 
