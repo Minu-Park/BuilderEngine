@@ -11,6 +11,9 @@
 #include "builder/engine/process.hpp"
 #include "builder/engine/toolchain.hpp"
 #include "builder/engine/language.hpp"
+#include "builder/script/abi.hpp"
 #include "builder/script/build.hpp"
 #include "builder/script/language.hpp"
+#include "builder/script/output_destination.hpp"
+#include "builder/script/runtime.hpp"
 int main() { return 0; }

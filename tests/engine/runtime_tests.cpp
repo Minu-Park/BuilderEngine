@@ -1,0 +1,1909 @@
+// Script runtime tests: hand-fixture libraries and real generated script
+// libraries (built through BE's own buildScript/generateUnifiedSource path)
+// loaded and invoked through builder::script::Runtime. std-only, like
+// script_tests; toolchain-dependent cases skip with a printed reason and
+// pure value/validation cases always run.
+#include "builder/script/build.hpp"
+#include "builder/script/runtime.hpp"
+#include "test_support.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <functional>
+#include <optional>
+#include <thread>
+#include <unordered_set>
+#include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+using namespace builder::script;
+namespace contracts = builder::contracts;
+namespace engine = builder::engine;
+namespace fs = std::filesystem;
+
+#ifndef BUILDER_ENGINE_SOURCE_DIR
+#define BUILDER_ENGINE_SOURCE_DIR "."
+#endif
+
+namespace {
+
+bool logContains(const std::vector<std::string>& logs, const std::string& needle) {
+    return std::any_of(logs.begin(), logs.end(), [&](const std::string& line) {
+        return line.find(needle) != std::string::npos;
+    });
+}
+
+std::string joinedLogs(const std::vector<std::string>& logs) {
+    std::string out;
+    for (const std::string& line : logs) {
+        out += line;
+        out += '\n';
+    }
+    return out;
+}
+
+bool loadOk(Runtime& runtime, const std::string& path, const std::string& symbol,
+            const std::vector<RuntimeParameterSpec>& specs = {},
+            const std::vector<std::string>& dependencyDirectories = {}) {
+    std::string error;
+    const bool ok = runtime.loadLibrary(path, dependencyDirectories, symbol, specs, &error);
+    if (!ok) {
+        std::fprintf(stderr, "loadLibrary(%s, %s) failed: %s\n", path.c_str(), symbol.c_str(), error.c_str());
+    }
+    return ok;
+}
+
+std::vector<RuntimeParameterSpec> specsOf(const std::string& script) {
+    std::vector<RuntimeParameterSpec> specs;
+    for (const Parameter& parameter : parseParameters(script)) {
+        specs.push_back({parameter.displayName, parameter.minValue, parameter.maxValue,
+                         parameter.defaultValue, parameter.decimals});
+    }
+    return specs;
+}
+
+// ---------------------------------------------------------------------------
+// Hand-written ABI fixture library (compiled with the real toolchain).
+// Mirrors the Playground PlaygroundScriptTestFixture symbols, plus range /
+// point-cloud / multi-image / lease / async / parameter-pixel emitters.
+// ---------------------------------------------------------------------------
+
+const char* kFixtureSource = R"FIXTURE(
+#include "builder/script/runtime.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <stdexcept>
+#include <thread>
+
+using namespace builder::script;
+
+#if defined(FIXTURE_WITH_DEP)
+extern "C" int fixture_dep_value();
+#endif
+#ifndef FIXTURE_ABI_VALUE
+#define FIXTURE_ABI_VALUE 7
+#endif
+
+#if defined(_WIN32)
+#define FIXTURE_EXPORT __declspec(dllexport)
+#else
+#define FIXTURE_EXPORT __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+using FrameCallback = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*, std::uint64_t, void*);
+using LogCallback = void (*)(const char*, int, void*);
+
+FrameCallback frameCallback = nullptr;
+void* frameUserData = nullptr;
+LogCallback logCallback = nullptr;
+void* logUserData = nullptr;
+std::atomic<int> leaseReleases{0};
+const unsigned char kPixels[] = {1U, 2U, 3U, 4U};
+
+void emitLog(const char* message) {
+    if (logCallback) logCallback(message, 0, logUserData);
+}
+
+RuntimeOutputDestinationView anonymousDest() {
+    return RuntimeOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U};
+}
+
+void emit(const RuntimeOutputDestinationView& dest, const RuntimeFrameView& frame, std::uint64_t lease = 0) {
+    if (frameCallback) frameCallback(&dest, &frame, lease, frameUserData);
+}
+
+void emitImageTo(const RuntimeOutputDestinationView& dest, std::int32_t stride, std::uint64_t lease = 0) {
+    RuntimeFrameView frame{};
+    frame.presentMask = 1U;
+    frame.image.data = kPixels;
+    frame.image.width = 2;
+    frame.image.height = 2;
+    frame.image.channels = 1;
+    frame.image.stride = stride;
+    frame.image.pixelFormat = 1;
+    frame.image.bitsPerPixel = 8;
+    emit(dest, frame, lease);
+}
+
+void emitImage(std::int32_t stride, std::uint64_t lease = 0) {
+    emitImageTo(anonymousDest(), stride, lease);
+}
+
+void emitPixel(unsigned char value) {
+    static unsigned char pixel = 0;
+    pixel = value;
+    RuntimeFrameView frame{};
+    frame.presentMask = 1U;
+    frame.image.data = &pixel;
+    frame.image.width = 1;
+    frame.image.height = 1;
+    frame.image.channels = 1;
+    frame.image.stride = 1;
+    frame.image.pixelFormat = 1;
+    frame.image.bitsPerPixel = 8;
+    emit(anonymousDest(), frame);
+}
+
+} // namespace
+
+extern "C" {
+
+FIXTURE_EXPORT int playgroundDynamicLoaderFixtureValue() { return 42; }
+
+#ifndef FIXTURE_NO_ABI
+FIXTURE_EXPORT int playground_script_abi_version() { return FIXTURE_ABI_VALUE; }
+#endif
+
+FIXTURE_EXPORT void set_script_log_callback(LogCallback callback, void* userData) {
+    logCallback = callback;
+    logUserData = userData;
+}
+
+FIXTURE_EXPORT void set_script_frame_output_callback(FrameCallback callback, void* userData) {
+    frameCallback = callback;
+    frameUserData = userData;
+}
+
+FIXTURE_EXPORT void release_script_image_output(std::uint64_t leaseId) {
+    if (leaseId == 77U) ++leaseReleases;
+}
+
+FIXTURE_EXPORT int fixture_lease_releases() { return leaseReleases.load(); }
+
+FIXTURE_EXPORT std::int32_t initialize_script() {
+    emitLog("fixture init");
+    emitImage(2);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t release_script() {
+    emitLog("fixture release");
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_frame(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_valid_output(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_failed_after_output(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2);
+    return 1;
+}
+
+FIXTURE_EXPORT std::int32_t process_invalid_output(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2);
+    emitImage(0);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_two_outputs(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2);
+    emitImage(2);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_throw_after_output(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2);
+    throw std::runtime_error("boom after show");
+}
+
+FIXTURE_EXPORT std::int32_t process_param_pixel(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double* params, std::int32_t paramCount) {
+    const double value = (params && paramCount > 0) ? params[0] : 0.0;
+    emitPixel(static_cast<unsigned char>(value));
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_named(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    const RuntimeOutputDestinationView named{2U, {0U, 0U, 0U}, 0U, "named", 5U};
+    emitImageTo(named, 2);
+    const RuntimeOutputDestinationView window{3U, {0U, 0U, 0U}, 0U, "Win", 3U};
+    emitImageTo(window, 2);
+    emitImage(2);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_bad_destination(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    RuntimeOutputDestinationView bad = anonymousDest();
+    bad.kind = 9U;
+    emitImageTo(bad, 2);
+    emitImage(2);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_range(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
+    static const float x[] = {10.0F, 20.0F, 30.0F, 40.0F};
+    static const float y[] = {100.0F, 200.0F, 300.0F, 400.0F};
+    static const unsigned char mask[] = {1U, 1U, 0U, 1U};
+    static const unsigned char rgb[] = {1U, 2U, 3U, 4U, 5U, 6U, 7U, 8U, 9U, 10U, 11U, 12U};
+    RuntimeFrameView frame{};
+    frame.presentMask = 2U;
+    frame.range.width = 2;
+    frame.range.height = 2;
+    frame.range.zValues = z;
+    frame.range.validMask = mask;
+    frame.range.xValues = x;
+    frame.range.yValues = y;
+    frame.range.rgb = rgb;
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_malformed_range(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
+    static const float x[] = {10.0F, 20.0F, 30.0F, 40.0F};
+    RuntimeFrameView frame{};
+    frame.presentMask = 2U;
+    frame.range.width = 2;
+    frame.range.height = 2;
+    frame.range.zValues = z;
+    frame.range.xValues = x;  // yValues stays null: malformed.
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_pointcloud(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const float xyz[] = {1.0F, 2.0F, 3.0F, -9.0F, 4.0F, 5.0F, 6.0F, -9.0F};
+    static const unsigned char rgb[] = {10U, 20U, 30U, 40U, 50U, 60U};
+    RuntimeFrameView frame{};
+    frame.presentMask = 4U;
+    frame.pointCloud.xyz = xyz;
+    frame.pointCloud.pointCount = 2;
+    frame.pointCloud.pointStep = 16;
+    frame.pointCloud.rgb = rgb;
+    frame.pointCloud.rgbByteCount = 6;
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_multi_images(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const unsigned char first[] = {11U, 12U, 13U, 14U};
+    static const unsigned char second[] = {21U, 22U};
+    static RuntimeImageResourceView images[2];
+    images[0] = RuntimeImageResourceView{};
+    images[0].data = first;
+    images[0].width = 2;
+    images[0].height = 2;
+    images[0].channels = 1;
+    images[0].stride = 2;
+    images[0].pixelFormat = 1;
+    images[0].bitsPerPixel = 8;
+    images[0].id = "first";
+    images[1] = RuntimeImageResourceView{};
+    images[1].data = second;
+    images[1].width = 1;
+    images[1].height = 2;
+    images[1].channels = 1;
+    images[1].stride = 1;
+    images[1].pixelFormat = 1;
+    images[1].bitsPerPixel = 8;
+    images[1].id = "second";
+    RuntimeFrameView frame{};
+    frame.presentMask = 1U;
+    frame.images = images;
+    frame.imageCount = 2;
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_lease_image(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitImage(2, 77U);
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_spawn_async(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        emitImage(2);
+    }).detach();
+    return 0;
+}
+
+FIXTURE_EXPORT std::int32_t process_dep_value(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+#if defined(FIXTURE_WITH_DEP)
+    emitPixel(static_cast<unsigned char>(fixture_dep_value()));
+#else
+    emitPixel(0U);
+#endif
+    return 0;
+}
+
+} // extern "C"
+)FIXTURE";
+
+const char* kDepSource = R"DEP(
+#if defined(_WIN32)
+#define DEP_EXPORT __declspec(dllexport)
+#else
+#define DEP_EXPORT __attribute__((visibility("default")))
+#endif
+extern "C" DEP_EXPORT int fixture_dep_value() { return 41; }
+)DEP";
+
+struct FixtureBuild {
+    bool attempted = false;
+    bool ok = false;
+    std::string reason;
+    fs::path dir;
+    std::string libPath;
+    std::string abi6Path;
+    std::string noAbiPath;
+    std::string depMainPath;
+    std::string depDirUtf8;
+    std::string depReason;  // set when the dependency case cannot run
+};
+
+FixtureBuild& fixtureBuild() {
+    static FixtureBuild build;
+    return build;
+}
+
+// Compiles one fixture TU with the real toolchain. Returns the library
+// path (UTF-8), or nullopt when no usable toolchain exists (`reason` set,
+// no failure counted) or the compile failed (failure counted).
+std::optional<std::string> compileFixture(const fs::path& dir, const std::string& sourceName,
+                                          const std::string& sourceText,
+                                          const std::function<void(engine::CompilePlan&)>& tweak,
+                                          std::string* reason) {
+    engine::LibraryRegistry registry;
+    engine::BuildEnvironment env = engine::detectBuildEnvironment(engine::ToolPaths{}, engine::ToolchainDefaults{}, registry);
+    const std::string validation = env.validationError();
+    if (!validation.empty()) {
+        *reason = validation;
+        return std::nullopt;
+    }
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    writeFile(dir / pathFromUtf8(sourceName), sourceText);
+    engine::CompileRequest request;
+    request.scratchDir = utf8Path(dir);
+    request.sourceFileName = sourceName;
+    request.extraIncludeDirs = {std::string(BUILDER_ENGINE_SOURCE_DIR) + "/src/engine/include"};
+    std::string error;
+    std::optional<engine::CompilePlan> plan = engine::prepareCompile(env, request, &error);
+    CHECK(plan.has_value());
+    if (!plan) {
+        *reason = error;
+        return std::nullopt;
+    }
+    if (tweak) tweak(*plan);
+    const engine::CompileOutcome outcome = engine::compile(*plan, engine::CancelToken{}, std::chrono::milliseconds(300000));
+    if (!outcome.succeeded()) {
+        std::fprintf(stderr, "fixture compile %s failed status=%d exit=%d error=%s\nlog:\n%s\n",
+                     sourceName.c_str(), static_cast<int>(outcome.status), outcome.exitCode,
+                     outcome.error.c_str(), outcome.log.c_str());
+        CHECK(outcome.succeeded());
+        *reason = "fixture compile failed: " + outcome.log;
+        return std::nullopt;
+    }
+    return outcome.libraryPath;
+}
+
+void insertDefine(engine::CompilePlan& plan, const std::string& definition, bool msvcStyle) {
+    const std::string arg = msvcStyle ? "/D" + definition : "-D" + definition;
+    plan.arguments.insert(plan.arguments.begin() + 1, arg);
+}
+
+bool ensureFixtures() {
+    FixtureBuild& build = fixtureBuild();
+    if (build.attempted) return build.ok;
+    build.attempted = true;
+    build.dir = unicodeTempDir("runtime-fixture");
+
+    build.libPath = compileFixture(build.dir, "fixture.cpp", kFixtureSource, {}, &build.reason)
+                        .value_or("");
+    if (build.libPath.empty()) return false;
+
+    build.abi6Path = compileFixture(build.dir, "fixture_abi6.cpp", kFixtureSource,
+                                    [](engine::CompilePlan& plan) {
+                                        const bool msvc = plan.compilerPath.find("cl.exe") != std::string::npos
+                                            || plan.compilerPath.find("clang-cl") != std::string::npos;
+                                        insertDefine(plan, "FIXTURE_ABI_VALUE=6", msvc);
+                                    },
+                                    &build.reason)
+                         .value_or("");
+    if (build.abi6Path.empty()) return false;
+
+    build.noAbiPath = compileFixture(build.dir, "fixture_noabi.cpp", kFixtureSource,
+                                     [](engine::CompilePlan& plan) {
+                                         const bool msvc = plan.compilerPath.find("cl.exe") != std::string::npos
+                                             || plan.compilerPath.find("clang-cl") != std::string::npos;
+                                         insertDefine(plan, "FIXTURE_NO_ABI=1", msvc);
+                                     },
+                                     &build.reason)
+                          .value_or("");
+    if (build.noAbiPath.empty()) return false;
+
+    // Dependency library in a Korean subdirectory, then the main fixture
+    // linked against it. The main library lives in the (already Unicode)
+    // fixture dir; the dependency directory argument is Korean too.
+    const fs::path depDir = build.dir / pathFromUtf8("의존성 폴더");
+    build.depDirUtf8 = utf8Path(depDir);
+    std::error_code ec;
+    fs::create_directories(depDir, ec);
+    const std::string depLibPath = compileFixture(depDir, "fixturedep.cpp", kDepSource, {}, &build.reason)
+                                       .value_or("");
+    if (depLibPath.empty()) return false;
+    engine::LibraryRegistry registry;
+    engine::BuildEnvironment env = engine::detectBuildEnvironment(engine::ToolPaths{}, engine::ToolchainDefaults{}, registry);
+    const std::string suffix = env.sharedLibrarySuffix;
+    const fs::path depSourcePath = pathFromUtf8(depLibPath);
+    const std::string depFileName = env.isMsvc() ? "fixturedep" + suffix : "libfixturedep" + suffix;
+    const fs::path depDest = depDir / pathFromUtf8(depFileName);
+    fs::copy_file(depSourcePath, depDest, fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+#if defined(_WIN32)
+    // The import library sits next to the DLL with a .lib suffix.
+    fs::path importSource = depSourcePath;
+    importSource.replace_extension(".lib");
+    const fs::path importDest = depDir / pathFromUtf8("fixturedep.lib");
+    fs::copy_file(importSource, importDest, fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+#endif
+#if defined(__APPLE__)
+    // dyld does not search LC_RPATH for a bare leaf install name, so the
+    // copied dependency gets an @rpath install name before the main
+    // library links against it. (Linux searches DT_RUNPATH for the bare
+    // DT_NEEDED name; Windows uses its DLL search dirs.)
+    {
+        engine::ProcessSpec spec;
+        spec.program = "/usr/bin/install_name_tool";
+        spec.arguments = {"-id", "@rpath/" + depFileName, utf8Path(depDest)};
+        const engine::ProcessResult result = engine::runProcess(spec);
+        if (result.status != engine::ProcessStatus::Exited || result.exitCode != 0) {
+            build.depReason = "install_name_tool failed: " + result.standardError;
+        }
+    }
+#endif
+    if (build.depReason.empty()) {
+        const std::string depDirUtf8 = build.depDirUtf8;
+        build.depMainPath = compileFixture(build.dir, "fixture_dep.cpp", kFixtureSource,
+                                           [depDirUtf8, &env](engine::CompilePlan& plan) {
+                                               insertDefine(plan, "FIXTURE_WITH_DEP=1", env.isMsvc());
+                                               if (env.isMsvc()) {
+                                                   for (std::size_t i = 0; i < plan.arguments.size(); ++i) {
+                                                       if (plan.arguments[i] == "/link") {
+                                                           plan.arguments.insert(plan.arguments.begin() + static_cast<long>(i) + 1,
+                                                                                 "/LIBPATH:" + depDirUtf8);
+                                                           break;
+                                                       }
+                                                   }
+                                                   for (std::size_t i = 0; i < plan.arguments.size(); ++i) {
+                                                       if (plan.arguments[i] == "/OUT:" + plan.outputFileName) {
+                                                           plan.arguments.insert(plan.arguments.begin() + static_cast<long>(i),
+                                                                                 "fixturedep.lib");
+                                                           break;
+                                                       }
+                                                   }
+                                               } else {
+                                                   plan.arguments.push_back("-L" + depDirUtf8);
+                                                   plan.arguments.push_back("-lfixturedep");
+                                                   plan.arguments.push_back("-Wl,-rpath," + depDirUtf8);
+                                               }
+                                           },
+                                           &build.reason)
+                                .value_or("");
+        if (build.depMainPath.empty()) {
+            build.depReason = build.reason;
+        }
+    }
+
+    build.ok = true;
+    return true;
+}
+
+bool fixturesUsable(const char* tag) {
+    if (!ensureFixtures()) {
+        std::fprintf(stderr, "skip %s: %s\n", tag, fixtureBuild().reason.c_str());
+        return false;
+    }
+    return true;
+}
+
+// Reads an int counter exported by the fixture through a direct dlopen
+// (the test's own handle; the runtime keeps its own mapping alive).
+int fixtureCounter(const std::string& libPath, const char* symbol) {
+#if defined(_WIN32)
+    const HMODULE module = LoadLibraryW(pathFromUtf8(libPath).wstring().c_str());
+    if (!module) return -1;
+    const auto fn = reinterpret_cast<int (*)()>(GetProcAddress(module, symbol));
+    const int value = fn ? fn() : -1;
+    FreeLibrary(module);
+    return value;
+#else
+    void* handle = ::dlopen(libPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!handle) return -1;
+    const auto fn = reinterpret_cast<int (*)()>(::dlsym(handle, symbol));
+    const int value = fn ? fn() : -1;
+    ::dlclose(handle);
+    return value;
+#endif
+}
+
+std::string copyLibrary(const std::string& fromUtf8, const fs::path& to) {
+    std::error_code ec;
+    fs::copy_file(pathFromUtf8(fromUtf8), to, fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    return utf8Path(to);
+}
+
+// Builds a generated script library through BE's buildScript path.
+// nullopt + printed skip reason when the toolchain is unavailable.
+std::optional<std::string> buildGenerated(const char* tag, const std::string& script, fs::path* dirOut) {
+    const fs::path dir = unicodeTempDir(tag);
+    *dirOut = dir;
+    engine::LibraryRegistry registry;
+    const ScriptEnvironment env = detectScriptEnvironment(engine::ToolPaths{}, engine::ToolchainDefaults{}, registry);
+    const std::string validation = env.build.validationError();
+    if (!validation.empty()) {
+        std::fprintf(stderr, "skip generated %s: %s\n", tag, validation.c_str());
+        fs::remove_all(dir);
+        return std::nullopt;
+    }
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{7};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{3}, 1};
+    request.source = script;
+    request.scratchDir = utf8Path(dir / "scratch");
+    request.timeout = std::chrono::milliseconds(300000);
+    const contracts::BuildResult result = buildScript(env, request);
+    if (result.status == contracts::BuildStatus::ToolchainUnavailable) {
+        std::fprintf(stderr, "skip generated %s: %s\n", tag, result.logUtf8.c_str());
+        fs::remove_all(dir);
+        return std::nullopt;
+    }
+    if (result.status != contracts::BuildStatus::Succeeded) {
+        std::fprintf(stderr, "generated %s build failed status=%d log:\n%s\n", tag,
+                     static_cast<int>(result.status), result.logUtf8.c_str());
+        CHECK(result.status == contracts::BuildStatus::Succeeded);
+        fs::remove_all(dir);
+        return std::nullopt;
+    }
+    CHECK(!result.artifactPathUtf8.empty());
+    return result.artifactPathUtf8;
+}
+
+void cleanupDir(const fs::path& dir) {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+// ---------------------------------------------------------------------------
+// Pure value/validation cases (always run).
+// ---------------------------------------------------------------------------
+
+void destinationValidation() {
+    // Anonymous form.
+    CHECK(!OutputDestination::anonymousTab(0).has_value());
+    const auto first = OutputDestination::anonymousTab(1);
+    CHECK(first.has_value());
+    CHECK(first->isValid());
+    CHECK(first->displayLabel() == "Output 1");
+    const auto twelfth = OutputDestination::anonymousTab(12);
+    CHECK(twelfth.has_value() && twelfth->displayLabel() == "Output 12");
+
+    // Length bound counts UTF-16 code units (QString units in Playground).
+    CHECK(OutputDestination::namedTab(std::string(127, 'a')).has_value());
+    CHECK(OutputDestination::namedTab(std::string(128, 'a')).has_value());
+    CHECK(!OutputDestination::namedTab(std::string(129, 'a')).has_value());
+    // A supplementary-plane code point (4 UTF-8 bytes) costs 2 units:
+    // 126 + emoji = 128 units passes, 127 + emoji = 129 fails (the pair
+    // straddles the limit).
+    const std::string emoji = "\xF0\x9F\x98\x80";
+    CHECK(OutputDestination::namedTab(std::string(126, 'a') + emoji).has_value());
+    CHECK(!OutputDestination::namedTab(std::string(127, 'a') + emoji).has_value());
+    // BMP non-ASCII: one unit per code point regardless of byte length.
+    const std::string hangul = "\xED\x95\x9C";  // U+D55C
+    CHECK(OutputDestination::namedTab(hangul + std::string(127, 'a')).has_value());
+    CHECK(!OutputDestination::namedTab(hangul + std::string(128, 'a')).has_value());
+
+    // Invalid UTF-8 is rejected outright.
+    CHECK(!OutputDestination::namedTab(std::string("\xC3\x28", 2)).has_value());       // bad continuation
+    CHECK(!OutputDestination::namedTab(std::string("\xC0\x80", 2)).has_value());       // overlong NUL
+    CHECK(!OutputDestination::namedTab(std::string("\xED\xA0\x80", 3)).has_value());   // surrogate
+    CHECK(!OutputDestination::namedTab(std::string("\xE2\x82", 2)).has_value());       // truncated
+    CHECK(!OutputDestination::namedTab(std::string("a\0b", 3)).has_value());           // embedded NUL
+    CHECK(OutputDestination::namedTab("caf\xC3\xA9").has_value());                     // valid é
+
+    // Trimming mirrors QString::trimmed() (Unicode spaces).
+    const auto trimmed = OutputDestination::namedTab(" \t Foo \n");
+    CHECK(trimmed.has_value());
+    CHECK(trimmed.has_value() && trimmed->name == "Foo");
+    CHECK(trimmed.has_value() && trimmed->displayLabel() == "Foo");
+    CHECK(!OutputDestination::namedTab("   ").has_value());
+    CHECK(!OutputDestination::namedTab("").has_value());
+    const std::string nbsp = "\xC2\xA0";  // U+00A0 is a QString space
+    const auto nbspTrimmed = OutputDestination::namedTab(nbsp + "Bar" + nbsp);
+    CHECK(nbspTrimmed.has_value() && nbspTrimmed->name == "Bar");
+    // Interior spaces are kept; an untrimmed stored name is invalid.
+    CHECK(OutputDestination::namedTab("a b").has_value());
+    OutputDestination untrimmed{OutputKind::NamedTab, 0, " x"};
+    CHECK(!untrimmed.isValid());
+
+    // Reserved internal tab name, case-insensitive, NamedTab only.
+    CHECK(!OutputDestination::namedTab("Original").has_value());
+    CHECK(!OutputDestination::namedTab("original").has_value());
+    CHECK(!OutputDestination::namedTab("ORIGINAL").has_value());
+    CHECK(!OutputDestination::namedTab(" oRiGiNaL ").has_value());
+    CHECK(OutputDestination::windowNamed("Original").has_value());
+    CHECK(OutputDestination::namedTab("Originals").has_value());
+
+    // Manually assembled invalid values.
+    OutputDestination badOrdinal{OutputKind::NamedTab, 5, "x"};
+    CHECK(!badOrdinal.isValid());
+    OutputDestination badAnonymous{OutputKind::AnonymousTab, 0, "x"};
+    CHECK(!badAnonymous.isValid());
+    OutputDestination unassigned{OutputKind::AnonymousTab, 0, ""};
+    CHECK(unassigned.isUnassignedAnonymous());
+    CHECK(!unassigned.isValid());
+    CHECK(!first->isUnassignedAnonymous());
+
+    // Byte cap constant and its effect far above the unit bound.
+    CHECK(kOutputNameMaxBytes == 65536U);
+    CHECK(kOutputNameMaxLength == 128U);
+    CHECK(!OutputDestination::namedTab(std::string(70000, 'a')).has_value());
+
+    // Equality and std::hash agree (Playground exposed qHash the same way).
+    std::unordered_set<OutputDestination> destinations;
+    destinations.insert(*OutputDestination::namedTab("Target"));
+    destinations.insert(*OutputDestination::namedTab("Target"));
+    destinations.insert(*OutputDestination::namedTab("Other"));
+    destinations.insert(*OutputDestination::anonymousTab(2));
+    destinations.insert(*OutputDestination::anonymousTab(3));
+    CHECK(destinations.size() == 4U);
+    CHECK(destinations.count(*OutputDestination::namedTab("Target")) == 1U);
+}
+
+void runtimeValueTypes() {
+    // Samples: owned form observes the vector, borrowed form the span.
+    RuntimeSamples<float> owned;
+    owned.owned = {1.0F, 2.0F, 3.0F};
+    CHECK(!owned.isBorrowed());
+    CHECK(owned.size() == 3U && owned[1] == 2.0F);
+    CHECK(owned.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F}));
+    const float span[] = {7.0F, 8.0F};
+    RuntimeSamples<float> borrowed{std::shared_ptr<const void>{}, span, 2U, {}};
+    CHECK(borrowed.isBorrowed());
+    CHECK(borrowed.size() == 2U && borrowed.data() == span);
+    CHECK(borrowed.toVector() == std::vector<float>({7.0F, 8.0F}));
+
+    // Range / point-cloud validity shapes.
+    RuntimeRange range;
+    CHECK(!range.isValid());
+    range.width = 2;
+    range.height = 2;
+    range.zValues.owned = {1.0F, 2.0F, 3.0F, 4.0F};
+    CHECK(range.isValid());
+    range.xValues.owned = {1.0F};  // x without y is invalid
+    CHECK(!range.isValid());
+    range.yValues.owned = {1.0F, 2.0F, 3.0F, 4.0F};
+    CHECK(!range.isValid());  // x size mismatch
+    range.xValues.owned.assign(4, 0.0F);
+    CHECK(range.isValid());
+    range.rgb.owned.assign(11, 0U);  // needs count*3
+    CHECK(!range.isValid());
+
+    RuntimePointCloud cloud;
+    CHECK(!cloud.isValid());
+    cloud.xyz.owned = {1.0F, 2.0F};
+    CHECK(!cloud.isValid());  // not a whole point
+    cloud.xyz.owned.assign(6, 0.0F);
+    CHECK(cloud.isValid());
+    cloud.rgb.owned.assign(3, 0U);  // needs one RGB per point
+    CHECK(!cloud.isValid());
+
+    // Image view buffer: inline capacity, then spill (Playground worker
+    // test pinned kInlineCapacity == 16).
+    CHECK(RuntimeImageViewBuffer::kInlineCapacity == 16U);
+    RuntimeImageViewBuffer buffer;
+    CHECK(buffer.empty() && buffer.data() == nullptr);
+    for (int i = 0; i < 20; ++i) {
+        RuntimeImageResourceView view{};
+        view.width = i;
+        buffer.push_back(view);
+    }
+    CHECK(buffer.size() == 20U);
+    CHECK(buffer[0].width == 0 && buffer[16].width == 16 && buffer.back().width == 19);
+    RuntimeImageViewBuffer copy = buffer;
+    CHECK(copy.size() == 20U && copy[19].width == 19);
+    RuntimeImageViewBuffer moved = std::move(copy);
+    CHECK(moved.size() == 20U && copy.empty());
+    moved.clear();
+    CHECK(moved.empty() && moved.data() == nullptr);
+
+    // Failure-code tags.
+    CHECK(processFailureCodeName(ProcessFailureCode::None) == nullptr);
+    CHECK(std::string(processFailureCodeName(ProcessFailureCode::RuntimeFailed)) == "runtime-failed");
+    CHECK(std::string(processFailureCodeName(ProcessFailureCode::OutputRefused)) == "output-refused");
+
+    // ABI constants.
+    CHECK(kScriptAbiVersion == 7);
+    CHECK(std::string(kProcessSymbolName) == "process_frame");
+}
+
+// ---------------------------------------------------------------------------
+// Fixture-library cases.
+// ---------------------------------------------------------------------------
+
+void fixtureLifecycle() {
+    if (!fixturesUsable("fixtureLifecycle")) return;
+    const std::string& lib = fixtureBuild().libPath;
+
+    int independentOutputs = 0;
+    std::vector<std::string> logs;
+    {
+        Runtime runtime;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        runtime.setOutputConsumer([&](RuntimeOutput&& output) {
+            if (output.destination.isUnassignedAnonymous() && output.frame.image && output.frame.image->isValid()) {
+                ++independentOutputs;
+            }
+        });
+        const std::vector<RuntimeParameterSpec> specs = {{"Gain", 0.0, 10.0, 2.0, 1}};
+        CHECK(loadOk(runtime, lib, "process_frame", specs));
+        CHECK(runtime.parameterSpecs().size() == 1U);
+        CHECK(runtime.parameterSpecs()[0].name == "Gain");
+        CHECK(runtime.getParameter(0) == 2.0);
+        runtime.setParameter(0, 4.5);
+        CHECK(runtime.getParameter(0) == 4.5);
+        // Bounds / invalid index handling.
+        CHECK(runtime.getParameter(-1) == 0.0);
+        CHECK(runtime.getParameter(99) == 0.0);
+        CHECK(runtime.getParameter(1000000) == 0.0);
+        runtime.setParameter(-1, 9.0);
+        runtime.setParameter(99, 9.0);
+        runtime.setParameter(1000000, 9.0);
+        CHECK(runtime.getParameter(0) == 4.5);
+
+        CHECK(runtime.initialize());
+        CHECK(runtime.isLoaded());
+        CHECK(independentOutputs == 1);
+        CHECK(logContains(logs, "fixture init"));
+
+        // A later process call with no output must not inherit the
+        // initializer's independent output.
+        bool failed = true;
+        ProcessFailureCode code = ProcessFailureCode::OutputRefused;
+        CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed, &code));
+        CHECK(!failed);
+        CHECK(code == ProcessFailureCode::None);
+        CHECK(independentOutputs == 1);
+
+        logs.clear();
+        runtime.release();
+        CHECK(!runtime.isLoaded());
+        CHECK(logContains(logs, "fixture release"));
+        // Second release is a no-op (no duplicate @release).
+        logs.clear();
+        runtime.release();
+        CHECK(logs.empty());
+        // Processing after release reports failure.
+        failed = false;
+        CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed));
+        CHECK(failed);
+    }
+
+    // Destructor while loaded unloads and frees the path reservation.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_frame"));
+        CHECK(runtime.initialize());
+        CHECK(runtime.isLoaded());
+    }
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_frame"));
+        CHECK(runtime.initialize());
+    }
+}
+
+void transactionalLoadAndAbi() {
+    if (!fixturesUsable("transactionalLoadAndAbi")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    const fs::path dir = fixtureBuild().dir;
+
+    std::string error;
+    {
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, lib, "process_valid_output"));
+    CHECK(runtime.initialize());
+
+    const auto processOnce = [&] {
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            if (frame.isValid()) ++delivered;
+        };
+        const bool published = runtime.process(RuntimeInput{}, callbacks);
+        return std::pair<bool, int>{published, delivered};
+    };
+    { const auto once = processOnce(); CHECK(once.first && once.second == 1); }
+
+    // Empty path / empty symbol.
+    CHECK(!runtime.loadLibrary("", {}, "process_frame", {}, &error));
+    CHECK(error == "Shared-library path is empty.");
+    CHECK(!runtime.loadLibrary(lib, {}, "", {}, &error));
+    CHECK(error == "Script process symbol is empty.");
+    // Missing process symbol (on a copy: the active path itself stops
+    // at the exclusivity reservation before symbol resolution).
+    const std::string symbolCopy = copyLibrary(lib, dir / "symbol_probe_fixture.dylib");
+    CHECK(!runtime.loadLibrary(symbolCopy, {}, "no_such_symbol", {}, &error));
+    CHECK(error.find("not resolved") != std::string::npos);
+    // Nonexistent file and invalid file.
+    const std::string missing = utf8Path(dir / "missing_lib.dylib");
+    CHECK(!runtime.loadLibrary(missing, {}, "process_frame", {}, &error));
+    CHECK(!error.empty());
+    const fs::path invalidPath = dir / "invalid_lib.bin";
+    writeFile(invalidPath, "not a dynamic library");
+    CHECK(!runtime.loadLibrary(utf8Path(invalidPath), {}, "process_frame", {}, &error));
+    // ABI version mismatch and missing ABI export.
+    CHECK(!runtime.loadLibrary(fixtureBuild().abi6Path, {}, "process_frame", {}, &error));
+    CHECK(error.find("Unsupported generated script ABI version 6; expected 7.") != std::string::npos);
+    CHECK(!runtime.loadLibrary(fixtureBuild().noAbiPath, {}, "process_frame", {}, &error));
+    CHECK(error.find("does not export playground_script_abi_version") != std::string::npos);
+
+    // Every failed load above kept the previous library active.
+    CHECK(runtime.isLoaded());
+    { const auto once = processOnce(); CHECK(once.first && once.second == 1); }
+    runtime.release();
+    } // main transactional runtime destroyed: its reservation is freed
+
+
+    // A failed load releases the path reservation: the same path can be
+    // fixed up and loaded afterwards (Playground
+    // failedDynamicLibraryLoadReleasesPath).
+    const std::string recovered = copyLibrary(lib, dir / "recovered_fixture.bin");
+    // (copyLibrary wrote over the fingerprinted name only if identical
+    // source; here write garbage first, fail, then replace.)
+    writeFile(pathFromUtf8(recovered), "not a dynamic library");
+    Runtime second;
+    CHECK(!second.loadLibrary(recovered, {}, "process_frame", {}, &error));
+    CHECK(!error.empty());
+    copyLibrary(lib, pathFromUtf8(recovered));
+    CHECK(loadOk(second, recovered, "process_valid_output"));
+    CHECK(second.initialize());
+    second.release();
+
+    // Exclusive ownership: a second runtime cannot take the same path
+    // while the first owns it; destruction frees the reservation.
+    {
+        Runtime first;
+        CHECK(loadOk(first, lib, "process_frame"));
+        CHECK(first.initialize());
+        Runtime rival;
+        CHECK(!rival.loadLibrary(lib, {}, "process_frame", {}, &error));
+        CHECK(error.find("already active") != std::string::npos);
+        first.release();
+        // release() keeps the library mapped, so the path stays owned
+        // until the runtime is destroyed.
+        CHECK(!rival.loadLibrary(lib, {}, "process_frame", {}, &error));
+    }
+    {
+        Runtime scoped;
+        CHECK(loadOk(scoped, lib, "process_frame"));
+        CHECK(scoped.initialize());
+        scoped.release();
+    }
+}
+
+void failedInvocationsPublishNothing() {
+    if (!fixturesUsable("failedInvocationsPublishNothing")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    struct Case {
+        const char* symbol;
+        bool published;
+        bool failed;
+        ProcessFailureCode code;
+    };
+    const Case cases[] = {
+        {"process_valid_output", true, false, ProcessFailureCode::None},
+        {"process_failed_after_output", false, true, ProcessFailureCode::RuntimeFailed},
+        {"process_invalid_output", false, true, ProcessFailureCode::OutputRefused},
+        {"process_throw_after_output", false, true, ProcessFailureCode::RuntimeFailed},
+    };
+    for (const Case& invocation : cases) {
+        // One runtime per symbol: the loader keeps the path exclusive,
+        // and each runtime is destroyed before the next load.
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, lib, invocation.symbol));
+        CHECK(runtime.initialize());
+
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            if (frame.isValid()) ++delivered;
+        };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        const bool published = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+        // The valid image is delivered synchronously before any failure;
+        // the return value tells the consumer to discard it, so a failed
+        // invocation publishes nothing.
+        CHECK(published == invocation.published);
+        CHECK(failed == invocation.failed);
+        CHECK(code == invocation.code);
+        CHECK(delivered == 1);
+        if (std::string(invocation.symbol) == "process_invalid_output") {
+            CHECK(logContains(logs, "rejected an invalid frame payload"));
+        }
+        if (std::string(invocation.symbol) == "process_throw_after_output") {
+            CHECK(logContains(logs, "Runtime exception: boom after show"));
+        }
+        runtime.release();
+    }
+}
+
+void malformedPayloadsRejected() {
+    if (!fixturesUsable("malformedPayloadsRejected")) return;
+    const std::string& lib = fixtureBuild().libPath;
+
+    // Malformed range (xValues without yValues) rejects the frame.
+    {
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, lib, "process_malformed_range"));
+        CHECK(runtime.initialize());
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(delivered == 0);
+        CHECK(logContains(logs, "rejected an invalid frame payload"));
+        runtime.release();
+    }
+
+    // Invalid destination kind rejects the whole invocation.
+    {
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, lib, "process_bad_destination"));
+        CHECK(runtime.initialize());
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(logContains(logs, "invalid output destination"));
+        runtime.release();
+    }
+
+    // Invalid input view (point cloud rgb size mismatch) fails before the
+    // native call, with no failure code beyond the failed flag.
+    {
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, lib, "process_valid_output"));
+        CHECK(runtime.initialize());
+        RuntimeInput input;
+        const float xyz[] = {1.0F, 2.0F, 3.0F};
+        input.pointCloud.xyz = xyz;
+        input.pointCloud.pointCount = 1;
+        input.pointCloud.rgb = reinterpret_cast<const unsigned char*>(xyz);
+        input.pointCloud.rgbByteCount = 2;  // must be pointCount * 3
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+        CHECK(!runtime.process(input, RuntimeProcessCallbacks{}, &failed, &code));
+        CHECK(failed);
+        CHECK(code == ProcessFailureCode::None);
+        CHECK(logContains(logs, "Invalid script input view."));
+        runtime.release();
+    }
+}
+
+void namedWindowAndTypedOutputs() {
+    if (!fixturesUsable("namedWindowAndTypedOutputs")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    const fs::path dir = fixtureBuild().dir;
+
+    // Named / window / anonymous destinations through the owned path.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_named"));
+        CHECK(runtime.initialize());
+        std::vector<OutputDestination> destinations;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination& destination, RuntimeFrame&& frame) {
+            destinations.push_back(destination);
+            CHECK(frame.image && frame.image->isValid());
+        };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(destinations.size() == 3U);
+        if (destinations.size() == 3U) {
+            CHECK(destinations[0] == *OutputDestination::namedTab("named"));
+            CHECK(destinations[1] == *OutputDestination::windowNamed("Win"));
+            CHECK(destinations[2].isUnassignedAnonymous());
+        }
+        runtime.release();
+    }
+
+    // Range payload.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_range"));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U && outputs[0].range) {
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.width == 2 && range.height == 2);
+            CHECK(range.zValues.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F}));
+            CHECK(range.validMask.toVector() == std::vector<unsigned char>({1U, 1U, 0U, 1U}));
+            CHECK(range.xValues.toVector() == std::vector<float>({10.0F, 20.0F, 30.0F, 40.0F}));
+            CHECK(range.yValues.toVector() == std::vector<float>({100.0F, 200.0F, 300.0F, 400.0F}));
+            CHECK(range.rgb.size() == 12U);
+        } else {
+            CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+        }
+        runtime.release();
+    }
+
+    // Strided point cloud is packed by the owned conversion.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_pointcloud"));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U && outputs[0].pointCloud) {
+            CHECK(outputs[0].pointCloud->xyz.toVector()
+                  == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F}));
+            CHECK(outputs[0].pointCloud->rgb.toVector()
+                  == std::vector<unsigned char>({10U, 20U, 30U, 40U, 50U, 60U}));
+        } else {
+            CHECK(outputs.size() == 1U && outputs[0].pointCloud.has_value());
+        }
+        runtime.release();
+    }
+
+    // Multi-image frame keeps descriptors and payloads.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_multi_images"));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U) {
+            const RuntimeFrame& frame = outputs[0];
+            CHECK(frame.images.size() == 2U);
+            if (frame.images.size() == 2U) {
+                CHECK(frame.images[0].descriptor.id == "first");
+                CHECK(frame.images[1].descriptor.id == "second");
+                CHECK(frame.images[0].image.data()[0] == 11U);
+                CHECK(frame.images[1].image.data()[0] == 21U);
+                CHECK(frame.images[1].image.width == 1 && frame.images[1].image.height == 2);
+            }
+        }
+        runtime.release();
+    }
+
+    // Image lease without a snapshot factory: the lease is released when
+    // the consumer drops the frame storage.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_lease_image"));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U) {
+            CHECK(fixtureCounter(lib, "fixture_lease_releases") == 0);
+            outputs.clear();
+            CHECK(fixtureCounter(lib, "fixture_lease_releases") == 1);
+        }
+        runtime.release();
+    }
+
+    // Snapshot factory: copies before returning, lease released at once,
+    // independent flag false for synchronous outputs.
+    {
+        Runtime runtime;
+        int factoryCalls = 0;
+        std::vector<bool> independentFlags;
+        runtime.setImageSnapshotFactory([&](const unsigned char* data, std::size_t size, bool independent) {
+            ++factoryCalls;
+            independentFlags.push_back(independent);
+            auto storage = std::shared_ptr<const std::uint8_t>(new std::uint8_t[size], std::default_delete<std::uint8_t[]>());
+            std::memcpy(const_cast<std::uint8_t*>(storage.get()), data, size);
+            return storage;
+        });
+        CHECK(loadOk(runtime, lib, "process_lease_image"));
+        CHECK(runtime.initialize());  // initializer image also goes through the factory
+        CHECK(factoryCalls == 1);
+        CHECK(independentFlags.size() == 1U && independentFlags[0]);  // independent outside process
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(factoryCalls == 2);
+        CHECK(independentFlags.size() == 2U && !independentFlags[1]);  // synchronous inside process
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U && outputs[0].image) {
+            CHECK(outputs[0].image->data()[0] == 1U && outputs[0].image->data()[3] == 4U);
+        }
+        // The initializer image carried no lease; the process lease was
+        // released by the runtime right after the factory copy.
+        CHECK(fixtureCounter(lib, "fixture_lease_releases") == 1);
+        runtime.release();
+    }
+    (void)dir;
+}
+
+void sampleStorageFactoryCases() {
+    if (!fixturesUsable("sampleStorageFactoryCases")) return;
+    const std::string& lib = fixtureBuild().libPath;
+
+    // One-copy storage: borrowed spans keep the shared block alive.
+    {
+        Runtime runtime;
+        int factoryCalls = 0;
+        std::size_t requested = 0;
+        bool sawIndependent = true;
+        runtime.setSampleStorageFactory([&](std::size_t bytes, bool independent) {
+            ++factoryCalls;
+            requested = bytes;
+            sawIndependent = independent;
+            RuntimeSampleStorage block;
+            auto storage = std::shared_ptr<void>(new std::uint8_t[bytes], std::default_delete<std::uint8_t[]>());
+            block.owner = storage;
+            block.data = static_cast<std::uint8_t*>(storage.get());
+            block.bytes = bytes;
+            return block;
+        });
+        CHECK(loadOk(runtime, lib, "process_range"));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(factoryCalls == 1);
+        CHECK(requested > 0U);
+        CHECK(!sawIndependent);
+        CHECK(outputs.size() == 1U);
+        if (outputs.size() == 1U && outputs[0].range) {
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.zValues.isBorrowed());
+            CHECK(range.zValues.owner != nullptr);
+            CHECK(range.zValues.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F}));
+            CHECK(range.rgb.isBorrowed() && range.rgb.size() == 12U);
+        }
+        runtime.release();
+    }
+
+    // Refused block rejects the output with no fallback copy.
+    {
+        Runtime runtime;
+        runtime.setSampleStorageFactory([](std::size_t, bool) { return RuntimeSampleStorage{}; });
+        CHECK(loadOk(runtime, lib, "process_range"));
+        CHECK(runtime.initialize());
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(delivered == 0);
+        runtime.release();
+    }
+}
+
+void asyncOutputsBothPaths() {
+    if (!fixturesUsable("asyncOutputsBothPaths")) return;
+    const std::string& lib = fixtureBuild().libPath;
+
+    // OutputConsumer path: initialize output plus a thread-emitted output
+    // outside any process call, exactly once each.
+    {
+        Runtime runtime;
+        int consumerOutputs = 0;
+        runtime.setOutputConsumer([&](RuntimeOutput&& output) {
+            if (output.frame.image && output.frame.image->isValid()) ++consumerOutputs;
+        });
+        CHECK(loadOk(runtime, lib, "process_spawn_async"));
+        CHECK(runtime.initialize());
+        CHECK(consumerOutputs == 1);
+        bool failed = true;
+        CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed));
+        CHECK(!failed);  // completed without synchronous output
+        CHECK(waitUntil([&] { return consumerOutputs == 2; }, 5000));
+        CHECK(consumerOutputs == 2);
+        runtime.release();
+    }
+
+    // View-sink path: the sink makes the single copy and the consumer
+    // receives nothing.
+    {
+        Runtime runtime;
+        int consumerOutputs = 0;
+        runtime.setOutputConsumer([&](RuntimeOutput&&) { ++consumerOutputs; });
+        int sinkOutputs = 0;
+        unsigned char copied[4] = {0, 0, 0, 0};
+        runtime.setOutputViewSink([&](const OutputDestination& destination, const RuntimeFrameView& view) {
+            if (!destination.isUnassignedAnonymous()) return false;
+            if (view.presentMask != 1U || view.imageCount != 0 || !view.image.data) return false;
+            std::memcpy(copied, view.image.data, 4);
+            ++sinkOutputs;
+            return true;
+        });
+        CHECK(loadOk(runtime, lib, "process_spawn_async"));
+        CHECK(runtime.initialize());
+        CHECK(sinkOutputs == 1);
+        CHECK(consumerOutputs == 0);
+        CHECK(copied[0] == 1U && copied[3] == 4U);
+        CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}));
+        CHECK(waitUntil([&] { return sinkOutputs == 2; }, 5000));
+        CHECK(sinkOutputs == 2);
+        CHECK(consumerOutputs == 0);
+        runtime.release();
+    }
+
+    // Synchronous view sink: accepting delivers as a view (no owned
+    // callback); rejecting fails the invocation as OutputRefused.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_valid_output"));
+        CHECK(runtime.initialize());
+        int sinkOutputs = 0;
+        RuntimeProcessCallbacks accept;
+        accept.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) {
+            ++sinkOutputs;
+            return true;
+        };
+        bool failed = true;
+        CHECK(runtime.process(RuntimeInput{}, accept, &failed));
+        CHECK(!failed);
+        CHECK(sinkOutputs == 1);
+
+        RuntimeProcessCallbacks reject;
+        reject.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) { return false; };
+        ProcessFailureCode code = ProcessFailureCode::None;
+        CHECK(!runtime.process(RuntimeInput{}, reject, &failed, &code));
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        runtime.release();
+    }
+}
+
+void parameterSnapshotAndConcurrency() {
+    if (!fixturesUsable("parameterSnapshotAndConcurrency")) return;
+    const std::string& lib = fixtureBuild().libPath;
+
+    Runtime runtime;
+    const std::vector<RuntimeParameterSpec> specs = {{"Gain", 0.0, 100.0, 2.0, 0}};
+    CHECK(loadOk(runtime, lib, "process_param_pixel", specs));
+    CHECK(runtime.initialize());
+
+    unsigned char pixel = 0;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+        if (frame.image && frame.image->data()) pixel = frame.image->data()[0];
+    };
+
+    runtime.setParameter(0, 65.0);
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    CHECK(pixel == 65U);
+
+    // A set from inside the synchronous callback (same thread, during
+    // process) applies to the runtime immediately but only the next
+    // invocation's snapshot.
+    RuntimeProcessCallbacks nested;
+    nested.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+        if (frame.image && frame.image->data()) pixel = frame.image->data()[0];
+        runtime.setParameter(0, 66.0);
+    };
+    CHECK(runtime.process(RuntimeInput{}, nested));
+    CHECK(pixel == 65U);
+    CHECK(runtime.getParameter(0) == 66.0);
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    CHECK(pixel == 66U);
+
+    // Hammering set/get from another thread while processing never
+    // corrupts a snapshot: every pixel is one of the written values.
+    std::atomic<bool> stop{false};
+    std::thread writer([&] {
+        double value = 70.0;
+        while (!stop.load()) {
+            runtime.setParameter(0, value);
+            (void)runtime.getParameter(0);
+            value = value == 70.0 ? 71.0 : 70.0;
+        }
+    });
+    bool sawUnknown = false;
+    for (int i = 0; i < 40; ++i) {
+        if (!runtime.process(RuntimeInput{}, callbacks)) sawUnknown = true;
+        if (pixel != 66U && pixel != 70U && pixel != 71U) sawUnknown = true;
+    }
+    stop.store(true);
+    writer.join();
+    CHECK(!sawUnknown);
+    runtime.release();
+}
+
+void nestedOutputScopeRestored() {
+    if (!fixturesUsable("nestedOutputScopeRestored")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    const fs::path dir = fixtureBuild().dir;
+    const std::string innerLib = copyLibrary(lib, dir / "inner_fixture_copy.dylib");
+
+    for (const bool outerRejects : {false, true}) {
+        Runtime outer;
+        Runtime inner;
+        std::vector<std::string> outerLogs;
+        std::vector<std::string> innerLogs;
+        outer.setLogCallback([&](const std::string& message, bool) { outerLogs.push_back(message); });
+        inner.setLogCallback([&](const std::string& message, bool) { innerLogs.push_back(message); });
+
+        const char* outerSymbol = outerRejects ? "process_invalid_output" : "process_two_outputs";
+        const char* innerSymbol = outerRejects ? "process_valid_output" : "process_invalid_output";
+        CHECK(loadOk(outer, lib, outerSymbol));
+        CHECK(loadOk(inner, innerLib, innerSymbol));
+        CHECK(outer.initialize());
+        CHECK(inner.initialize());
+
+        int innerDelivered = 0;
+        RuntimeProcessCallbacks innerCallbacks;
+        innerCallbacks.frameViewOutput = [&](const OutputDestination& destination, const RuntimeFrameView& frame) {
+            if (!destination.isUnassignedAnonymous() || frame.image.width != 2 || frame.image.stride != 2) {
+                return false;
+            }
+            ++innerDelivered;
+            return true;
+        };
+
+        int outerDelivered = 0;
+        bool innerPublished = false;
+        bool innerFailed = false;
+        RuntimeProcessCallbacks outerCallbacks;
+        outerCallbacks.frameOutput = [&](const OutputDestination& destination, RuntimeFrame&& frame) {
+            CHECK(destination.isUnassignedAnonymous());
+            CHECK(frame.image && frame.image->isValid());
+            if (++outerDelivered == 1) {
+                innerPublished = inner.process(RuntimeInput{}, innerCallbacks, &innerFailed);
+            }
+        };
+
+        bool outerFailed = false;
+        CHECK(outer.process(RuntimeInput{}, outerCallbacks, &outerFailed) == !outerRejects);
+        CHECK(outerFailed == outerRejects);
+        CHECK(outerDelivered == (outerRejects ? 1 : 2));
+        CHECK(innerPublished == outerRejects);
+        CHECK(innerFailed == !outerRejects);
+        CHECK(innerDelivered == 1);
+        const std::string diagnostic = "rejected an invalid frame payload";
+        CHECK(logContains(outerLogs, diagnostic) == outerRejects);
+        CHECK(logContains(innerLogs, diagnostic) == !outerRejects);
+        outer.release();
+        inner.release();
+    }
+}
+
+void unicodePathAndDependency() {
+    if (!fixturesUsable("unicodePathAndDependency")) return;
+    const FixtureBuild& build = fixtureBuild();
+    if (build.depMainPath.empty()) {
+        std::fprintf(stderr, "skip unicodePathAndDependency: %s\n", build.depReason.c_str());
+        return;
+    }
+    // Every fixture library already lives under the Korean/emoji/space
+    // unicodeTempDir; the dependency test additionally passes a Korean
+    // dependency directory and requires the loader to register it.
+    Runtime runtime;
+    CHECK(loadOk(runtime, build.depMainPath, "process_dep_value", {}, {build.depDirUtf8}));
+    CHECK(runtime.initialize());
+    unsigned char pixel = 0;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+        if (frame.image && frame.image->data()) pixel = frame.image->data()[0];
+    };
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    CHECK(pixel == 41U);
+
+    // The dependency directory was prepended to PATH by the loader.
+    const char* pathEnv = std::getenv("PATH");
+    CHECK(pathEnv != nullptr);
+    if (pathEnv) {
+        CHECK(std::string(pathEnv).find(build.depDirUtf8) != std::string::npos);
+    }
+    runtime.release();
+}
+
+// ---------------------------------------------------------------------------
+// Generated-script cases (real BE buildScript libraries).
+// ---------------------------------------------------------------------------
+
+const char* kPublishScript = R"SCRIPT(
+#include <stdexcept>
+int mode = 0; // @interactive-range(0, 3)
+int frames = 0;
+@init
+cout << "init ran" << endl;
+@endinit
+++frames;
+if (mode == 2) return;
+const Frame frame = get();
+const PointCloud& cloud = frame.pointCloud();
+if (!cloud.isValid() || cloud.count() != 2 || cloud.rgbByteCount() != 6) {
+    throw std::runtime_error("point cloud input mismatch");
+}
+if (mode == 3) {
+    show(cloud, "named");
+    return;
+}
+show(cloud);
+if (mode == 1) throw std::runtime_error("boom after show");
+@release
+cout << "release ran after " << frames << " frames" << endl;
+@endrelease
+)SCRIPT";
+
+void generatedPublishOnlyCompleted() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-publish", kPublishScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(kPublishScript)));
+    CHECK(runtime.parameterSpecs().size() == 1U);
+    CHECK(runtime.getParameter(0) == 0.0);
+
+    std::vector<OutputDestination> destinations;
+    std::vector<RuntimeFrame> outputs;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination& destination, RuntimeFrame&& frame) {
+        destinations.push_back(destination);
+        outputs.push_back(std::move(frame));
+    };
+
+    const std::vector<float> xyz = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F};
+    const std::vector<unsigned char> rgb = {10U, 20U, 30U, 40U, 50U, 60U};
+    RuntimeInput input;
+    input.pointCloud.xyz = xyz.data();
+    input.pointCloud.pointCount = 2;
+    input.pointCloud.rgb = rgb.data();
+    input.pointCloud.rgbByteCount = static_cast<std::int32_t>(rgb.size());
+
+    const auto invoke = [&](double mode, bool* failed, ProcessFailureCode* code) {
+        runtime.setParameter(0, mode);
+        destinations.clear();
+        outputs.clear();
+        logs.clear();
+        return runtime.process(input, callbacks, failed, code);
+    };
+
+    CHECK(runtime.initialize());
+    CHECK(logContains(logs, "init ran"));
+    CHECK(runtime.isLoaded());
+
+    bool failed = true;
+    ProcessFailureCode code = ProcessFailureCode::OutputRefused;
+    // Point-cloud input reaches the script with the shared view layout intact.
+    CHECK(invoke(0.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(outputs.size() == 1U);
+    CHECK(destinations.front().isUnassignedAnonymous());
+    CHECK(outputs.front().pointCloud.has_value());
+    if (outputs.front().pointCloud) {
+        CHECK(outputs.front().pointCloud->xyz.toVector() == xyz);
+        CHECK(outputs.front().pointCloud->rgb.toVector() == rgb);
+    }
+
+    // An exception after show() fails the whole invocation (RuntimeFailed)
+    // and reports what() through the log callback; the synchronous output
+    // was delivered but must be discarded by the consumer.
+    CHECK(!invoke(1.0, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::RuntimeFailed);
+    CHECK(logContains(logs, "Script exception: boom after show"));
+
+    // An early `return;` completes without output and without failure.
+    CHECK(!invoke(2.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(outputs.empty());
+    CHECK(logs.empty());
+
+    CHECK(invoke(3.0, &failed, &code));
+    CHECK(destinations.size() == 1U);
+    if (destinations.size() == 1U) {
+        CHECK(destinations.front() == *OutputDestination::namedTab("named"));
+    }
+
+    logs.clear();
+    runtime.release();
+    CHECK(logContains(logs, "release ran after 4 frames"));
+    cleanupDir(dir);
+}
+
+const char* kEchoScript = R"SCRIPT(
+#include <stdexcept>
+int mode = 0; // @interactive-range(0, 3)
+auto frame = get();
+if (mode == 0) {
+    const Image& image = frame.image();
+    if (!image.isValid()) throw std::runtime_error("image input invalid");
+    show(image.clone());
+} else if (mode == 1) {
+    const Range& range = frame.range();
+    if (!range.isValid()) throw std::runtime_error("range input invalid");
+    show(range.clone());
+} else if (mode == 2) {
+    const PointCloud& cloud = frame.pointCloud();
+    if (!cloud.isValid()) throw std::runtime_error("point cloud input invalid");
+    show(cloud.clone());
+} else {
+    if (frame.imageCount() < 2) throw std::runtime_error("second image missing");
+    const Image& image = frame.image(1);
+    if (!image.isValid()) throw std::runtime_error("second image invalid");
+    show(image.clone());
+}
+)SCRIPT";
+
+void generatedEchoInputs() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-echo", kEchoScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(kEchoScript)));
+    CHECK(runtime.initialize());
+
+    std::vector<RuntimeFrame> outputs;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+    const RuntimeInput* currentInput = nullptr;
+    const auto invoke = [&](double mode) {
+        runtime.setParameter(0, mode);
+        outputs.clear();
+        logs.clear();
+        return runtime.process(*currentInput, callbacks);
+    };
+
+    // Image input echo.
+    const unsigned char pixels[] = {9U, 8U, 7U, 6U};
+    RuntimeInput imageInput;
+    imageInput.imageData = pixels;
+    imageInput.width = 2;
+    imageInput.height = 2;
+    imageInput.channels = 1;
+    imageInput.stride = 2;
+    imageInput.pixelFormat = 1;
+    imageInput.bitsPerPixel = 8;
+
+    // Range input echo.
+    const float z[] = {5.0F, 6.0F};
+    const unsigned char mask[] = {1U, 0U};
+    RuntimeInput rangeInput;
+    rangeInput.range.width = 2;
+    rangeInput.range.height = 1;
+    rangeInput.range.zValues = z;
+    rangeInput.range.validMask = mask;
+
+    // Point-cloud input echo.
+    const float xyz[] = {1.0F, 2.0F, 3.0F};
+    RuntimeInput cloudInput;
+    cloudInput.pointCloud.xyz = xyz;
+    cloudInput.pointCloud.pointCount = 1;
+
+    // Multi-image resource views; the script shows the second one.
+    const unsigned char first[] = {31U};
+    const unsigned char second[] = {32U, 33U};
+    RuntimeInput multiInput;
+    {
+        RuntimeImageResourceView view{};
+        view.data = first;
+        view.width = 1;
+        view.height = 1;
+        view.channels = 1;
+        view.stride = 1;
+        view.pixelFormat = 1;
+        view.bitsPerPixel = 8;
+        view.id = "first-image";
+        multiInput.images.push_back(view);
+        view.data = second;
+        view.width = 2;
+        view.height = 1;
+        view.stride = 2;
+        view.id = "second-image";
+        multiInput.images.push_back(view);
+    }
+
+    currentInput = &imageInput;
+    CHECK(invoke(0.0));
+    CHECK(outputs.size() == 1U);
+    if (outputs.size() == 1U && !outputs[0].images.empty()) {
+        // A resource image shows as a one-image frame (images[0]).
+        const RuntimeImageResource& shown = outputs[0].images[0];
+        CHECK(shown.descriptor.id == "image");
+        CHECK(shown.image.width == 2 && shown.image.height == 2);
+        CHECK(shown.image.data()[0] == 9U && shown.image.data()[3] == 6U);
+    } else {
+        CHECK(outputs.size() == 1U && outputs[0].image.has_value());
+    }
+
+    currentInput = &rangeInput;
+    CHECK(invoke(1.0));
+    CHECK(outputs.size() == 1U);
+    if (outputs.size() == 1U && outputs[0].range) {
+        CHECK(outputs[0].range->zValues.toVector() == std::vector<float>({5.0F, 6.0F}));
+        CHECK(outputs[0].range->validMask.toVector() == std::vector<unsigned char>({1U, 0U}));
+    } else {
+        CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+    }
+
+    currentInput = &cloudInput;
+    CHECK(invoke(2.0));
+    CHECK(outputs.size() == 1U);
+    if (outputs.size() == 1U && outputs[0].pointCloud) {
+        CHECK(outputs[0].pointCloud->xyz.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F}));
+    } else {
+        CHECK(outputs.size() == 1U && outputs[0].pointCloud.has_value());
+    }
+
+    currentInput = &multiInput;
+    CHECK(invoke(3.0));
+    CHECK(outputs.size() == 1U);
+    if (outputs.size() == 1U && !outputs[0].images.empty()) {
+        const RuntimeImageResource& shown = outputs[0].images[0];
+        CHECK(shown.descriptor.id == "image");  // clone() shows as a fresh resource
+        CHECK(shown.image.width == 2 && shown.image.data()[0] == 32U);
+    } else {
+        CHECK(outputs.size() == 1U && outputs[0].image.has_value());
+    }
+
+    runtime.release();
+    cleanupDir(dir);
+}
+
+const char* kInitFailureScript = R"SCRIPT(
+#include <stdexcept>
+@init
+throw std::runtime_error("init boom");
+@endinit
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT";
+
+void generatedInitFailure() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-init-fail", kInitFailureScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+    CHECK(!runtime.initialize());
+    CHECK(!runtime.isLoaded());
+    CHECK(logContains(logs, "init boom"));
+    bool failed = false;
+    CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed));
+    CHECK(failed);
+    runtime.release();
+    cleanupDir(dir);
+}
+
+const char* kLifecycleSurvivesScript = R"SCRIPT(
+#include <stdexcept>
+int frames = 0;
+@init
+cout << "init ran" << endl;
+@endinit
+++frames;
+if (frames == 1) throw std::runtime_error("first frame fails");
+const Frame frame = get();
+show(frame.pointCloud());
+@release
+cout << "release ran after " << frames << " frames" << endl;
+@endrelease
+)SCRIPT";
+
+void generatedLifecycleSurvivesException() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-lifecycle", kLifecycleSurvivesScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+    CHECK(runtime.initialize());
+    CHECK(logContains(logs, "init ran"));
+
+    const float xyz[] = {1.0F, 2.0F, 3.0F};
+    RuntimeInput input;
+    input.pointCloud.xyz = xyz;
+    input.pointCloud.pointCount = 1;
+
+    int outputs = 0;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++outputs; };
+
+    logs.clear();
+    bool failed = false;
+    ProcessFailureCode code = ProcessFailureCode::None;
+    CHECK(!runtime.process(input, callbacks, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::RuntimeFailed);
+    CHECK(logContains(logs, "Script exception: first frame fails"));
+
+    // The lifecycle survives the failed invocation and keeps processing.
+    CHECK(runtime.process(input, callbacks));
+    CHECK(outputs == 1);
+    CHECK(runtime.isLoaded());
+
+    logs.clear();
+    runtime.release();
+    CHECK(logContains(logs, "release ran after 2 frames"));
+    cleanupDir(dir);
+}
+
+} // namespace
+
+int main() {
+    destinationValidation();
+    runtimeValueTypes();
+    fixtureLifecycle();
+    transactionalLoadAndAbi();
+    failedInvocationsPublishNothing();
+    malformedPayloadsRejected();
+    namedWindowAndTypedOutputs();
+    sampleStorageFactoryCases();
+    asyncOutputsBothPaths();
+    parameterSnapshotAndConcurrency();
+    nestedOutputScopeRestored();
+    unicodePathAndDependency();
+    generatedPublishOnlyCompleted();
+    generatedEchoInputs();
+    generatedInitFailure();
+    generatedLifecycleSurvivesException();
+
+    if (fixtureBuild().attempted) {
+        cleanupDir(fixtureBuild().dir);
+    }
+    if (g_failures != 0) {
+        std::fprintf(stderr, "runtime_tests: %d failure(s)\n", g_failures);
+    }
+    return g_failures == 0 ? 0 : 1;
+}

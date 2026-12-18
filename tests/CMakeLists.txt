@@ -59,6 +59,13 @@ target_link_libraries(language_tests PRIVATE BuilderEngine::Engine Threads::Thre
 builder_engine_add_test(language_tests)
 set_tests_properties(language_tests PROPERTIES TIMEOUT 300)
 
+add_executable(runtime_tests engine/runtime_tests.cpp)
+target_link_libraries(runtime_tests PRIVATE BuilderEngine::Engine BuilderEngine::Runtime Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_definitions(runtime_tests PRIVATE
+    BUILDER_ENGINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+builder_engine_add_test(runtime_tests)
+set_tests_properties(runtime_tests PROPERTIES TIMEOUT 900)
+
 add_executable(script_language_tests engine/script_language_tests.cpp)
 target_link_libraries(script_language_tests PRIVATE BuilderEngine::Engine Threads::Threads)
 builder_engine_add_test(script_language_tests)
@@ -112,6 +119,8 @@ function(builder_engine_add_policy_violation name violation expected)
 endfunction()
 builder_engine_add_policy_violation(policy_rejects_gui_link engine-gui
     "Dependency policy \\(GUI\\): BuilderEngineEngine must not depend on Qt6::Gui")
+builder_engine_add_policy_violation(policy_rejects_runtime_qt_link runtime-qt
+    "Dependency policy \\(ALL\\): BuilderEngineRuntime must not depend on Qt6::Core")
 if(BUILDER_ENGINE_BUILD_EDITOR)
     builder_engine_add_policy_violation(policy_rejects_editor_widgets editor-widgets
         "Dependency policy \\(EDITOR\\): BuilderEngineEditor must not depend on Qt6::Widgets")
