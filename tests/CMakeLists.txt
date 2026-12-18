@@ -140,7 +140,10 @@ add_test(NAME BuilderEngineInstalledConsumer
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/installed-consumer
             -DQT_DIR=${Qt6_DIR}
             -DGENERATOR=${CMAKE_GENERATOR}
+            -DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}
+            -DGENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}
             -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DCONFIG=$<CONFIG>
             -DCONSUMER=${CMAKE_CURRENT_SOURCE_DIR}/consumer
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunInstalledConsumer.cmake)
 set_tests_properties(BuilderEngineInstalledConsumer PROPERTIES TIMEOUT 600)
@@ -153,7 +156,10 @@ add_test(NAME BuilderEngineParentProject
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/parent-project
             -DQT_DIR=${Qt6_DIR}
             -DGENERATOR=${CMAKE_GENERATOR}
+            -DGENERATOR_PLATFORM=${CMAKE_GENERATOR_PLATFORM}
+            -DGENERATOR_TOOLSET=${CMAKE_GENERATOR_TOOLSET}
             -DBUILD_TYPE=${CMAKE_BUILD_TYPE}
+            -DCONFIG=$<CONFIG>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunParentProject.cmake)
 set_tests_properties(BuilderEngineParentProject PROPERTIES TIMEOUT 600)
 
