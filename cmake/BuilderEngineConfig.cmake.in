@@ -3,17 +3,27 @@
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 
-# Preserve the default full SDK; explicit Runtime/Contracts consumers need no Qt.
-if(NOT BuilderEngine_FIND_COMPONENTS OR "Engine" IN_LIST BuilderEngine_FIND_COMPONENTS)
+# Preserve the full SDK by default. An optional Engine component must not
+# propagate the package's REQUIRED flag to Qt for Runtime/Contracts consumers.
+set(_builder_engine_import_engine FALSE)
+if(NOT BuilderEngine_FIND_COMPONENTS OR BuilderEngine_FIND_REQUIRED_Engine)
     find_dependency(Qt6 6.5 COMPONENTS Core)
+    set(_builder_engine_import_engine TRUE)
+elseif("Engine" IN_LIST BuilderEngine_FIND_COMPONENTS)
+    find_package(Qt6 6.5 QUIET COMPONENTS Core)
+    if(Qt6_FOUND AND TARGET Qt6::Core)
+        set(_builder_engine_import_engine TRUE)
+    endif()
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/BuilderEngineTargets.cmake")
 set(BuilderEngine_Contracts_FOUND TRUE)
 set(BuilderEngine_Runtime_FOUND TRUE)
-if(NOT BuilderEngine_FIND_COMPONENTS OR "Engine" IN_LIST BuilderEngine_FIND_COMPONENTS)
+if(_builder_engine_import_engine)
     include("${CMAKE_CURRENT_LIST_DIR}/BuilderEngineNativeTargets.cmake")
 endif()
+unset(_builder_engine_import_engine)
+set(BuilderEngine_Engine_FOUND FALSE)
 if(TARGET BuilderEngine::Engine)
     set(BuilderEngine_Engine_FOUND TRUE)
 endif()
