@@ -65,6 +65,14 @@ jobs:
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-22 clangd-22 lld-22
+          # The versioned packages do not claim the plain names on this
+          # image (clang++ still resolves to the distro clang 18, and no
+          # plain clangd exists), so link the 22 binaries into
+          # /usr/local/bin, which precedes /usr/bin on PATH.
+          sudo ln -sf /usr/bin/clang-22 /usr/local/bin/clang
+          sudo ln -sf /usr/bin/clang++-22 /usr/local/bin/clang++
+          sudo ln -sf /usr/bin/clangd-22 /usr/local/bin/clangd
+          which clang++ clangd
           clang++ --version | head -1
           clangd --version | head -1
           pgrep --version | head -1 || true
