@@ -173,6 +173,15 @@ can change the artifact. Any BuilderEngine change
 rebuilds cached scripts; load-time compatibility is separate (see
 [Script runtime](#script-runtime)).
 
+The wrapper lifts literal user includes to file scope. In the leading
+include-only prologue, it moves balanced conditional groups as complete
+units, including nested branches and continued conditions. Blank lines
+and line comments can appear in these groups, even with a literal `/*` in a
+line comment. Real block comments are outside this include-only recognition. The compiler,
+not the generator, evaluates the guards. Compiler diagnostics in these
+groups map back to the original script lines. Keep conditional includes
+in this prologue, separate from executable script code or macro definitions.
+
 Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
 open script documents, the selection, file persistence and build state,
 independent of any editor. It is a Qt-free port of the Playground
