@@ -22,6 +22,8 @@
 #include <QQuickView>
 #include <QTemporaryDir>
 #include <QTextDocument>
+
+#include <stdexcept>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtTest>
 
@@ -594,6 +596,78 @@ private slots:
         // callback, at its current version.
         QCOMPARE(watcher.result.id.value, std::uint64_t{1});
         QVERIFY(watcher.result.document == native->version());
+    }
+
+    void buildAdmissionThrowRefusesAndRetrySucceeds() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        bool fail = true;
+        v.model->setBuildAdmission([&]() -> std::string {
+            if (fail) {
+                throw std::runtime_error("host exploded");
+            }
+            return {};
+        });
+        v.model->build();
+        QVERIFY(!v.model->buildClient().building());
+        const QVariantList lines = v.model->consoleLines();
+        QVERIFY(!lines.isEmpty());
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Build admission failed: host exploded"));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("style")).toString(), QStringLiteral("error"));
+
+        // A later admitted build is not locked out by the earlier throw.
+        fail = false;
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+    }
+
+    void buildAdmissionSurvivesModelDestroyedDuringCallback() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        // The editor closes while the host decides (e.g. under a modal
+        // prompt): build() must return without touching the dead model.
+        ScriptEditorModel* model = v.model.get();
+        bool called = false;
+        model->setBuildAdmission([&]() -> std::string {
+            called = true;
+            v.model.reset();
+            v.view.reset();
+            return {};
+        });
+        model->build();
+        QVERIFY(called);
+        QVERIFY(!v.model);
+        QCoreApplication::processEvents();
+        QVERIFY(!QDir(dir.path() + QStringLiteral("/scratch")).exists()
+                || QDir(dir.path() + QStringLiteral("/scratch")).isEmpty());
     }
 
     void setParameterValueClamping() {

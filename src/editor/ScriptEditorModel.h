@@ -102,7 +102,9 @@ public:
     // the console as an error. While it runs, build() requests are ignored;
     // after it admits, build() rechecks canBuild and reads the current
     // document afresh, so changes made during the callback are honored.
-    // Unset admits every build.
+    // A callback that throws refuses the build (the error text is the
+    // console line) without blocking later builds, and the model may be
+    // destroyed while the callback runs. Unset admits every build.
     using BuildAdmission = std::function<std::string()>;
     void setBuildAdmission(BuildAdmission admission);
 
