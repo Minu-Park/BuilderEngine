@@ -14,7 +14,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # The CMake project version above is the only version number; releases are
 # the matching vX.Y.Z git tags. The build identity is that version plus,
 # when this source tree is a git checkout at configure time, the first 12
-# hex digits of the commit ("-dirty" appended for a dirty tree); without
+# hex digits of the commit ("-dirty" appended when tracked files differ;
+# untracked files such as in-tree build directories do not count); without
 # git it is the plain version. CMAKE_CURRENT_SOURCE_DIR (not the project
 # source dir of a parent) keeps this correct under add_subdirectory, where
 # BuilderEngine is itself a submodule checkout.
@@ -31,7 +32,7 @@ if(BUILDER_ENGINE_GIT_EXECUTABLE)
     if(_builder_engine_git_head_result EQUAL 0 AND _builder_engine_git_head)
         string(SUBSTRING ${_builder_engine_git_head} 0 12 _builder_engine_git_short)
         execute_process(
-            COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} status --porcelain
+            COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} status --porcelain --untracked-files=no
             OUTPUT_VARIABLE _builder_engine_git_status
             OUTPUT_STRIP_TRAILING_WHITESPACE
             ERROR_QUIET

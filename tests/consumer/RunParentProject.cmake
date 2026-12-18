@@ -14,12 +14,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 enable_testing()
 set(BUILDER_ENGINE_BUILD_TESTS ON CACHE BOOL "" FORCE)
-add_subdirectory("@BE_SOURCE@" builder-engine)
+add_subdirectory("__BE_SOURCE__" builder-engine)
 add_executable(document_tests main.cpp)
 target_link_libraries(document_tests PRIVATE BuilderEngine::Runtime)
 add_test(NAME parent_document_tests_smoke COMMAND document_tests)
 ]=])
-string(REPLACE "@BE_SOURCE@" "${BE_SOURCE}" parent_cmake "${parent_cmake}")
+# Not an @VAR@ placeholder: under script-mode CMP0053 OLD, "@BE_SOURCE@" in
+# the match argument would itself be expanded and never match.
+string(REPLACE "__BE_SOURCE__" "${BE_SOURCE}" parent_cmake "${parent_cmake}")
 file(WRITE "${src}/CMakeLists.txt" "${parent_cmake}")
 file(WRITE "${src}/main.cpp" [=[
 #include "builder/script/runtime.hpp"
