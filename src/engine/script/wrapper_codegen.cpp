@@ -175,6 +175,68 @@ bool prologueTrivia(std::string_view trimmed) {
     return trimmed.empty() || trimmed.substr(0, 2) == "//";
 }
 
+
+bool hasPotentialBlockComment(std::string_view text, std::string_view directive) {
+    using builder::script::detail::trimScriptWhitespace;
+    if (text.find("/*") == std::string_view::npos) return false;
+
+    // Ignore a block marker only after an actual line-comment opener. Header
+    // names and quote tokens can contain "//", so scan past those first.
+    constexpr std::string_view identifierChars =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    const auto isIdentifierChar = [](char ch) {
+        return std::string_view(
+            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+            .find(ch) != std::string_view::npos;
+    };
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto pair = text.substr(i, 2);
+        if (pair == "//") return false;
+        if (pair == "/*") return true;
+
+        if (text[i] == '<') {
+            auto before = trimScriptWhitespace(text.substr(0, i));
+            bool header = directive == "include" &&
+                trimScriptWhitespace(before.substr(1)) == "include";
+            if (!header && !before.empty() && before.back() == '(') {
+                before = trimScriptWhitespace(before.substr(0, before.size() - 1));
+                const auto separator = before.find_last_not_of(identifierChars);
+                const auto name = before.substr(separator == std::string_view::npos ? 0 : separator + 1);
+                header = name == "__has_include" || name == "__has_include_next";
+            }
+            if (header) {
+                const auto end = text.find('>', i + 1);
+                if (end == std::string_view::npos ||
+                    text.substr(i, end - i).find("/*") != std::string_view::npos) return true;
+                i = end;
+            }
+        } else if (text[i] >= '0' && text[i] <= '9'
+                   && (i == 0 || !isIdentifierChar(text[i - 1]))) {
+            // A single quote inside a pp-number is a digit separator.
+            while (i + 1 < text.size()) {
+                const char next = text[i + 1];
+                if (isIdentifierChar(next) || next == '.') {
+                    ++i;
+                } else if (next == '\'' && i + 2 < text.size() && isIdentifierChar(text[i + 2])) {
+                    i += 2;
+                } else {
+                    break;
+                }
+            }
+        } else if (text[i] == '"' || text[i] == '\'') {
+            const auto start = i;
+            const char quote = text[i++];
+            while (i < text.size() && text[i] != quote) {
+                if (text[i] == '\\' && i + 1 < text.size()) ++i;
+                ++i;
+            }
+            if (i == text.size() ||
+                text.substr(start, i - start).find("/*") != std::string_view::npos) return true;
+        }
+    }
+    return false;
+}
+
 // Find a balanced group of only literal includes, conditional directives
 // and trivia. Copy its original physical lines, including line splices.
 std::optional<std::size_t> guardedIncludeEnd(
@@ -203,8 +265,8 @@ std::optional<std::size_t> guardedIncludeEnd(
         // Line splicing precedes comment recognition. A block marker in a
         // logical line comment is just text; other uses stay conservative.
         if (prologueTrivia(trimmed)) continue;
-        if (trimmed.find("/*") != std::string_view::npos) return std::nullopt;
-        const auto name = directiveName(logical);
+        const auto name = directiveName(trimmed);
+        if (hasPotentialBlockComment(trimmed, name)) return std::nullopt;
         if (opensConditional(name)) {
             ++depth;
         } else if (name == "endif") {
@@ -304,7 +366,7 @@ GeneratedSource generateUnifiedSource(
             if (leading) {
                 const auto trimmed = trimScriptWhitespace(line.text);
                 leading = (prologueTrivia(trimmed)
-                           || (include && trimmed.find("/*") == std::string_view::npos))
+                           || (include && !hasPotentialBlockComment(trimmed, "include")))
                     && (trimmed.empty() || trimmed.back() != '\\');
             }
             if (include) {

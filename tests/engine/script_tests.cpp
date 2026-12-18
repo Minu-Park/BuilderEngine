@@ -899,7 +899,8 @@ void buildScriptPreservesLeadingConditionalIncludes() {
     request.scratchDir = utf8Path(dir / "build");
     request.timeout = std::chrono::milliseconds(300000);
     request.source = R"SCRIPT(// Prologue example: /* is only text here.
-#if 0
+#include <be_unconditional.hpp> // Header note: /* is text.
+#if 0 // Guard note: /* is text.
 // Example: /* still a line comment. \
 /* This physical row is still part of the line comment.
 #include <be_disabled_missing.hpp>
@@ -926,7 +927,6 @@ void buildScriptPreservesLeadingConditionalIncludes() {
 #else
 #include <be_other_platform_missing.hpp>
 #endif
-#include <be_unconditional.hpp>
 static_assert(fromPlatform + fromUnconditional == 33);
 auto img = get().image();
 if (img.isValid()) show(img);
@@ -953,6 +953,12 @@ if (img.isValid()) show(img);
     const auto unsupported = buildScript(environment, request);
     CHECK(unsupported.status == contracts::BuildStatus::Failed);
     CHECK(unsupported.logUtf8.find("be_conservative_missing.hpp") != std::string::npos);
+    request.scratchDir = utf8Path(dir / "header-token");
+    request.source = "#if __has_include(<absent//header.hpp>) /* real block comment */\n"
+                     "#include <be_conservative_missing.hpp>\n#endif\n";
+    const auto headerToken = buildScript(environment, request);
+    CHECK(headerToken.status == contracts::BuildStatus::Failed);
+    CHECK(headerToken.logUtf8.find("be_conservative_missing.hpp") != std::string::npos);
     fs::remove_all(dir);
 }
 
