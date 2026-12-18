@@ -481,6 +481,7 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
         linkArgs << QStringLiteral("/OUT:") + outputFileName;
         arguments << QStringLiteral("/link") << linkArgs;
     } else {
+        QStringList linkLibraries;
         arguments << QStringLiteral("-O2")
                   << QStringLiteral("-shared")
                   << QStringLiteral("-fPIC")
@@ -500,11 +501,13 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
             }
             for (const std::string& libraryNameStd : library.libraries) {
                 const QString libraryName = toQt(libraryNameStd);
-                arguments << (libraryName.startsWith(QStringLiteral("-l"))
+                linkLibraries << (libraryName.startsWith(QStringLiteral("-l"))
                     ? libraryName : QStringLiteral("-l") + libraryName);
             }
         }
-        arguments << sourceFileName;
+        // Resolve references from the translation unit before one-pass linkers
+        // inspect its configured libraries; preserve their relative ordering.
+        arguments << sourceFileName << linkLibraries;
         arguments << QStringLiteral("-o") << outputFileName;
     }
 

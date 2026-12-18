@@ -9,6 +9,10 @@
 #include <algorithm>
 #include <iostream>
 
+#if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
+#include <dlfcn.h>
+#endif
+
 using namespace builder::engine;
 namespace fs = std::filesystem;
 
@@ -612,6 +616,51 @@ void realCompileBuildsSharedLibrary() {
     fs::remove_all(dir);
 }
 
+#if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
+void realCompileLinksConfiguredStaticLibrary() {
+    const fs::path dir = makeTempDir("link-archive");
+    writeFile(dir / "unit.cpp",
+              "extern \"C\" int builderEngineArchiveFixture();\n"
+              "extern \"C\" int probe() { return builderEngineArchiveFixture(); }\n");
+
+    Library library = makeLibrary(dir);
+    library.libraryDir = BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR;
+    library.libraries = {"buildertoolchainarchivefixture"};
+
+    LibraryRegistry registry;
+    registry.addOrUpdate(library);
+    CHECK(registry.isAvailable(library.id));
+    const BuildEnvironment env = detectBuildEnvironment(ToolPaths{}, ToolchainDefaults{}, registry);
+    std::string error;
+    const auto plan = prepareCompile(env, {utf8Path(dir), "unit.cpp", {}}, &error);
+    CHECK(plan.has_value());
+    if (!error.empty()) std::cerr << error << "\n";
+
+    if (plan) {
+        const auto outcome = compile(*plan, CancelToken(), std::chrono::seconds(120));
+        CHECK(outcome.succeeded());
+        if (!outcome.succeeded()) std::cerr << outcome.error << "\n" << outcome.log << "\n";
+        if (outcome.succeeded()) {
+            // ELF linkers can return success with the archive symbol still
+            // unresolved. Loading eagerly and invoking the export proves the
+            // dependency actually reached the produced shared library.
+            void* handle = ::dlopen(outcome.libraryPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+            CHECK(handle != nullptr);
+            if (!handle) {
+                if (const char* detail = ::dlerror()) std::cerr << detail << "\n";
+            } else {
+                const auto probe = reinterpret_cast<int (*)()>(::dlsym(handle, "probe"));
+                CHECK(probe != nullptr);
+                if (probe) CHECK(probe() == 42);
+                ::dlclose(handle);
+            }
+        }
+    }
+
+    fs::remove_all(dir);
+}
+#endif
+
 // Cancelling a long compile returns Cancelled and leaves no compiler process.
 // (Heavy template TU, mirroring process_tests::cancelRealCompile; the plan is
 // hand-built here because prepareCompile's fixed flags are not the point.)
@@ -732,6 +781,9 @@ int main(int argc, char* argv[]) {
     changeHandlerAndRevisionFireExactlyOnRealChanges();
     fingerprintIsStableAndSensitive();
     realCompileBuildsSharedLibrary();
+#if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
+    realCompileLinksConfiguredStaticLibrary();
+#endif
     cancelLongCompileTerminatesCompiler();
 #if defined(_WIN32)
     windowsToolchainDetectionIsComplete();
