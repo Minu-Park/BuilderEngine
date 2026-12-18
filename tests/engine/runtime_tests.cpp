@@ -1608,7 +1608,9 @@ void unicodePathAndDependency() {
     CHECK(runtime.process(RuntimeInput{}, callbacks));
     CHECK(pixel == 41U);
 
-    // The dependency directory was prepended to PATH by the loader. On
+    // The dependency directory was prepended to PATH by the loader (in
+    // canonical spelling; on Windows the temporary directory may be an
+    // 8.3 short path such as RUNNER~1, so compare canonical forms). On
     // Windows read the wide environment: the narrow one goes through the
     // ANSI code page, which cannot hold every character of the directory.
 #if defined(_WIN32)
@@ -1623,7 +1625,13 @@ void unicodePathAndDependency() {
     CHECK(pathValue != nullptr);
     const std::string pathEnv = pathValue ? pathValue : "";
 #endif
-    CHECK(pathEnv.find(build.depDirUtf8) != std::string::npos);
+    {
+        std::error_code ec;
+        const fs::path canonicalDep = fs::canonical(pathFromUtf8(build.depDirUtf8), ec);
+        const std::string expectedDir = ec ? build.depDirUtf8 : utf8Path(canonicalDep);
+        CHECK(pathEnv.find(build.depDirUtf8) != std::string::npos ||
+              pathEnv.find(expectedDir) != std::string::npos);
+    }
     runtime.release();
 }
 
