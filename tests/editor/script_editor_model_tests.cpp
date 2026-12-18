@@ -2,6 +2,7 @@
 // persistence, build flow, console and parameters presented to QML. Runs
 // offscreen; build-dependent slots skip when no compiler toolchain is
 // detected (the script_tests pattern).
+#include "BuildClient.h"
 #include "CodeDocumentBridge.h"
 #include "DesignSystem.h"
 #include "ScriptEditorModel.h"
@@ -21,6 +22,8 @@
 #include <QQuickView>
 #include <QTemporaryDir>
 #include <QTextDocument>
+
+#include <stdexcept>
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtTest>
 
@@ -499,6 +502,172 @@ private slots:
 
         v.model->setParameters({});
         QVERIFY(v.model->parameters().isEmpty());
+    }
+
+    void buildAdmissionRefusesBeforeAnySideEffect() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString scratch = dir.path() + QStringLiteral("/scratch");
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot(scratch.toStdString());
+        QVERIFY(v.model->workspace()
+                    .replaceText(v.model->workspace().currentId(),
+                                 "auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n")
+                    .isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        int consulted = 0;
+        std::string refusal = "Retention limit is full.";
+        v.model->setBuildAdmission([&] {
+            ++consulted;
+            return refusal;
+        });
+        QSignalSpy finished(v.model.get(), &ScriptEditorModel::buildFinished);
+        v.model->build();
+        // Refused before any side effect: no BuildClient start, no scratch
+        // directory, no build id consumed; the refusal is an error line.
+        QCOMPARE(consulted, 1);
+        QVERIFY(!v.model->building());
+        QVERIFY(!v.model->buildClient().building());
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(!QDir(scratch).exists() || QDir(scratch).isEmpty());
+        const QVariantList lines = v.model->consoleLines();
+        QVERIFY(!lines.isEmpty());
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Retention limit is full."));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("style")).toString(), QStringLiteral("error"));
+
+        // Admitted: the build runs and takes the first build id.
+        refusal.clear();
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QCOMPARE(consulted, 2);
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QVERIFY(QDir(scratch + QStringLiteral("/1")).exists());
+    }
+
+    void buildAdmissionIgnoresNestedBuildAndReadsDocumentAfter() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        auto& workspace = v.model->workspace();
+        const std::string first = workspace.currentId();
+        QVERIFY(workspace.replaceText(first, "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        // The callback requests a nested build and switches to a new
+        // document, as a host prompting under a modal loop might.
+        int consulted = 0;
+        v.model->setBuildAdmission([&] {
+            ++consulted;
+            v.model->build();
+            v.model->newScript();
+            return std::string();
+        });
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QCOMPARE(consulted, 1);
+        const std::string selected = workspace.currentId();
+        QVERIFY(selected != first);
+        const builder::engine::Document* native = workspace.document(selected);
+        QVERIFY(native != nullptr);
+        QVERIFY2(watcher.wait(), "build did not finish");
+        // Exactly one build ran, for the document selected after the
+        // callback, at its current version.
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QVERIFY(watcher.result.document == native->version());
+    }
+
+    void buildAdmissionThrowRefusesAndRetrySucceeds() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        bool fail = true;
+        v.model->setBuildAdmission([&]() -> std::string {
+            if (fail) {
+                throw std::runtime_error("host exploded");
+            }
+            return {};
+        });
+        v.model->build();
+        QVERIFY(!v.model->buildClient().building());
+        const QVariantList lines = v.model->consoleLines();
+        QVERIFY(!lines.isEmpty());
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Build admission failed: host exploded"));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("style")).toString(), QStringLiteral("error"));
+
+        // A later admitted build is not locked out by the earlier throw.
+        fail = false;
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+    }
+
+    void buildAdmissionSurvivesModelDestroyedDuringCallback() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        // The editor closes while the host decides (e.g. under a modal
+        // prompt): build() must return without touching the dead model.
+        ScriptEditorModel* model = v.model.get();
+        bool called = false;
+        model->setBuildAdmission([&]() -> std::string {
+            called = true;
+            v.model.reset();
+            v.view.reset();
+            return {};
+        });
+        model->build();
+        QVERIFY(called);
+        QVERIFY(!v.model);
+        QCoreApplication::processEvents();
+        QVERIFY(!QDir(dir.path() + QStringLiteral("/scratch")).exists()
+                || QDir(dir.path() + QStringLiteral("/scratch")).isEmpty());
     }
 
     void setParameterValueClamping() {
