@@ -9,7 +9,7 @@ For a full-scope plan, the workflow calls [BE headless checks](../../.github/wor
 | OS | Runner | Toolchain | Qt arch |
 | --- | --- | --- | --- |
 | Linux | `ubuntu-24.04` | LLVM 22 `clang`/`clangd`/`lld` from apt.llvm.org (matching the pinned Windows LLVM) | `linux_gcc_64` |
-| macOS | `macos-latest` | Xcode clang/clangd | `clang_64` |
+| macOS | `macos-26` (arm64; pinned so the image does not move with `macos-latest`) | Xcode clang/clangd | `clang_64` |
 | Windows | `windows-2022` | MSVC environment (`VsDevCmd` x64) plus hash-pinned LLVM 22.1.7 `clang-cl`/`clangd` from [`.github/scripts/bootstrap_llvm.py`](../../.github/scripts/bootstrap_llvm.py) | `win64_msvc2022_64` |
 
 Qt is pinned to 6.12.0 on every OS; the installer action is pinned by commit SHA and driven with a pinned aqtinstall source commit because aqtinstall 3.3.0 cannot read the Qt 6.12 Windows repository layout. The Linux job also runs the Python tooling tests (`tools/git` and `.github/scripts`).
