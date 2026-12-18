@@ -51,8 +51,7 @@ Only regenerate when the PG sources at the recorded commit change.
   (`insert<TAB>annotation<TAB>kind`), semantically sorted by CE.
 - `noParameterCompletions.txt` — the PG `QSet` contents, sorted bytewise
   (the PG set is unordered; the BE contract returns the sorted list).
-- `reference.none.txt`, `ai.none.txt` — `referenceText` / `aiPromptText`
-  verbatim.
+- `reference.none.txt` — `referenceText` verbatim.
 - `help.none.txt` — one `<escaped token><TAB><escaped helpHtml>` line per
   token. Tokens are the completion names (call
   and scope stripped), every raw insert text, and a few unknowns. Fields are

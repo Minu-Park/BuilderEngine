@@ -2,7 +2,7 @@
 
 // Playground processing-script language (Minu-Park/Playground#1053 P2c):
 // document format, @interactive parameters and the single catalog that
-// feeds completion, hover, the processing reference and the AI prompt. Qt-free and GUI-free; moved from Playground `src/Script/Language`
+// feeds completion, hover and the processing reference. Qt-free and GUI-free; moved from Playground `src/Script/Language`
 // and `src/Script/Compile/ParameterParser`.
 //
 // Text is UTF-8. Columns are UTF-8 byte columns (0-based) unless stated.
@@ -64,9 +64,8 @@ std::vector<CatalogEntry> completions();
 std::vector<std::string> noParameterCompletions();
 // Built-in help markup for `token` on `lineText`; empty when none.
 std::string helpHtml(std::string_view token, std::string_view lineText);
-// Processing reference (API `processing.reference`) and the AI prompt that wraps it.
+// Processing reference (API `processing.reference`).
 std::string referenceText();
-std::string aiPromptText();
 
 // Editor dialect. Colors are not engine data: each `role` names a theme
 // token the editor resolves (legacy colors, for the P4 theme mapping: init

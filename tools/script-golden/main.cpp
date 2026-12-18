@@ -242,8 +242,6 @@ int main(int argc, char* argv[]) {
         writeGolden(std::string("completions.") + combo.name + ".txt", rowsOut);
         writeGolden(std::string("reference.") + combo.name + ".txt",
                     ScriptEditorCatalog::referenceText(capabilities).toUtf8().toStdString());
-        writeGolden(std::string("ai.") + combo.name + ".txt",
-                    ScriptEditorCatalog::aiPromptText(capabilities).toUtf8().toStdString());
     }
     {
         std::vector<std::string> noParameter;

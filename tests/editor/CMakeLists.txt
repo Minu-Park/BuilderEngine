@@ -38,6 +38,20 @@ builder_editor_add_test(BuilderEngineBuildClientTests build_client_tests)
 # ScriptEditorView composition (P4c2b): toolbar, tabs, combo, status bar,
 # console and the parameters grid over a real build where needed.
 builder_editor_add_test(BuilderEngineScriptEditorViewTests script_editor_view_tests)
+# Same binary, frame-corner slot at double scale (QT_SCALE_FACTOR=2 is read
+# before QApplication, so this entry grabs the window at 2x).
+if(WIN32)
+    add_test(NAME BuilderEngineScriptEditorViewTestsHidpi
+        COMMAND ${CMAKE_COMMAND} -E env
+                "PATH=$<TARGET_FILE_DIR:Qt6::Core>;${_builder_engine_extra_path}$ENV{PATH}"
+                "QT_QPA_PLATFORM=offscreen" "QT_SCALE_FACTOR=2"
+                $<TARGET_FILE:BuilderEngineScriptEditorViewTests> editorFrameRadiusInsetAndCorners)
+else()
+    add_test(NAME BuilderEngineScriptEditorViewTestsHidpi
+        COMMAND BuilderEngineScriptEditorViewTests editorFrameRadiusInsetAndCorners)
+    set_tests_properties(BuilderEngineScriptEditorViewTestsHidpi PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_SCALE_FACTOR=2" TIMEOUT 120)
+endif()
 # Mount proof (P4d): ScriptEditorView in a Widgets host through QQuickWidget
 # (MDI focus/Tab/shortcuts, resize, shutdown, theme, accessibility, large
 # documents). Real-build/LanguageClient slots skip without toolchain/clangd.
