@@ -185,8 +185,7 @@ std::optional<std::size_t> guardedIncludeEnd(
         std::string logical;
         for (;;) {
             const auto& physical = lines[i].text;
-            if (lines[i].lineNumber != lines[first].lineNumber + static_cast<int>(i - first)
-                || physical.find("/*") != std::string::npos) {
+            if (lines[i].lineNumber != lines[first].lineNumber + static_cast<int>(i - first)) {
                 return std::nullopt;
             }
             const bool continued = !physical.empty() && physical.back() == '\\';
@@ -200,6 +199,11 @@ std::optional<std::size_t> guardedIncludeEnd(
             logical.append(physical, 0, physical.size() - 1);
             if (++i == lines.size()) return std::nullopt;
         }
+        const auto trimmed = builder::script::detail::trimScriptWhitespace(logical);
+        // Line splicing precedes comment recognition. A block marker in a
+        // logical line comment is just text; other uses stay conservative.
+        if (prologueTrivia(trimmed)) continue;
+        if (trimmed.find("/*") != std::string_view::npos) return std::nullopt;
         const auto name = directiveName(logical);
         if (opensConditional(name)) {
             ++depth;
@@ -207,8 +211,7 @@ std::optional<std::size_t> guardedIncludeEnd(
             if (--depth == 0) return withInclude ? std::optional<std::size_t>(i) : std::nullopt;
         } else if (matchesIncludeDirective(logical)) {
             withInclude = true;
-        } else if (name != "elif" && name != "else"
-                   && !prologueTrivia(builder::script::detail::trimScriptWhitespace(logical))) {
+        } else if (name != "elif" && name != "else") {
             return std::nullopt;
         }
     }
@@ -300,8 +303,8 @@ GeneratedSource generateUnifiedSource(
             const bool include = matchesIncludeDirective(line.text);
             if (leading) {
                 const auto trimmed = trimScriptWhitespace(line.text);
-                leading = (include || prologueTrivia(trimmed))
-                    && trimmed.find("/*") == std::string_view::npos
+                leading = (prologueTrivia(trimmed)
+                           || (include && trimmed.find("/*") == std::string_view::npos))
                     && (trimmed.empty() || trimmed.back() != '\\');
             }
             if (include) {

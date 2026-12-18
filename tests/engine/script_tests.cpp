@@ -898,7 +898,10 @@ void buildScriptPreservesLeadingConditionalIncludes() {
     request.document = contracts::DocumentVersion{contracts::DocumentId{8}, 5};
     request.scratchDir = utf8Path(dir / "build");
     request.timeout = std::chrono::milliseconds(300000);
-    request.source = R"SCRIPT(#if 0
+    request.source = R"SCRIPT(// Prologue example: /* is only text here.
+#if 0
+// Example: /* still a line comment. \
+/* This physical row is still part of the line comment.
 #include <be_disabled_missing.hpp>
 #endif
 
@@ -945,6 +948,11 @@ if (img.isValid()) show(img);
         return diagnostic.severity == contracts::Severity::Error && diagnostic.document == request.document
                && diagnostic.range.start >= lineStart && diagnostic.range.end <= lineEnd;
     }));
+    request.scratchDir = utf8Path(dir / "block-comment");
+    request.source = "#if 0\n/* real block comment */\n#include <be_conservative_missing.hpp>\n#endif\n";
+    const auto unsupported = buildScript(environment, request);
+    CHECK(unsupported.status == contracts::BuildStatus::Failed);
+    CHECK(unsupported.logUtf8.find("be_conservative_missing.hpp") != std::string::npos);
     fs::remove_all(dir);
 }
 
