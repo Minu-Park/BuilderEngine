@@ -167,7 +167,9 @@ dependency policy. It uses only the public toolchain API
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
 registry. `configurationId` is `environmentFingerprint` salted with the full
-build identity (`builder::kBuildIdentity`), so any BuilderEngine change
+build identity (`builder::kBuildIdentity`). The fingerprint preserves the
+compiler's configured library order because header and link search precedence
+can change the artifact. Any BuilderEngine change
 rebuilds cached scripts; load-time compatibility is separate (see
 [Script runtime](#script-runtime)).
 
@@ -674,8 +676,15 @@ list model with `kConsoleLimit` rows: one row insertion per build result and
 row removals for trimming, never a reset per line),
 confirm success through the revision-checked `markBuildSucceeded`, require
 a rebuild after failures, apply build diagnostics at the built revision,
-and fill `parameters` from the built source; console lines reference their
-build's document for click-to-source (`revealConsoleLine`). `documentsChanged`
+and fill `parameters` from the built source. A changed compiler configuration
+makes all previously built open documents buildable again; reapplying the
+same configuration does not invalidate their builds. A result started before
+a configuration change still reaches the host and
+console, but does not update the current model's build state, diagnostics, or
+parameters. Since workspace and presentation notifications are synchronous,
+the editor also checks the live configuration again before applying parameters
+or diagnostics. Console lines reference their build's document for click-to-source
+(`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.
 

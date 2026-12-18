@@ -17,6 +17,14 @@
 
 namespace {
 
+std::optional<builder::contracts::EnvironmentId> buildConfiguration(
+    const std::optional<builder::script::ScriptEnvironment>& environment) {
+    if (!environment) {
+        return std::nullopt;
+    }
+    return builder::script::configurationId(*environment);
+}
+
 QString titleFor(const builder::script::DocumentState& state, int index) {
     if (!state.filePath.empty()) {
         return QString::fromUtf8(builder::script::document::displayBaseName(state.filePath));
@@ -99,7 +107,14 @@ void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
 }
 
 void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
+    const bool configurationChanged =
+        !(buildConfiguration(buildClient_->environment()) == buildConfiguration(environment));
+    if (configurationChanged) ++environmentGeneration_;
     buildClient_->setEnvironment(std::move(environment));
+    if (configurationChanged && workspace_.requireBuildForAll()) {
+        // The workspace's single change notification also publishes buildStateChanged.
+        return;
+    }
     emit buildStateChanged();
 }
 
@@ -337,6 +352,7 @@ void ScriptEditorModel::build() {
     request.source = pending.source;
     request.scratchDir = scratchRoot_ + "/" + std::to_string(pending.id.value);
 
+    pending.environmentGeneration = environmentGeneration_;
     pending_ = pending;
     if (!buildClient_->start(std::move(request))) {
         pending_.reset();
@@ -507,13 +523,19 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
     }
     console_->append(std::move(lines));
 
-    if (matches && exists) {
+    // Report the actual result to the host, but apply its presentation only
+    // while this is still the live compiler configuration.
+    const auto matchesEnvironment = [&] {
+        return pending->environmentGeneration == environmentGeneration_
+            && buildConfiguration(buildClient_->environment()) == std::optional{result.environment};
+    };
+    if (matches && exists && matchesEnvironment()) {
         if (result.status == builder::contracts::BuildStatus::Succeeded) {
-            // The workspace refuses a stale store revision, so an edit
-            // during the build keeps the document dirty and its parameters
-            // untouched.
+            // The workspace refuses a stale revision and notifies synchronously
+            // on success. A slot can make the result stale before it returns.
             const auto marked = workspace_.markBuildSucceeded(documentId, pending->storeRevision);
-            if (marked.isOk() && workspace_.currentId() == documentId) {
+            if (marked.isOk() && !marked.value().dirtySinceBuild && workspace_.currentId() == documentId
+                && matchesEnvironment()) {
                 setParameters(builder::script::parseParameters(pending->source));
             }
         } else if (result.status == builder::contracts::BuildStatus::Failed
@@ -521,7 +543,8 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
                    || result.status == builder::contracts::BuildStatus::ToolchainUnavailable) {
             workspace_.requireBuild(documentId);
         }
-        if (bridge_) {
+        // Workspace and parameter presentation signals can both change the environment.
+        if (bridge_ && matchesEnvironment()) {
             if (builder::engine::Document* native = workspace_.document(documentId)) {
                 bridge_->applyBuildDiagnostics(*native, result.document.revision, result.diagnostics);
             }

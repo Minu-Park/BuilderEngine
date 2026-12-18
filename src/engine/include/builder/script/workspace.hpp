@@ -102,6 +102,8 @@ public:
                                         std::optional<std::uint64_t> revision = std::nullopt);
     // Marks a document as needing a build (after a compile or load failure).
     WorkspaceResult<DocumentState> requireBuild(std::string_view id);
+    // Invalidate successful builds in every open document, notifying once.
+    bool requireBuildForAll();
     // Records a successful build only while `revision` is still current.
     WorkspaceResult<DocumentState> markBuildSucceeded(std::string_view id, std::uint64_t revision);
 
