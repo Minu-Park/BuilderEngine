@@ -72,10 +72,11 @@ Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
 `vswhere`, compiler) and must run on a worker thread, never a UI thread.
 
-Settings compatibility: persistence uses the legacy CodeEditor INI keys
-(`CodeEditor/Libraries/List`, `CodeEditor/Libraries/<id>/...`,
-`CodeEditor/LastBrowseDirectory`, same `;`/`|` separators), so an existing
-host settings file is shared with the legacy registry without migration.
+Settings keys: persistence uses the BuilderEngine INI keys
+(`BuilderEngine/Libraries/List`, `BuilderEngine/Libraries/<id>/...`,
+`BuilderEngine/LastBrowseDirectory`, same `;`/`|` separators). The legacy
+CodeEditor keys are neither read nor migrated; before 1.0 there are no
+legacy compatibility paths.
 
 ## Language service
 

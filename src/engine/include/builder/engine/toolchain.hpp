@@ -66,10 +66,10 @@ LibraryValidation validateRuntimeLibraries(const Library& library);
 LibraryValidation validateLibrary(const Library& library);
 
 // Host-owned library registry (not a process-wide singleton). Persistence
-// uses an INI file whose keys match the legacy CodeEditor registry
-// (`CodeEditor/Libraries/List`, `CodeEditor/Libraries/<id>/...`,
-// `CodeEditor/LastBrowseDirectory`), so an existing host settings file can
-// be shared without migration. An empty path keeps the registry in memory.
+// uses an INI file under the BuilderEngine keys
+// (`BuilderEngine/Libraries/List`, `BuilderEngine/Libraries/<id>/...`,
+// `BuilderEngine/LastBrowseDirectory`); the legacy CodeEditor keys are
+// neither read nor migrated. An empty path keeps the registry in memory.
 class LibraryRegistry {
 public:
     explicit LibraryRegistry(std::string settingsFilePath = {});
