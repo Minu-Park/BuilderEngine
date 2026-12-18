@@ -420,9 +420,6 @@ void catalogGoldens() {
                         golden(std::string("reference.") + comboName + ".txt"),
                         referenceText());
         checkNoLibraryHelpers(referenceText(), std::string("reference.") + comboName);
-        checkBytesEqual(std::string("ai.") + comboName,
-                        golden(std::string("ai.") + comboName + ".txt"),
-                        aiPromptText());
 
         // help.<combo>.txt: <escaped token>\t<escaped help> per line; the
         // token universe is owned by the generator.

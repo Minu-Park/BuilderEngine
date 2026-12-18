@@ -61,9 +61,8 @@ console. Closing a subwindow destroys its view and model.
   composition around a selection replaces the selection on commit.
 - **Assistive technology.** With VoiceOver (macOS, Cmd+F5) or Narrator
   (Windows, Win+Ctrl+Enter) on, Tab/click through the mounted view and
-  listen for: “Copy AI Guide Prompt to Clipboard”, “Build in Script
-  Editor”, “Load script”/“Unload script”, “Script execution limits”,
-  “New Script”, “Script views” with “Code Editor” / “Interactive
+  listen for: “Build in Script Editor”, “Load script”/“Unload script”,
+  “Script execution limits”, “New Script”, “Script views” with “Code Editor” / “Interactive
   Parameters” tabs, “Script documents” combo, and the editor itself as
   “Script editor” with its text. Report any control announced by glyph
   name or not at all.

@@ -5,9 +5,7 @@
 
 #include "builder/script/language.hpp"
 
-#include <QClipboard>
 #include <QDir>
-#include <QGuiApplication>
 #include <QUuid>
 
 #include <algorithm>
@@ -356,11 +354,6 @@ void ScriptEditorModel::setParameterValue(int index, double value) {
     parameters_[index] = entry;
     emit parametersChanged();
     emit parameterValueRequested(index, clamped);
-}
-
-void ScriptEditorModel::copyAiPrompt() {
-    QGuiApplication::clipboard()->setText(
-        QString::fromUtf8(builder::script::aiPromptText().c_str()));
 }
 
 void ScriptEditorModel::attachCurrent() {

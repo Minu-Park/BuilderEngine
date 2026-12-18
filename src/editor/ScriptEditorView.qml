@@ -184,17 +184,6 @@ FocusScope {
             Layout.topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
             spacing: Ui.Theme.metrics["SPACE_ROW"]
 
-            Ui.GlyphButton {
-                id: aiPromptButton
-                objectName: "ProcessingAiPromptButton"
-                glyph: "ai-generated-text"
-                tooltip: qsTr("Copy AI Guide Prompt to Clipboard")
-                onClicked: {
-                    if (root.model)
-                        root.model.copyAiPrompt()
-                }
-            }
-
             Item {
                 Layout.fillWidth: true
             }

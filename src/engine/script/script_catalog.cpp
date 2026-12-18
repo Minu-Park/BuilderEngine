@@ -298,15 +298,6 @@ if (saved.isValid()) show(saved);
     return prompt;
 }
 
-std::string aiPromptText() {
-    // The persona line and the no-task reply exist only for a prompt pasted into a chat; the reference between them is what an API reader needs.
-    return "You are an AI generating C++ code for the Playground Script Editor.\n"
-        + referenceText()
-        + "\n---\n"
-        "If no specific task is provided below, do NOT generate any code yet. Just reply with: \"Playground C++ Script environment loaded. What would you like to process?\"\n"
-        "If a specific task IS provided below, follow the rules above and generate only the requested script source.\n";
-}
-
 Dialect dialect() {
     // Worker containment changes execution, not the marker grammar.
     // Colors stay with the editor theme; roles name the theme tokens.
