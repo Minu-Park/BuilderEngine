@@ -259,10 +259,21 @@ QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
     } else {
         target = builder::script::document::ensureDefaultExtension(path.toStdString());
     }
+    const auto savingBuild = pending_ && pending_->documentId == current
+        ? std::optional{pending_->id} : std::nullopt;
     const auto saved = workspace_.save(current, target, true);
     if (saved.isErr()) {
         return QVariantMap{{QStringLiteral("ok"), false},
                            {QStringLiteral("message"), QString::fromUtf8(saved.error().message)}};
+    }
+    // Saving advances the store revision without changing the compiled source.
+    // Accept only this save's single advance, for the same still-pending build.
+    if (savingBuild && pending_ && *savingBuild == pending_->id
+        && saved.value().revision == pending_->storeRevision + 1U) {
+        if (const auto* native = workspace_.document(current);
+            native && native->version() == pending_->version) {
+            pending_->storeRevision = saved.value().revision;
+        }
     }
     return QVariantMap{{QStringLiteral("ok"), true}, {QStringLiteral("message"), QString()}};
 }

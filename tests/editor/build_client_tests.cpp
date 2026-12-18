@@ -379,6 +379,56 @@ private slots:
         QVERIFY(v.model->consoleLines().isEmpty());
         QVERIFY(!v.model->building());
     }
+
+    void saveDuringBuild_data() {
+        QTest::addColumn<bool>("editBeforeSave");
+        QTest::newRow("save-exact-source") << false;
+        QTest::newRow("edit-then-save") << true;
+    }
+
+    void saveDuringBuild() {
+        QFETCH(bool, editBeforeSave);
+        const auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kValidSource));
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+
+        const auto id = v.model->workspace().currentId();
+        const auto before = v.currentState();
+        const auto version = v.model->workspace().document(id)->version();
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QVERIFY(v.model->building());
+        if (editBeforeSave) {
+            QVERIFY(v.bridge->externalEdit(0, 0, QStringLiteral("// edit while compiling\n")));
+        }
+        // Model entry used by the Save button; Save itself updates the store version.
+        const auto saved = v.model->saveCurrent(directory.filePath(QStringLiteral("build.pgscript")));
+        QVERIFY2(saved.value(QStringLiteral("ok")).toBool(),
+                 qPrintable(saved.value(QStringLiteral("message")).toString()));
+        QVERIFY(v.model->building());
+        QVERIFY(!v.currentState().modified);
+        QCOMPARE(v.currentState().revision, before.revision + (editBeforeSave ? 2U : 1U));
+        QCOMPARE(v.model->workspace().document(id)->version() == version, !editBeforeSave);
+
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(v.currentState().dirtySinceBuild, editBeforeSave);
+        QCOMPARE(v.model->canBuild(), editBeforeSave);
+        const auto parameters = v.model->parameters();
+        QCOMPARE(parameters.size(), editBeforeSave ? 0 : 1);
+        if (!editBeforeSave) {
+            QCOMPARE(parameters.first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("gain"));
+        }
+    }
+
 };
 
 int main(int argc, char** argv) {
