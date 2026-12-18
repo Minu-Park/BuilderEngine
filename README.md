@@ -54,7 +54,7 @@ there uses Job Objects; see
 ## Hosted validation
 
 GitHub Actions runs the headless lane automatically on every non-draft pull
-request and on pushes to `main`: Windows, macOS and Linux runners, pinned
+request (not on pushes to `main`): Windows, macOS and Linux runners, pinned
 Qt 6.12.0 Core, the real clang/clangd toolchain, and a guard that fails the
 lane if any test reports a toolchain skip. The editor configuration is not
 part of hosted CI because it needs the PlaygroundUI SDK, which does not
