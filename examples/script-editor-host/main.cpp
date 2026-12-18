@@ -361,7 +361,7 @@ private:
         options.environment = environment_.build;
         options.scratchDir = session->scratch->path().toStdString();
         options.documentBuilder =
-            builder::script::analysisDocumentBuilder(environment_.capabilities);
+            builder::script::analysisDocumentBuilder();
         options.completionFilter = builder::script::analysisCompletionFilter();
         auto* client = new LanguageClient(session->model->bridge(), options, session);
         session->model->bridge()->setLanguageClient(client);

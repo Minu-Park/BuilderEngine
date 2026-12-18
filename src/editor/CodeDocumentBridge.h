@@ -117,11 +117,6 @@ public:
     LanguageClient* languageClient() const;
     QString languageState() const;
 
-    // Member-access ('.' / '->') resolver for cmdMemberAccess; defaults to
-    // the script dialect resolver, like the editing dialect.
-    void setMemberAccessResolver(builder::engine::MemberAccessResolver resolver);
-    const builder::engine::MemberAccessResolver& memberAccessResolver() const { return memberAccessResolver_; }
-
     const builder::engine::Document& coreDocument() const;
     std::uint64_t currentDocumentId() const { return doc().id().value; }
 
@@ -229,9 +224,6 @@ public:
     Q_INVOKABLE bool languageReady() const;
     // The local catalog: script completions merged with the C++ keywords.
     Q_INVOKABLE QVariantList localCatalog() const;
-    // Host-provided script capabilities (OpenCV/PCL helper families) for the
-    // local catalog and the built-in help. Defaults to none.
-    void setScriptCapabilities(const builder::script::Capabilities& capabilities);
     // Engine filterCompletions over a candidate list ({insertText,
     // annotation, kind} maps); returns candidate indices, counting rows.
     Q_INVOKABLE QVariantList filterCompletionIndices(const QVariantList& candidates, const QString& pattern);
@@ -348,7 +340,6 @@ private:
     QPointer<CodePalette> palette_;
     bool ownsPalette_ = false;
     QPointer<LanguageClient> languageClient_;
-    builder::engine::MemberAccessResolver memberAccessResolver_;
     CodeHighlighter* highlighter_ = nullptr;
     std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::Workspace workspace_;
@@ -381,7 +372,6 @@ private:
     qint64 assistRowsExamined_ = 0;
     std::optional<builder::engine::PendingExpansion> pendingExpansion_;
     mutable std::optional<std::vector<builder::engine::CompletionCandidate>> localCatalogCache_;
-    builder::script::Capabilities scriptCapabilities_{};
     QMetaObject::Connection clientCompletionConnection_;
     QMetaObject::Connection clientSignatureConnection_;
     QMetaObject::Connection clientHoverConnection_;

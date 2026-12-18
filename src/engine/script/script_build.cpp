@@ -148,17 +148,13 @@ ScriptEnvironment detectScriptEnvironment(const engine::ToolPaths& tools,
     for (const std::string& dir : extraIncludeDirs) {
         environment.build.extraIncludeDirs.push_back(dir);
     }
-    environment.capabilities = detectCapabilities(registry.availableLibraries());
     return environment;
 }
 
 contracts::EnvironmentId configurationId(const ScriptEnvironment& environment) {
+    // Placeholder salt replaced by the build identity in the identity change.
     std::string salt = "script-abi-";
     salt += std::to_string(kScriptAbiVersion);
-    salt += ":opencv=";
-    salt += environment.capabilities.hasOpenCv ? "1" : "0";
-    salt += ":pcl=";
-    salt += environment.capabilities.hasPcl ? "1" : "0";
     return engine::environmentFingerprint(environment.build, salt);
 }
 
@@ -169,8 +165,7 @@ std::optional<ScriptBuildPlan> prepareScriptBuild(const ScriptEnvironment& envir
     const std::string sourcePath = joinPath(scratchDir, kUnifiedSourceFileName);
 
     const std::vector<Parameter> parameters = parseParameters(scriptCode);
-    const GeneratedSource generated = generateUnifiedSource(
-        environment.capabilities, scriptCode, parameters);
+    const GeneratedSource generated = generateUnifiedSource(scriptCode, parameters);
     if (!writeTextFile(sourcePath, generated.text)) {
         if (error) {
             *error = "Failed to create dynamic filter source: " + sourcePath;

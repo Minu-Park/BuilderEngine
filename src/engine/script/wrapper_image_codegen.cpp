@@ -5,7 +5,7 @@
 namespace playground::script::codegen {
 
 void emitImageTypes(std::string& out) {
-    // Core Image data structure for OpenCV-independent Pure C++ operations
+    // Core Image data structure for pure C++ operations
     out += "enum class ImagePixelFormat {\n";
     out += "    Unknown = 0,\n";
     out += "    Mono8,\n";

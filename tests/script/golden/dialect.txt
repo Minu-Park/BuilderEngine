@@ -8,8 +8,6 @@ emphasized	imageCount
 emphasized	addImage
 emphasized	sampleAt
 emphasized	setSample
-emphasized	imageFromMat
-emphasized	rangeFromMat
 emphasized	clone
 emphasized	toPointCloud
 emphasized	mutableData

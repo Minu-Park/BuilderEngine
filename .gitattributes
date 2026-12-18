@@ -1,0 +1,2 @@
+# Help goldens encode an empty help field as a trailing tab at end of line.
+tests/script/golden/help.none.txt whitespace=-blank-at-eol

@@ -20,7 +20,7 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_script` | Object library: script document format, `@interactive` parameters, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_runtime` | Object library: generated-library loader, script ABI v7 invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`) | None | Inside `BuilderEngine::Runtime` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
@@ -156,7 +156,7 @@ dependency policy. It uses only the public toolchain API
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
 registry. `configurationId` is `environmentFingerprint` salted with the
-script ABI version (7) and the OpenCV/PCL capabilities.
+script ABI version (7).
 
 Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
 open script documents, the selection, file persistence and build state,
@@ -213,10 +213,10 @@ by goldens recorded from the original PG code:
   CodeEditor and writes `tests/script/golden/`; regeneration commands are
   in `tests/script/golden/README.md`.
 - `script_tests` compares the implementation byte-for-byte with every
-  golden and compiles the generated source for each capability combo the
-  machine supports (probed OpenCV/PCL installs; at least none) into a
-  shared library in a Unicode scratch directory, checking the exported
-  ABI v7 symbols.
+  golden and compiles the generated source into a shared library in a
+  Unicode scratch directory, checking the exported ABI v7 symbols. The
+  generated source carries no built-in library helper families: users
+  register any library themselves and convert to the native types.
 
 ## Script runtime
 
@@ -521,26 +521,6 @@ rich text; clangd hover text (markdown or plain from the engine) renders
 through a documented minimal subset — code fences dropped, inline ``code``
 spans as `<tt>`, line breaks preserved, everything else escaped plain text.
 
-## Member-access correction
-
-`Document::cmdMemberAccess` types `.` or `>` with the `.`/`->` correction
-(Minu-Park/Playground#1059). For a caret right after a plain identifier, `.`
-becomes `->` when the resolver reports a pointer, and a `->` being completed
-becomes `.` when it reports a value; anything else is ordinary coalescible
-typing, and a correction is its own undo step. The document core holds no
-language knowledge: `builder::script::memberAccessResolver()` supplies it from
-the dialect's `memberAccessTypes` (`cv::Mat`). It scans the text before the
-caret once, without copying, skipping comments and literals, and takes the
-last `T name`, `const T& name` (value) or `T* name` (pointer) declaration.
-Anything it cannot classify, such as `T* a, b`, qualified or member names,
-and typing inside comments or strings, is left uncorrected. The editor
-bridge routes `.` and `>` keystrokes through `cmdMemberAccess` with a
-bridge-configurable resolver (default `builder::script::memberAccessResolver()`);
-after ordinary typed text has been inserted by the `TextEdit`, it queues
-`cmdMoveDirectiveIntoComment` once (as the legacy editor did at the end of
-`keyPressEvent`), so a completed directive token moves behind `//` as its
-own undo step after the typing step.
-
 ## Editing dialect and completion assistance
 
 `builder/engine/dialect.hpp` declares the host-supplied `EditingDialect`: block-marker
@@ -552,8 +532,7 @@ text nor history. Colors are not engine data: each `role` names a theme token
 the editor resolves. `builder::script::dialect().editing` supplies the
 Playground dialect (`@init`/`@endinit`, `@release`/`@endrelease`, the
 `@interactive` directive, the emphasized entry calls, and
-`noParameterCompletions()`); `memberAccessTypes` stays beside it for the
-member-access resolver.
+`noParameterCompletions()`).
 
 The document commands are dialect-driven, each as one undo step, and an
 unchanged outcome creates no undo step and does not bump the revision:
@@ -613,9 +592,8 @@ before, and `CodeHighlighter` passes that dialect to the tokenizer, coloring
 `EmphasizedCall` spans with the emphasized-call color. The completion popup,
 signature help and hover tooltips are presented as described under
 [Completion, signature help and hover](#completion-signature-help-and-hover);
-the local catalog and built-in help there follow the capabilities the host
-passes to `CodeDocumentBridge::setScriptCapabilities` (none by default, so
-the optional OpenCV/PCL entries appear only once the host supplies them).
+the local catalog and built-in help there are the fixed script catalog:
+there are no library-dependent entries.
 
 ### Host-owned documents, builds and the script editor model
 

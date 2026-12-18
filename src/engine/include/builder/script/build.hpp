@@ -29,32 +29,30 @@ inline constexpr const char* kUnifiedSourceFileName = "dynamic_filter.cpp";
 
 struct ScriptEnvironment {
     engine::BuildEnvironment build;  // includes host extra include dirs
-    Capabilities capabilities;
 };
 
-// detectBuildEnvironment + detectCapabilities over the registry's available
-// libraries; `extraIncludeDirs` are appended to build.extraIncludeDirs.
+// detectBuildEnvironment over the registry's available libraries;
+// `extraIncludeDirs` are appended to build.extraIncludeDirs.
 // Blocking; worker thread.
 ScriptEnvironment detectScriptEnvironment(const engine::ToolPaths& tools,
                                           const engine::ToolchainDefaults& defaults,
                                           const engine::LibraryRegistry& registry,
                                           const std::vector<std::string>& extraIncludeDirs = {});
 
-// Build cache key: environmentFingerprint salted with the ABI version and the
-// capabilities. Equal ids mean an equal script produces an equal library.
+// Build cache key: environmentFingerprint salted with the build identity.
+// Equal ids mean an equal script produces an equal library.
 contracts::EnvironmentId configurationId(const ScriptEnvironment& environment);
 
 // The whole translation unit: hoisted user #includes, fixed prelude,
-// capability-dependent helpers, parameter setters and the ABI v7 entry
-// points around the user script. `sourceMap` is indexed by script line.
+// helpers, parameter setters and the entry points around the user script.
+// `sourceMap` is indexed by script line.
 struct GeneratedSource {
     std::string text;               // LF line endings
     int userScriptStartLine = -1;   // generated line that precedes script line 0
     std::vector<engine::SourceMapEntry> sourceMap;
 };
 
-GeneratedSource generateUnifiedSource(const Capabilities& capabilities,
-                                      std::string_view scriptCode,
+GeneratedSource generateUnifiedSource(std::string_view scriptCode,
                                       const std::vector<Parameter>& parameters);
 
 struct ScriptBuildPlan {
@@ -132,8 +130,8 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
 // --- clangd analysis -------------------------------------------------------------
 
 // DocumentBuilder for engine::LanguageService: parses parameters and
-// generates the unified source with its source map for `capabilities`.
-engine::DocumentBuilder analysisDocumentBuilder(Capabilities capabilities);
+// generates the unified source with its source map.
+engine::DocumentBuilder analysisDocumentBuilder();
 // CompletionFilter rejecting isGeneratedSymbol names.
 engine::CompletionFilter analysisCompletionFilter();
 

@@ -71,7 +71,7 @@ void scriptDiagnosticsAndHoverMapThroughCodegen() {
     LanguageService::Options options;
     options.environment = environment.build;
     options.scratchDir = utf8Path(root);
-    options.documentBuilder = analysisDocumentBuilder(environment.capabilities);
+    options.documentBuilder = analysisDocumentBuilder();
     options.completionFilter = analysisCompletionFilter();
     options.onDiagnostics = [inbox](std::uint64_t revision, std::vector<builder::contracts::Diagnostic> diagnostics) {
         { std::lock_guard<std::mutex> lock(inbox->mutex); inbox->published.emplace_back(revision, std::move(diagnostics)); }

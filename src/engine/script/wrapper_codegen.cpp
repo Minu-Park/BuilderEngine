@@ -195,7 +195,6 @@ bool containsInteractiveComment(std::string_view line) {
 namespace builder::script {
 
 GeneratedSource generateUnifiedSource(
-    const Capabilities& capabilities,
     std::string_view scriptCode,
     const std::vector<Parameter>& parameters) {
     using namespace detail;
@@ -365,18 +364,9 @@ GeneratedSource generateUnifiedSource(
     source += "    throw std::logic_error(\"get() requires an active frame invocation on the processing thread.\");\n";
     source += "}\n\n";
 
-    if (capabilities.hasOpenCv) {
-        source += "#include <opencv2/opencv.hpp>\n";
-    }
-
-    if (capabilities.hasPcl) {
-        source += "#include <pcl/point_cloud.h>\n";
-        source += "#include <pcl/point_types.h>\n";
-    }
-
     playground::script::codegen::emitImageTypes(source);
-    playground::script::codegen::emitGeometryTypes(source, capabilities.hasPcl);
-    playground::script::codegen::emitFrameAndOutputs(source, capabilities.hasOpenCv, capabilities.hasPcl);
+    playground::script::codegen::emitGeometryTypes(source);
+    playground::script::codegen::emitFrameAndOutputs(source);
 
     // `#line` for the next line's own physical (1-based) number.
     const auto restorePhysicalLines = [](std::string& out) {

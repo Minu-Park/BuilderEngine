@@ -68,7 +68,6 @@ CodeDocumentBridge::CodeDocumentBridge(QObject* parent)
     palette_ = new CodePalette(this);
     ownsPalette_ = true;
     connect(palette_.data(), &CodePalette::paletteChanged, this, &CodeDocumentBridge::paletteChanged);
-    memberAccessResolver_ = builder::script::memberAccessResolver();
     slots_.push_back(Slot{createCoreDocument(QString()), {}});
 }
 
@@ -129,10 +128,6 @@ void CodeDocumentBridge::setLanguageClient(LanguageClient* client) {
     }
     emit languageClientChanged();
     emit languageStateChanged();
-}
-
-void CodeDocumentBridge::setMemberAccessResolver(builder::engine::MemberAccessResolver resolver) {
-    memberAccessResolver_ = std::move(resolver);
 }
 
 void CodeDocumentBridge::notifyLanguageClient() {
@@ -439,8 +434,6 @@ bool CodeDocumentBridge::handleKey(int key, int modifiers, const QString& text,
         result = doc().cmdEnter(doc().version(), selection);
     } else if (text == QStringLiteral("}")) {
         result = doc().cmdClosingBrace(doc().version(), selection);
-    } else if (text == QStringLiteral(".") || text == QStringLiteral(">")) {
-        result = doc().cmdMemberAccess(doc().version(), selection, text.at(0).toLatin1(), memberAccessResolver_);
     } else {
         return false;
     }
@@ -1262,18 +1255,10 @@ bool CodeDocumentBridge::languageReady() const {
     return languageClient_ && languageClient_->stateInt() == static_cast<int>(LanguageClient::State::Ready);
 }
 
-void CodeDocumentBridge::setScriptCapabilities(const builder::script::Capabilities& capabilities) {
-    if (capabilities.hasOpenCv == scriptCapabilities_.hasOpenCv && capabilities.hasPcl == scriptCapabilities_.hasPcl) {
-        return;
-    }
-    scriptCapabilities_ = capabilities;
-    localCatalogCache_.reset();
-}
-
 QVariantList CodeDocumentBridge::localCatalog() const {
     if (!localCatalogCache_) {
         localCatalogCache_ = mergeCompletions(cppKeywordCompletions(),
-                                              builder::script::completions(scriptCapabilities_));
+                                              builder::script::completions());
     }
     QVariantList result;
     result.reserve(static_cast<qsizetype>(localCatalogCache_->size()));
@@ -1390,8 +1375,7 @@ void CodeDocumentBridge::clearPendingExpansion() {
 }
 
 QString CodeDocumentBridge::builtinHelp(const QString& token, const QString& lineText) const {
-    return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString(),
-                                                   scriptCapabilities_));
+    return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString()));
 }
 
 QString CodeDocumentBridge::completionSymbolRole(const QString& symbol) const {

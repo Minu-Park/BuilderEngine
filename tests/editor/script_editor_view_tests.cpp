@@ -233,7 +233,7 @@ private slots:
         clickItem(v.view.get(), button);
         QCoreApplication::processEvents();
         const QString expected = QString::fromUtf8(
-            builder::script::aiPromptText(builder::script::Capabilities{}).c_str());
+            builder::script::aiPromptText().c_str());
         QCOMPARE(QGuiApplication::clipboard()->text(), expected);
     }
 

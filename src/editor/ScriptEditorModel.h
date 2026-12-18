@@ -81,15 +81,14 @@ public:
     ~ScriptEditorModel() override;
 
     CodeDocumentBridge* bridge() const { return bridge_.data(); }
-    // Detaches from the previous bridge, attaches the current document to
-    // the new one and passes it the environment's capabilities.
+    // Detaches from the previous bridge and attaches the current document
+    // to the new one.
     void setBridge(CodeDocumentBridge* bridge);
 
     // Host C++ API ----------------------------------------------------------
     builder::script::ScriptWorkspace& workspace() { return workspace_; }
     BuildClient& buildClient() { return *buildClient_; }
-    // Build environment (nullopt: none detected) and its capabilities for
-    // the bridge's catalog and help.
+    // Build environment (nullopt: none detected).
     void setEnvironment(std::optional<builder::script::ScriptEnvironment> environment);
     // Root of per-build scratch directories (<root>/<build id>); defaults
     // to a directory under the system temporary directory.
@@ -136,8 +135,7 @@ public:
     // to 0/1) and emits parameterValueRequested; the host applies it to
     // the runtime in Stage 2.
     Q_INVOKABLE void setParameterValue(int index, double value);
-    // Copies script::aiPromptText for the current environment's
-    // capabilities (none when no environment is set) to the clipboard.
+    // Copies script::aiPromptText() to the clipboard.
     Q_INVOKABLE void copyAiPrompt();
     // Host requests (dialogs and execution belong to the host).
     Q_INVOKABLE void requestOpen() { emit openRequested(); }

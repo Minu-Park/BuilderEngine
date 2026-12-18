@@ -42,7 +42,7 @@ builder::engine::LanguageService::Options makeOptions(const QString& scratchDir)
     builder::engine::LanguageService::Options options;
     options.environment = environment.build;
     options.scratchDir = scratchDir.toStdString();
-    options.documentBuilder = builder::script::analysisDocumentBuilder(environment.capabilities);
+    options.documentBuilder = builder::script::analysisDocumentBuilder();
     options.completionFilter = builder::script::analysisCompletionFilter();
     return options;
 }
@@ -326,30 +326,22 @@ private slots:
         CodeDocumentBridge* bridge = shared_.bridge;
         shared_.edit->forceActiveFocus();
         QTRY_VERIFY(shared_.edit->hasActiveFocus());
-        // '.' after a declared cv::Mat* pointer variable corrects to "->".
-        bridge->loadText(QStringLiteral("cv::Mat* mat;\nmat"));
+        // '.' and '>' are ordinary typing now: the former member-access
+        // correction was removed with the built-in library helpers, so a
+        // declared pointer variable no longer rewrites '.' to "->".
+        bridge->loadText(QStringLiteral("int* mat;\nmat"));
         QCoreApplication::processEvents();
         shared_.setCursor(bridge->coreText().size());
         shared_.type(QStringLiteral("."));
         QCoreApplication::processEvents();
-        QCOMPARE(bridge->coreText(), QStringLiteral("cv::Mat* mat;\nmat->"));
-        QCOMPARE(sharedDocument()->toPlainText(), bridge->coreText());
+        QCOMPARE(bridge->coreText(), QStringLiteral("int* mat;\nmat."));
 
-        // "->" after a value corrects back to '.'.
-        bridge->loadText(QStringLiteral("cv::Mat mat;\nmat-"));
+        bridge->loadText(QStringLiteral("int mat;\nmat-"));
         QCoreApplication::processEvents();
         shared_.setCursor(bridge->coreText().size());
         shared_.type(QStringLiteral(">"));
         QCoreApplication::processEvents();
-        QCOMPARE(bridge->coreText(), QStringLiteral("cv::Mat mat;\nmat."));
-
-        // Ordinary '.' after an unknown type stays ordinary typing.
-        bridge->loadText(QStringLiteral("int v;\nv"));
-        QCoreApplication::processEvents();
-        shared_.setCursor(bridge->coreText().size());
-        shared_.type(QStringLiteral("."));
-        QCoreApplication::processEvents();
-        QCOMPARE(bridge->coreText(), QStringLiteral("int v;\nv."));
+        QCOMPARE(bridge->coreText(), QStringLiteral("int mat;\nmat->"));
 
         // Directive moves into a trailing comment after typing, as its own
         // undo step on top of the coalesced typing step.

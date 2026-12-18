@@ -2,35 +2,9 @@
 
 #include "builder/script/build.hpp"
 
-#include <filesystem>
-#include <system_error>
 
 namespace builder::script {
 namespace {
-
-bool hasConfiguredHeader(const std::vector<engine::Library>& libraries,
-                         const std::vector<std::string_view>& headers) {
-    for (const engine::Library& library : libraries) {
-        if (!library.available) {
-            continue;
-        }
-        for (const std::string& rawIncludeDir : detail::splitKeepEmpty(library.includeDir, '|')) {
-            const std::string_view includeDir = detail::trimScriptWhitespace(rawIncludeDir);
-            if (includeDir.empty()) {
-                continue;
-            }
-            for (const std::string_view header : headers) {
-                std::error_code ec;
-                const std::filesystem::path candidate =
-                    detail::pathFromUtf8(includeDir) / detail::pathFromUtf8(header);
-                if (std::filesystem::is_regular_file(candidate, ec)) {
-                    return true;
-                }
-            }
-        }
-    }
-    return false;
-}
 
 std::string_view completionName(std::string_view completionText) {
     std::string_view name = completionText;
@@ -97,22 +71,14 @@ bool isGeneratedCompletion(std::string_view completionText) {
 
 } // namespace
 
-Capabilities detectCapabilities(const std::vector<engine::Library>& libraries) {
-    Capabilities capabilities;
-    // Capability detection follows configured header content, not user-facing names.
-    capabilities.hasOpenCv = hasConfiguredHeader(libraries, {"opencv2/core.hpp", "opencv2/opencv.hpp"});
-    capabilities.hasPcl = hasConfiguredHeader(libraries, {"pcl/point_cloud.h"});
-    return capabilities;
-}
-
 bool isGeneratedSymbol(std::string_view completionInsertText) {
     return isGeneratedCompletion(completionInsertText);
 }
 
-engine::DocumentBuilder analysisDocumentBuilder(Capabilities capabilities) {
-    return [capabilities](std::string_view scriptCode) -> std::optional<engine::AnalysisDocument> {
+engine::DocumentBuilder analysisDocumentBuilder() {
+    return [](std::string_view scriptCode) -> std::optional<engine::AnalysisDocument> {
         const std::vector<Parameter> parameters = parseParameters(scriptCode);
-        const GeneratedSource generated = generateUnifiedSource(capabilities, scriptCode, parameters);
+        const GeneratedSource generated = generateUnifiedSource(scriptCode, parameters);
         return engine::AnalysisDocument{generated.text, generated.sourceMap};
     };
 }
