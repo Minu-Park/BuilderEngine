@@ -166,7 +166,8 @@ private:
     }
     struct Span { std::size_t offset = 0; std::size_t bytes = 0; };
     // The shared output region caps one block at 1 GiB; bound the layout before aligning it.
-    constexpr std::size_t maxBlockBytes = 1024ULL * 1024U * 1024U;
+    // static: the captureless lambda below reads it (C++17 MSVC rejects a non-static local).
+    static constexpr std::size_t maxBlockBytes = 1024ULL * 1024U * 1024U;
     const auto append = [](std::size_t& end, const std::size_t bytes, const std::size_t alignment,
                            Span& span) {
         const auto offset = alignUp(end, alignment);
