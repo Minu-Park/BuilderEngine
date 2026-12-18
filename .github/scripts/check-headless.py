@@ -121,7 +121,7 @@ def main():
     with log.open("wb") as stream:
         result = subprocess.run(
             ["ctest", "--preset", preset, "--no-tests=error",
-             "--output-junit", str(report), "-O", str(log)],
+             "--output-junit", str(report)],
             cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
     data = log.read_bytes() if log.is_file() else b""
     try:
@@ -129,11 +129,14 @@ def main():
         sys.stdout.buffer.flush()
     except (AttributeError, OSError):
         sys.stdout.write(data.decode("utf-8", "replace"))
-    # The -O log holds only progress lines; per-test stdout/stderr (where the
-    # harness prints its skip markers) is in ctest's LastTest.log. Scan both.
+    # ctest's console output holds only progress lines; per-test stdout/stderr
+    # (where the harness prints its skip markers) is in LastTest.log. Scan
+    # both, and fail closed when LastTest.log is missing so the skip guard can
+    # never pass without having seen the test output.
     last_test_log = BUILD / "Testing" / "Temporary" / "LastTest.log"
-    if last_test_log.is_file():
-        data += last_test_log.read_bytes()
+    if not last_test_log.is_file():
+        raise SystemExit(f"ctest wrote no {last_test_log}; cannot verify the no-skip rule")
+    data += last_test_log.read_bytes()
     check_skip_markers(data)
     if result.returncode != 0:
         raise SystemExit(f"ctest failed with exit code {result.returncode}; see {log}")

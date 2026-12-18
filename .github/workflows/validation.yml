@@ -40,9 +40,15 @@ jobs:
           BE_VALIDATION_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           BE_VALIDATION_BASE: ${{ github.event.pull_request.base.sha }}
           BE_VALIDATION_PR: ${{ github.event.pull_request.number }}
+          BE_PUSH_BEFORE: ${{ github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            if git rev-parse --verify -q 'HEAD^' >/dev/null; then
+            # Compare the whole pushed range, not only the last commit, so a
+            # multi-commit push ending in a docs-only commit still builds.
+            if [ -n "$BE_PUSH_BEFORE" ] && [ "$BE_PUSH_BEFORE" != "0000000000000000000000000000000000000000" ] \
+                && git cat-file -e "${BE_PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              BE_VALIDATION_BASE=$BE_PUSH_BEFORE
+            elif git rev-parse --verify -q 'HEAD^' >/dev/null; then
               BE_VALIDATION_BASE=$(git rev-parse 'HEAD^')
             else
               BE_VALIDATION_BASE=$BE_VALIDATION_HEAD
