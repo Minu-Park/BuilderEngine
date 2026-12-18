@@ -639,25 +639,6 @@ def prospective_squash(base: str, head: str) -> tuple[str, str]:
     return common, sha(tree, "prospective squash tree")
 
 
-def drift_paths(older: str, newer: str, *, regular_only: bool = False) -> set[str]:
-    raw = git("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", older, newer, "--")
-    if not raw:
-        return set()
-    fields = raw.split("\0")
-    if fields[-1] != "" or len(fields) % 2 != 1:
-        raise Refused("cannot verify changed paths for base advance")
-    paths = set()
-    for metadata, path in zip(fields[:-1:2], fields[1:-1:2]):
-        fields = metadata.split()
-        if len(fields) != 5 or not metadata.startswith(":") or not path:
-            raise Refused("cannot verify changed path for base advance")
-        if regular_only and (fields[:2] not in ([":100644", "100644"], [":000000", "100644"])
-                             or fields[-1] not in {"M", "A"}):
-            raise Refused(f"main changed the kind or mode of {path}; integrate and re-validate")
-        paths.add(path)
-    return paths
-
-
 def verify_prior_base(pr: dict, tested_base: str, tree: str | None) -> None:
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     if tested_base == base:
@@ -667,25 +648,12 @@ def verify_prior_base(pr: dict, tested_base: str, tree: str | None) -> None:
     ancestor(tested_base, head, "the validated base is not an ancestor of the PR head")
     if tree is None:
         _, tree = prospective_squash(base, head)
-    untested = drift_paths(head, tree)
-    if not untested:
-        return  # The prospective squash is exactly the tested tree.
-    main_paths = drift_paths(tested_base, base, regular_only=True)
-    if untested - main_paths:
-        raise Refused("prospective squash has unattributed changes; integrate and re-validate")
-    for path in sorted(untested):
-        # Admit ordinary independent implementation, tests and prose. Shared
-        # build inputs, public headers and policy/metadata still require new CI.
-        if (path == "README.md" or
-                (path.startswith("docs/") and path.endswith(".md")
-                 and path.rsplit("/", 1)[-1] != "AGENTS.md") or
-                (path.startswith(("src/", "tests/", "examples/")) and
-                 path.endswith((".cpp", ".cc", ".cxx", ".c", ".mm")))):
-            continue
-        raise Refused(f"main changed a shared build, contract or policy input ({path}); integrate and re-validate")
-    overlaps = drift_paths(tested_base, head) & untested
-    if overlaps:
-        raise Refused("main overlaps the exact tested change; integrate and re-validate: " + ", ".join(sorted(overlaps)))
+    tested_tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "CI-tested head tree")
+    if tree != tested_tree:
+        raise Refused("prospective squash changes the CI-tested inputs; integrate main and re-validate the combined tree")
+    if git("diff", "--name-only", "-z", "--no-renames", tested_base, base, "--",
+           ".github/workflows", ".github/scripts"):
+        raise Refused("validation policy changed since the previous CI run; obtain new validation")
 
 
 def exact_ci(pr: dict, *, tree: str | None = None) -> tuple[int, int]:

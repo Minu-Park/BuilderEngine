@@ -80,7 +80,8 @@ class Fake:
         self.remote = {"main": BASE, BRANCH: HEAD}
         self.ancestor_error = False
         self.common_base = BASE
-        self.raw_diffs = {}
+        self.prospective_tree = TREE
+        self.validation_policy_changes = ""
         self.merge_conflict = False
         self.absent_ancestor_pairs = set()
         self.writes = []
@@ -145,10 +146,10 @@ class Fake:
         if operation == "merge-tree":
             if self.merge_conflict:
                 raise flow.Refused("conflict")
-            return TREE + "\n"
+            return self.prospective_tree + "\n"
         if operation == "diff":
-            if args[0] == "--raw":
-                return self.raw_diffs.get(tuple(args[-3:-1]), "")
+            if args[:3] == ("--name-only", "-z", "--no-renames"):
+                return self.validation_policy_changes
             if args[:2] == ("--name-only", "-z"):
                 return "\0".join(path for path in self.changed_paths if
                                  any(path == part or path.startswith(part + "/") for part in args[4:]))
@@ -650,24 +651,18 @@ class ToolTest(unittest.TestCase):
         self.fake.absent_ancestor_pairs.clear()
         self.assertIn("Ready:", self.cli(validate_pr, *common))
 
-    def test_previous_base_requires_safe_prospective_squash(self):
-        raw = ":100644 100644 aaaaaaa bbbbbbb M\0"
+    def test_previous_base_requires_same_tested_tree_and_validation_policy(self):
         self.fake.common_base = OTHER
         self.fake.jobs[0]["steps"][0]["name"] = (
             f"Verified BE PR #{PR} head {HEAD} base {OTHER}")
-        self.fake.raw_diffs.update({
-            (OTHER, BASE): raw + "src/engine/unrelated.cpp\0",
-            (OTHER, HEAD): raw + "src/editor/changed.cpp\0",
-            (HEAD, TREE): raw + "src/engine/unrelated.cpp\0",
-        })
         self.assertIn("Would squash", self.merge_dry())
         self.assertFalse(self.fake.writes)
-        self.fake.raw_diffs[(OTHER, BASE)] = raw + "CMakeLists.txt\0"
-        self.fake.raw_diffs[(HEAD, TREE)] = raw + "CMakeLists.txt\0"
-        self.assertIn("shared build, contract or policy", self.merge_dry(success=False))
-        self.fake.raw_diffs[(OTHER, BASE)] = raw + "src/editor/changed.cpp\0"
-        self.fake.raw_diffs[(HEAD, TREE)] = raw + "src/editor/changed.cpp\0"
-        self.assertIn("overlaps the exact tested change", self.merge_dry(success=False))
+        self.fake.prospective_tree = "f" * 40
+        self.assertIn("changes the CI-tested inputs", self.merge_dry(success=False))
+        self.fake.prospective_tree = TREE
+        self.fake.validation_policy_changes = ".github/workflows/validation.yml\0"
+        self.assertIn("validation policy changed", self.merge_dry(success=False))
+        self.fake.validation_policy_changes = ""
         self.fake.merge_conflict = True
         self.assertIn("prospective squash conflicts", self.merge_dry(success=False))
         self.fake.merge_conflict = False
