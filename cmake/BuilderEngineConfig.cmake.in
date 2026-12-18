@@ -1,10 +1,20 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-# BuilderEngine::Engine is a static archive whose private platform layer links
-# Qt Core. Consumers get no Qt include path; they only link Qt Core.
 find_dependency(Threads)
-find_dependency(Qt6 6.5 COMPONENTS Core)
+
+# Preserve the default full SDK; explicit Runtime/Contracts consumers need no Qt.
+if(NOT BuilderEngine_FIND_COMPONENTS OR "Engine" IN_LIST BuilderEngine_FIND_COMPONENTS)
+    find_dependency(Qt6 6.5 COMPONENTS Core)
+endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/BuilderEngineTargets.cmake")
+set(BuilderEngine_Contracts_FOUND TRUE)
+set(BuilderEngine_Runtime_FOUND TRUE)
+if(NOT BuilderEngine_FIND_COMPONENTS OR "Engine" IN_LIST BuilderEngine_FIND_COMPONENTS)
+    include("${CMAKE_CURRENT_LIST_DIR}/BuilderEngineNativeTargets.cmake")
+endif()
+if(TARGET BuilderEngine::Engine)
+    set(BuilderEngine_Engine_FOUND TRUE)
+endif()
 check_required_components(BuilderEngine)

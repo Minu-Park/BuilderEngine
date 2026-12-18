@@ -1529,11 +1529,45 @@ void parameterSnapshotAndConcurrency() {
     runtime.release();
 }
 
+void independentOutputStaysWithItsRuntime(const std::string& lib, const std::string& innerLib) {
+    int outerOutputs = 0;
+    int independentOutputs = 0;
+    bool innerInitialized = false;
+    Runtime outer;
+    Runtime inner;
+    CHECK(loadOk(outer, lib, "process_valid_output"));
+    CHECK(loadOk(inner, innerLib, "process_valid_output"));
+    CHECK(outer.initialize());
+
+    inner.setOutputConsumer([&](RuntimeOutput&& output) {
+        CHECK(output.destination.isUnassignedAnonymous());
+        CHECK(output.frame.image && output.frame.image->isValid());
+        ++independentOutputs;
+    });
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination& destination, RuntimeFrame&& frame) {
+        CHECK(destination.isUnassignedAnonymous());
+        CHECK(frame.image && frame.image->isValid());
+        // The fixture emits one output during initialize(). It belongs
+        // to inner, even on the thread currently processing outer.
+        if (++outerOutputs == 1) innerInitialized = inner.initialize();
+    };
+
+    bool failed = true;
+    ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+    CHECK(outer.process(RuntimeInput{}, callbacks, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(innerInitialized && inner.isLoaded());
+    CHECK(outerOutputs == 1);
+    CHECK(independentOutputs == 1);
+}
+
 void nestedOutputScopeRestored() {
     if (!fixturesUsable("nestedOutputScopeRestored")) return;
     const std::string& lib = fixtureBuild().libPath;
     const fs::path dir = fixtureBuild().dir;
     const std::string innerLib = copyLibrary(lib, dir / "inner_fixture_copy.dylib");
+    independentOutputStaysWithItsRuntime(lib, innerLib);
 
     for (const bool outerRejects : {false, true}) {
         Runtime outer;
