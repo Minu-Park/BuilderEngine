@@ -485,6 +485,18 @@ private slots:
         v.model->setParameterValue(0, 7.0);
         QCOMPARE(requested.count(), 1);
 
+        // A reversed host range is ordered, so a later user edit clamps
+        // over a valid range instead of passing std::clamp a reversed one.
+        builder::script::Parameter reversed = gain;
+        reversed.minValue = 10.0;
+        reversed.maxValue = 0.0;
+        v.model->setParameters({reversed}, {42.0});
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("minimum")).toDouble(), 0.0);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("maximum")).toDouble(), 10.0);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 10.0);
+        v.model->setParameterValue(0, -3.0);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 0.0);
+
         v.model->setParameters({});
         QVERIFY(v.model->parameters().isEmpty());
     }

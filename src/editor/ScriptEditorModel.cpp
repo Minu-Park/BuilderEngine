@@ -363,18 +363,21 @@ void ScriptEditorModel::setParameters(const std::vector<builder::script::Paramet
     params.reserve(int(definitions.size()));
     for (std::size_t i = 0; i < definitions.size(); ++i) {
         const builder::script::Parameter& parameter = definitions[i];
+        // Host definitions need not come from the parser, which orders the
+        // range; order it here so later user edits clamp over a valid range.
+        const auto [minimum, maximum] = std::minmax(parameter.minValue, parameter.maxValue);
         double value = useValues ? values[i] : parameter.defaultValue;
         if (parameter.isBool) {
             value = value >= 0.5 ? 1.0 : 0.0;
-        } else if (parameter.minValue <= parameter.maxValue) {
-            value = std::clamp(value, parameter.minValue, parameter.maxValue);
+        } else {
+            value = std::clamp(value, minimum, maximum);
         }
         params.push_back(QVariantMap{
             {QStringLiteral("name"), QString::fromUtf8(parameter.varName)},
             {QStringLiteral("displayName"), QString::fromUtf8(parameter.displayName)},
             {QStringLiteral("isBool"), parameter.isBool},
-            {QStringLiteral("minimum"), parameter.minValue},
-            {QStringLiteral("maximum"), parameter.maxValue},
+            {QStringLiteral("minimum"), minimum},
+            {QStringLiteral("maximum"), maximum},
             {QStringLiteral("decimals"), parameter.decimals},
             {QStringLiteral("value"), value}});
     }
