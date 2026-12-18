@@ -190,7 +190,7 @@ if(BUILDER_ENGINE_BUILD_EDITOR)
 endif()
 
 # --- Install / export (relocatable) -----------------------------------------
-install(TARGETS BuilderEngineContracts BuilderEngineEngine BuilderEngineRuntime
+install(TARGETS BuilderEngineContracts BuilderEngineRuntime
     EXPORT BuilderEngineTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -200,6 +200,12 @@ install(DIRECTORY src/contracts/include/builder src/engine/include/builder
 install(FILES ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/builder)
 install(EXPORT BuilderEngineTargets
+    NAMESPACE BuilderEngine::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
+install(TARGETS BuilderEngineEngine
+    EXPORT BuilderEngineNativeTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(EXPORT BuilderEngineNativeTargets
     NAMESPACE BuilderEngine::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)
 configure_package_config_file(cmake/BuilderEngineConfig.cmake.in

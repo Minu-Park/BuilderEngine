@@ -322,8 +322,9 @@ Synchronous outputs arrive on the `process` caller's thread through
 through the view sink as borrowed `RuntimeFrameView`s that stay valid
 only until the sink returns — the sink performs the single copy (or
 references recognized storage); a refused sink rejects the output.
-Outputs emitted outside a `process` call (from `@init` or script
-threads) are independent: they go to the output view sink when one is
+Outputs emitted outside a `process` call on the same Runtime (from
+`@init` or script threads) are independent, even if another Runtime is
+processing on the calling thread. They go to the output view sink when one is
 set (again a single copy, no owned intermediate), otherwise as owned
 `RuntimeOutput`s to the output consumer. Log callbacks receive UTF-8
 text and may arrive from script threads; hosts marshal to their UI
