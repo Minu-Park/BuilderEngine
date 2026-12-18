@@ -172,8 +172,9 @@ public:
     //   "Compilation finished." (success) or the failure reason (error);
     //   a Cancelled build logs "Build cancelled." (warning).
     // - Succeeded: markBuildSucceeded(id, captured store revision) (the
-    //   workspace refuses a stale revision); parameters from
-    //   parseParameters of the built source when the document is current.
+    //   workspace refuses a stale revision; a save of the same native
+    //   revision may advance it); parameters from the built source when
+    //   the document is current.
     // - Failed/TimedOut/ToolchainUnavailable: requireBuild(id).
     // - diagnostics: bridge->applyBuildDiagnostics for the built document
     //   at the built native revision (ignored there when stale).
