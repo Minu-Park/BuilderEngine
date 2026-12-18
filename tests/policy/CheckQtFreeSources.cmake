@@ -1,5 +1,5 @@
 # Fails if Qt-free directories reference Qt headers or macros.
-set(dirs src/contracts src/engine/include src/engine/document src/engine/script)
+set(dirs src/contracts src/engine/include src/engine/document src/engine/script src/engine/runtime)
 set(violations "")
 foreach(dir IN LISTS dirs)
     file(GLOB_RECURSE files "${ROOT}/${dir}/*.hpp" "${ROOT}/${dir}/*.h" "${ROOT}/${dir}/*.cpp")

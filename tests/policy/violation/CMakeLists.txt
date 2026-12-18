@@ -11,6 +11,10 @@ elseif(VIOLATION STREQUAL "editor-widgets")
     add_subdirectory(${BUILDER_ENGINE_SOURCE} builder-engine)
     find_package(Qt6 REQUIRED COMPONENTS Widgets)
     target_link_libraries(BuilderEngineEditor PRIVATE Qt6::Widgets)  # forbidden
+elseif(VIOLATION STREQUAL "runtime-qt")
+    add_subdirectory(${BUILDER_ENGINE_SOURCE} builder-engine)
+    find_package(Qt6 REQUIRED COMPONENTS Core)
+    target_link_libraries(BuilderEngineRuntime PRIVATE Qt6::Core)  # forbidden
 elseif(VIOLATION STREQUAL "editor-sdk")
     set(BUILDER_ENGINE_BUILD_EDITOR ON CACHE BOOL "" FORCE)
     add_subdirectory(${BUILDER_ENGINE_SOURCE} builder-engine)

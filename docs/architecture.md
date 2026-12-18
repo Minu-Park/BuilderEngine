@@ -7,8 +7,12 @@ that the build enforces today.
 
 - **Stage 1 (authoring):** document and edit commands, language and catalog,
   build and toolchain, clangd, and the BuilderEditor Qt Quick editor.
-- **Stage 2 (execution):** the runtime and worker. It starts after the
-  GraphicsEngine v2 transport (Minu-Park/Playground#1048) is settled.
+- **Stage 2 (execution):** the Qt-free runtime in this repository
+  (`BuilderEngine::Runtime`, see [Script runtime](#script-runtime)),
+  plus the host-owned isolation/worker/transport in Playground. The
+  worker stays in Playground and links the Runtime later (P3b); it
+  starts after the GraphicsEngine v2 transport
+  (Minu-Park/Playground#1048) is settled.
 
 ## Targets
 
@@ -17,8 +21,10 @@ that the build enforces today.
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_script` | Object library: script document format, `@interactive` parameters, capabilities, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_runtime` | Object library: generated-library loader, script ABI v7 invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`) | None | Inside `BuilderEngine::Runtime` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
-| `BuilderEngine::Engine` | Static library `libBuilderEngine.a` | Qt Core as a link-only dependency | Yes |
+| `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
+| `BuilderEngine::Engine` | Static library `libBuilderEngine.a`; links `BuilderEngine::Runtime` PUBLIC (the runtime objects exist only in the Runtime archive) | Qt Core as a link-only dependency | Yes |
 | `BuilderEngine::Editor` | Static library `libBuilderEditor.a` and the `Builder.Editor 1.0` static QML module (BuilderEditor); built only with `BUILDER_ENGINE_BUILD_EDITOR=ON` | Qt Gui, Qml, Quick | Not yet |
 | `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
 | `script-editor-host` | Opt-in Widgets host example mounting `ScriptEditorView` (MDI, dialogs, background toolchain/clangd); built only with `BUILDER_ENGINE_BUILD_EDITOR` + `BUILDER_ENGINE_BUILD_EXAMPLES` | Qt Widgets, QuickWidgets | No |
@@ -35,7 +41,7 @@ link closure once all targets exist and fails configuration on a violation.
 
 | Policy | Applies to | Forbids |
 | --- | --- | --- |
-| `ALL` | Contracts, document core, script core | Any Qt target or Qt include directory |
+| `ALL` | Contracts, document core, script core, runtime core and `BuilderEngine::Runtime` | Any Qt target, Qt include directory, or other engine object/static target (the Runtime closure is Contracts, Threads and the platform loader only) |
 | `GUI` | Engine | Qt Gui, Widgets, Quick, Qml, QuickWidgets, QuickControls2, OpenGL; BuilderEditor |
 | `EDITOR` | BuilderEditor and its QML plugin | Qt Widgets, QuickWidgets, OpenGLWidgets |
 | Every policy | All of the above | Playground targets (including the PlaygroundUI SDK), GraphicsViewer, VTK, legacy CodeEditor |
@@ -43,7 +49,8 @@ link closure once all targets exist and fails configuration on a violation.
 The tests check each rule:
 
 - `policy_headers_qt_free` compiles every public and platform header with no Qt on the include path.
-- `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts, the document core and the script core (`src/engine/script`).
+- `policy_sources_qt_free` rejects Qt includes and Qt macros in the contracts, the document core, the script core (`src/engine/script`) and the runtime (`src/engine/runtime`).
+- `policy_rejects_runtime_qt_link` configures a project that links `Qt6::Core` into `BuilderEngine::Runtime` and expects the policy error.
 - `policy_rejects_gui_link` configures a project that links `Qt6::Gui` into the Engine and expects the policy error. With the editor enabled, `policy_rejects_editor_widgets` and `policy_rejects_editor_sdk_link` do the same for `Qt6::Widgets` and `Playground::UIQml` linked into the editor.
 - `installed_consumer` installs the package, moves the prefix to a path with a space and non-ASCII characters, then builds and runs a fresh consumer. The consumer sees only that prefix and Qt. The test fails if an installed file or the consumer cache refers to the source tree, the build tree or the original prefix.
 
@@ -210,6 +217,103 @@ by goldens recorded from the original PG code:
   machine supports (probed OpenCV/PCL installs; at least none) into a
   shared library in a Unicode scratch directory, checking the exported
   ABI v7 symbols.
+
+## Script runtime
+
+`builder/script/runtime.hpp` (`builder::script::Runtime`) owns one
+generated script library and runs it in-process: transactional library
+load, the `@init`/`@release` lifecycle, `@interactive` parameters, and
+typed outputs (`RuntimeFrame`: image, image resources, organized range,
+point cloud) with typed failures (`ProcessFailureCode`). It is Qt-free
+and transport-agnostic: any host calls it with borrowed input views and
+output callbacks. Isolation is host policy and stays out of the engine
+(owner decision on Minu-Park/Playground#1053, P3a): the worker process,
+frame transport and budgets (`ScriptLiveWorker`, `ScriptFrameNode`,
+`ScriptFramePlaneProtocol`, `ScriptImageTest*` in Playground) remain
+host code and will later link this Runtime (P3b). The runtime never
+links or includes the document, script-language/build, platform (Qt
+Core) or editor code; `BuilderEngine::Runtime` links only
+`BuilderEngine::Contracts`, Threads and `${CMAKE_DL_LIBS}`, and
+`BuilderEngine::Engine` exposes it by linking the Runtime target
+PUBLIC (its objects exist once, in the Runtime archive). The ABI
+constants live in `builder/script/abi.hpp` so this header includes no
+build/language/toolchain declaration.
+
+Ownership and failure semantics (unchanged from Playground):
+
+- `loadLibrary` is transactional: the candidate library is mapped,
+  its process symbol resolved, and its ABI version exactly matched
+  (7) before the previous library is released. A failed load —
+  missing file, missing symbol, missing/mismatched
+  `playground_script_abi_version` — leaves the previous library,
+  parameters and lifecycle untouched and reports the reason in
+  `error` (UTF-8). On success, parameter values carry over by name
+  from the previous specs; new names start at their defaults.
+  `initialize()` runs `@init`; a failure status or exception logs
+  through the log callback, returns false, and `isLoaded()` stays
+  false until a later successful load/initialize.
+- `process` is one output transaction: borrowed input views
+  (`RuntimeInput`: image, range, point cloud, up to 1024 image
+  resources) must stay valid for the call. It returns true only when
+  the invocation completed and emitted at least one valid output.
+  A native failure status reports `failed=true` with
+  `ProcessFailureCode::RuntimeFailed`; a rejected synchronous output
+  (malformed payload, invalid destination, refused view sink or
+  refused sample storage) reports `OutputRefused`; an invalid input
+  view fails before the native call with `failed=true` and code
+  `None`. Synchronous outputs already delivered through the callbacks
+  belong to the failed invocation and must be discarded by the
+  consumer: a failed invocation publishes nothing.
+- Outputs are validated against the destination rules (UTF-16-unit
+  name bound 128, 65536-byte wire bound, trimmed names, reserved
+  `Original` tab name) and the shape bounds of the owned-copy
+  conversion; one malformed component rejects the whole frame, and
+  inside a synchronous invocation every other output with it.
+- `release()` runs `@release` once without unloading; repeat calls
+  are no-ops. The destructor releases the lifecycle, detaches the
+  library callbacks and unloads the library.
+
+Threading and callbacks: one execution mutex serializes `loadLibrary`,
+`initialize`, `release` and `process` per Runtime, and the parameter
+values are snapshotted at the start of each `process` call, so
+`setParameter`/`getParameter` (bounds- and index-checked, invalid
+indices read 0 and writes are ignored) are safe to call from any
+thread, including from inside an output callback during `process`.
+Synchronous outputs arrive on the `process` caller's thread through
+`frameOutput` (owned frames) or, when `frameViewOutput` is set,
+through the view sink as borrowed `RuntimeFrameView`s that stay valid
+only until the sink returns — the sink performs the single copy (or
+references recognized storage); a refused sink rejects the output.
+Outputs emitted outside a `process` call (from `@init` or script
+threads) are independent: they go to the output view sink when one is
+set (again a single copy, no owned intermediate), otherwise as owned
+`RuntimeOutput`s to the output consumer. Log callbacks receive UTF-8
+text and may arrive from script threads; hosts marshal to their UI
+thread. Optional factories change storage, never semantics: the image
+snapshot factory copies callback images (releasing any image lease
+immediately), the sample storage factory supplies one-copy shared
+blocks for range/point-cloud arrays and a refused block rejects that
+output with no fallback. Without a snapshot factory an image lease
+keeps the generated library mapped until the consumer drops the last
+reference to the image storage.
+
+The private loader (`src/engine/runtime/library_loader.cpp`, a port of
+Playground `DynamicLibraryLoader` without Qt) reserves each canonical
+library path exclusively process-wide (a duplicate load fails with an
+"already active" error; a failed load releases the reservation),
+prepends existing dependency directories to `PATH` under a lock on
+every platform, and on Windows registers them persistently with
+`AddDllDirectory` (with `SetDefaultDllDirectories` configured once).
+Mapping is `dlopen`/`dlsym`/`dlclose` (`RTLD_LAZY|RTLD_LOCAL`) on
+POSIX and plain `LoadLibraryW` (the process search order, as QLibrary)
+plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path
+conversion in both directions (never the ANSI code page). See `docs/provenance.md` for the recorded
+deviations (error texts are the OS loader's, not QLibrary's).
+
+`runtime_tests` builds real generated libraries through `buildScript`
+and a hand-written ABI fixture through the same toolchain path, then
+exercises the cases above; toolchain-dependent cases skip with a
+printed reason, pure value/validation cases always run.
 
 ## BuilderEditor
 

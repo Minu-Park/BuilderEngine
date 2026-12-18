@@ -43,7 +43,13 @@ function(_builder_engine_check target level)
     set(patterns "^Playground" "GraphicsViewer" "^VTK::" "^vtk" "^CodeEditor(::|$)")
     set(editor_patterns "BuilderEngineEditor" "^BuilderEngine::Editor$")
     if(level STREQUAL "ALL")
-        list(APPEND patterns ${editor_patterns} "^Qt6?::")
+        # An ALL target may also not pull in any other engine object/static
+        # library: each Qt-free core stands alone (in particular the
+        # Runtime target's closure contains no document/script/platform
+        # objects and no Engine archive).
+        list(APPEND patterns ${editor_patterns} "^Qt6?::"
+            "^builder_engine_(document|script|platform|runtime)$"
+            "^BuilderEngineEngine$" "^BuilderEngine::Engine$")
     elseif(level STREQUAL "GUI")
         list(APPEND patterns ${editor_patterns}
             "^Qt6?::(Gui|Widgets|Quick|Qml|QuickWidgets|QuickControls2|OpenGL|OpenGLWidgets)$")

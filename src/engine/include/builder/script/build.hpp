@@ -12,6 +12,7 @@
 #include "builder/contracts/build.hpp"
 #include "builder/engine/language.hpp"
 #include "builder/engine/toolchain.hpp"
+#include "builder/script/abi.hpp"
 #include "builder/script/language.hpp"
 
 #include <chrono>
@@ -24,9 +25,7 @@
 
 namespace builder::script {
 
-inline constexpr int kScriptAbiVersion = 7;
 inline constexpr const char* kUnifiedSourceFileName = "dynamic_filter.cpp";
-inline constexpr const char* kProcessSymbolName = "process_frame";
 
 struct ScriptEnvironment {
     engine::BuildEnvironment build;  // includes host extra include dirs
