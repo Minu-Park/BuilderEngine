@@ -2,6 +2,7 @@
 // persistence, build flow, console and parameters presented to QML. Runs
 // offscreen; build-dependent slots skip when no compiler toolchain is
 // detected (the script_tests pattern).
+#include "BuildClient.h"
 #include "CodeDocumentBridge.h"
 #include "DesignSystem.h"
 #include "ScriptEditorModel.h"
@@ -499,6 +500,59 @@ private slots:
 
         v.model->setParameters({});
         QVERIFY(v.model->parameters().isEmpty());
+    }
+
+    void buildAdmissionRefusesBeforeAnySideEffect() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString scratch = dir.path() + QStringLiteral("/scratch");
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot(scratch.toStdString());
+        QVERIFY(v.model->workspace()
+                    .replaceText(v.model->workspace().currentId(),
+                                 "auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n")
+                    .isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        int consulted = 0;
+        std::string refusal = "Retention limit is full.";
+        v.model->setBuildAdmission([&] {
+            ++consulted;
+            return refusal;
+        });
+        QSignalSpy finished(v.model.get(), &ScriptEditorModel::buildFinished);
+        v.model->build();
+        // Refused before any side effect: no BuildClient start, no scratch
+        // directory, no build id consumed; the refusal is an error line.
+        QCOMPARE(consulted, 1);
+        QVERIFY(!v.model->building());
+        QVERIFY(!v.model->buildClient().building());
+        QCoreApplication::processEvents();
+        QCOMPARE(finished.count(), 0);
+        QVERIFY(!QDir(scratch).exists() || QDir(scratch).isEmpty());
+        const QVariantList lines = v.model->consoleLines();
+        QVERIFY(!lines.isEmpty());
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("text")).toString(),
+                 QStringLiteral("Retention limit is full."));
+        QCOMPARE(lines.last().toMap().value(QStringLiteral("style")).toString(), QStringLiteral("error"));
+
+        // Admitted: the build runs and takes the first build id.
+        refusal.clear();
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QCOMPARE(consulted, 2);
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QVERIFY(QDir(scratch + QStringLiteral("/1")).exists());
     }
 
     void setParameterValueClamping() {

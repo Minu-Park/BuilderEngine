@@ -280,6 +280,13 @@ void ScriptEditorModel::build() {
     if (described.isErr()) {
         return;
     }
+    if (buildAdmission_) {
+        const std::string refusal = buildAdmission_();
+        if (!refusal.empty()) {
+            appendConsole(QString::fromStdString(refusal), QStringLiteral("error"), 0, current);
+            return;
+        }
+    }
     PendingBuild pending;
     pending.id = builder::contracts::BuildId{nextBuildId_};
     pending.documentId = current;
@@ -313,6 +320,8 @@ void ScriptEditorModel::build() {
     ++nextBuildId_;
     emit buildStateChanged();
 }
+
+void ScriptEditorModel::setBuildAdmission(BuildAdmission admission) { buildAdmission_ = std::move(admission); }
 
 void ScriptEditorModel::cancelBuild() { buildClient_->cancel(); }
 
