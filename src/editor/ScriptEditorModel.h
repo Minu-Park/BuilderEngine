@@ -14,6 +14,7 @@
 #include <QtQml/qqmlregistration.h>
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -94,6 +95,18 @@ public:
     // Root of per-build scratch directories (<root>/<build id>); defaults
     // to a directory under the system temporary directory.
     void setScratchRoot(std::string root);
+    // Host admission for editor builds, consulted by build() after its
+    // canBuild check and before any build state is read or any side effect
+    // (no BuildClient start, no scratch directory, no build id). It returns
+    // an empty string to admit, or a refusal message, which is appended to
+    // the console as an error. While it runs, build() requests are ignored;
+    // after it admits, build() rechecks canBuild and reads the current
+    // document afresh, so changes made during the callback are honored.
+    // A callback that throws refuses the build (the error text is the
+    // console line) without blocking later builds, and the model may be
+    // destroyed while the callback runs. Unset admits every build.
+    using BuildAdmission = std::function<std::string()>;
+    void setBuildAdmission(BuildAdmission admission);
 
     QVariantList documents() const;
     int currentIndex() const;
@@ -159,8 +172,9 @@ public:
     //   "Compilation finished." (success) or the failure reason (error);
     //   a Cancelled build logs "Build cancelled." (warning).
     // - Succeeded: markBuildSucceeded(id, captured store revision) (the
-    //   workspace refuses a stale revision); parameters from
-    //   parseParameters of the built source when the document is current.
+    //   workspace refuses a stale revision; a save of the same native
+    //   revision may advance it); parameters from the built source when
+    //   the document is current.
     // - Failed/TimedOut/ToolchainUnavailable: requireBuild(id).
     // - diagnostics: bridge->applyBuildDiagnostics for the built document
     //   at the built native revision (ignored there when stale).
@@ -186,6 +200,7 @@ private:
         std::string documentId;
         builder::contracts::DocumentVersion version;
         std::uint64_t storeRevision = 0;
+        std::uint64_t environmentGeneration = 0;
         std::string source;
     };
 
@@ -202,7 +217,10 @@ private:
     QMetaObject::Connection bridgeEditedConnection_;
     std::string attachedId_;
     std::optional<PendingBuild> pending_;
+    std::uint64_t environmentGeneration_ = 0;
     std::string scratchRoot_;
+    BuildAdmission buildAdmission_;
+    bool admitting_ = false;
     std::uint64_t nextBuildId_ = 1;
     bool loaded_ = false;
     QVariantList parameters_;

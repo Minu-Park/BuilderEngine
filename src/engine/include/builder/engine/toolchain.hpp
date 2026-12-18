@@ -168,7 +168,7 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
                                         const LibraryRegistry& registry);
 
 // Stable 64-bit fingerprint of everything that changes compiler output:
-// compiler path and id, suffix, include/library dirs, library entries and
+// compiler path and id, suffix, include/library dirs, ordered library entries and
 // `salt` (e.g. the BuilderEngine build identity). Same inputs give the same value on
 // every run and platform.
 contracts::EnvironmentId environmentFingerprint(const BuildEnvironment& environment,

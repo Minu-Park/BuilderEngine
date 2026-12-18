@@ -76,4 +76,6 @@ target_link_libraries(app PRIVATE BuilderEngine::Runtime)
 ```
 
 Use the `Contracts` component if you need only the public value types.
-The default package (or explicit `Engine` component) still needs Qt Core.
+The default package and a required `Engine` component still need Qt Core. Use
+`OPTIONAL_COMPONENTS Engine` to import it when Qt Core is available without
+making it a dependency of a required Runtime-only consumer.
