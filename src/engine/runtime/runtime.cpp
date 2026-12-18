@@ -13,6 +13,64 @@ namespace builder::script {
 
 namespace {
 
+struct SemanticVersion {
+    unsigned long long major = 0;
+    unsigned long long minor = 0;
+    unsigned long long patch = 0;
+};
+
+// Strict MAJOR.MINOR.PATCH: exactly three non-empty decimal components and
+// nothing else. Oversized components are malformed rather than wrapping.
+[[nodiscard]] bool parseSemanticVersion(std::string_view text, SemanticVersion* out) noexcept
+{
+    unsigned long long parts[3] = {0U, 0U, 0U};
+    std::size_t part = 0;
+    std::size_t digits = 0;
+    unsigned long long value = 0;
+    for (std::size_t i = 0; i <= text.size(); ++i) {
+        const char c = i < text.size() ? text[i] : '.';
+        if (c == '.') {
+            if (digits == 0U || part >= 3U) return false;
+            parts[part++] = value;
+            value = 0;
+            digits = 0;
+            continue;
+        }
+        if (c < '0' || c > '9') return false;
+        if (value > 100000000000000000ULL) return false;
+        value = value * 10U + static_cast<unsigned long long>(c - '0');
+        ++digits;
+    }
+    if (part != 3U) return false; // the sentinel '.' flushed the last component
+    *out = SemanticVersion{parts[0], parts[1], parts[2]};
+    return true;
+}
+
+} // namespace
+
+bool isCompatible(std::string_view libraryVersion, std::string_view libraryIdentity,
+                  std::string_view runtimeVersion, std::string_view runtimeIdentity)
+{
+    SemanticVersion library{};
+    SemanticVersion runtime{};
+    if (!parseSemanticVersion(libraryVersion, &library)
+        || !parseSemanticVersion(runtimeVersion, &runtime)) {
+        return false;
+    }
+    if (libraryIdentity.empty() || runtimeIdentity.empty()) {
+        return false;
+    }
+    if (runtime.major == 0U) {
+        // Pre-1.0: only the exact build that generated the library loads.
+        return libraryIdentity == runtimeIdentity;
+    }
+    // From 1.0.0: same major, library minor not newer than the runtime's;
+    // patch and build identity do not take part.
+    return library.major == runtime.major && library.minor <= runtime.minor;
+}
+
+namespace {
+
 [[nodiscard]] bool destinationFromView(
     const RuntimeOutputDestinationView* view, OutputDestination* out)
 {
@@ -505,19 +563,42 @@ bool Runtime::loadLibrary(
     void* releaseFunc = loader->resolve("release_script");
     void* frameOutputSetupFunc = loader->resolve("set_script_frame_output_callback");
     void* imageReleaseFunc = loader->resolve("release_script_image_output");
-    void* abiVersionFunc = loader->resolve("playground_script_abi_version");
-    if (!abiVersionFunc) {
+    void* versionFunc = loader->resolve(kVersionSymbolName);
+    if (!versionFunc) {
         if (error) {
-            *error = "The library does not export playground_script_abi_version; expected Script ABI "
-                + std::to_string(kAbiVersion) + ".";
+            *error = "The library does not export builder_engine_version; expected version '"
+                + std::string(builder::kVersion) + "' (build identity '"
+                + std::string(builder::kBuildIdentity) + "').";
         }
         return false;
     }
-    const int abiVersion = reinterpret_cast<AbiVersionFunc>(abiVersionFunc)();
-    if (abiVersion != kAbiVersion) {
+    void* buildIdentityFunc = loader->resolve(kBuildIdentitySymbolName);
+    if (!buildIdentityFunc) {
         if (error) {
-            *error = "Unsupported generated script ABI version " + std::to_string(abiVersion)
-                + "; expected " + std::to_string(kAbiVersion) + ".";
+            *error = "The library does not export builder_engine_build_identity; expected build identity '"
+                + std::string(builder::kBuildIdentity) + "'.";
+        }
+        return false;
+    }
+    const char* libraryVersionPtr = reinterpret_cast<VersionFunc>(versionFunc)();
+    const char* libraryIdentityPtr = reinterpret_cast<BuildIdentityFunc>(buildIdentityFunc)();
+    const std::string_view libraryVersion = libraryVersionPtr != nullptr ? libraryVersionPtr : "";
+    const std::string_view libraryIdentity = libraryIdentityPtr != nullptr ? libraryIdentityPtr : "";
+    if (!isCompatible(libraryVersion, libraryIdentity, builder::kVersion, builder::kBuildIdentity)) {
+        if (error) {
+            SemanticVersion parsed{};
+            if (!parseSemanticVersion(libraryVersion, &parsed)) {
+                *error = "The library reports a malformed builder_engine_version '"
+                    + std::string(libraryVersionPtr != nullptr ? libraryVersionPtr : "(null)")
+                    + "'; expected MAJOR.MINOR.PATCH (runtime version '"
+                    + std::string(builder::kVersion) + "').";
+            } else {
+                *error = "Incompatible generated library: library version '"
+                    + std::string(libraryVersion) + "' (build identity '"
+                    + std::string(libraryIdentity) + "') is not compatible with runtime version '"
+                    + std::string(builder::kVersion) + "' (build identity '"
+                    + std::string(builder::kBuildIdentity) + "').";
+            }
         }
         return false;
     }
@@ -528,7 +609,8 @@ bool Runtime::loadLibrary(
     std::lock_guard<std::mutex> lock(_mutex);
     _loader = std::move(loader);
     _func = reinterpret_cast<ProcessFrameFunc>(processFunc);
-    _abiVersion = reinterpret_cast<AbiVersionFunc>(abiVersionFunc);
+    _versionFunc = reinterpret_cast<VersionFunc>(versionFunc);
+    _buildIdentityFunc = reinterpret_cast<BuildIdentityFunc>(buildIdentityFunc);
     _initializeFunc = reinterpret_cast<InitializeScriptFunc>(initializeFunc);
     _releaseFunc = reinterpret_cast<ReleaseScriptFunc>(releaseFunc);
     _setLogCallback = reinterpret_cast<SetScriptLogCallbackFunc>(logSetupFunc);
@@ -737,7 +819,8 @@ void Runtime::releaseCurrentLibrary()
     detachCallbacksLocked();
     _loader.reset();
     _func = nullptr;
-    _abiVersion = nullptr;
+    _versionFunc = nullptr;
+    _buildIdentityFunc = nullptr;
     _initializeFunc = nullptr;
     _releaseFunc = nullptr;
     _setLogCallback = nullptr;

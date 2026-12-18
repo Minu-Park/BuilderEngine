@@ -10,6 +10,42 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# --- Release version and build identity (single version source of truth) ---
+# The CMake project version above is the only version number; releases are
+# the matching vX.Y.Z git tags. The build identity is that version plus,
+# when this source tree is a git checkout at configure time, the first 12
+# hex digits of the commit ("-dirty" appended for a dirty tree); without
+# git it is the plain version. CMAKE_CURRENT_SOURCE_DIR (not the project
+# source dir of a parent) keeps this correct under add_subdirectory, where
+# BuilderEngine is itself a submodule checkout.
+set(BUILDER_ENGINE_VERSION ${PROJECT_VERSION})
+set(BUILDER_ENGINE_BUILD_IDENTITY ${BUILDER_ENGINE_VERSION})
+find_program(BUILDER_ENGINE_GIT_EXECUTABLE NAMES git)
+if(BUILDER_ENGINE_GIT_EXECUTABLE)
+    execute_process(
+        COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse HEAD
+        OUTPUT_VARIABLE _builder_engine_git_head
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _builder_engine_git_head_result)
+    if(_builder_engine_git_head_result EQUAL 0 AND _builder_engine_git_head)
+        string(SUBSTRING ${_builder_engine_git_head} 0 12 _builder_engine_git_short)
+        execute_process(
+            COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} status --porcelain
+            OUTPUT_VARIABLE _builder_engine_git_status
+            OUTPUT_STRIP_TRAILING_WHITESPACE
+            ERROR_QUIET
+            RESULT_VARIABLE _builder_engine_git_status_result)
+        set(BUILDER_ENGINE_BUILD_IDENTITY "${BUILDER_ENGINE_VERSION}+g${_builder_engine_git_short}")
+        if(_builder_engine_git_status_result EQUAL 0 AND _builder_engine_git_status)
+            string(APPEND BUILDER_ENGINE_BUILD_IDENTITY "-dirty")
+        endif()
+    endif()
+endif()
+set(BUILDER_ENGINE_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+configure_file(cmake/version.hpp.in
+    ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp @ONLY)
+
 option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
 option(BUILDER_ENGINE_BUILD_EDITOR
     "Build the BuilderEditor Qt Quick module (needs Qt Gui/Qml/Quick; its tests also need the PlaygroundUI SDK)" OFF)
@@ -65,6 +101,7 @@ add_library(builder_engine_script OBJECT
     src/engine/script/wrapper_frame_codegen.cpp)
 target_include_directories(builder_engine_script PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 target_link_libraries(builder_engine_script PUBLIC BuilderEngineContracts)
 if(MSVC)
@@ -79,6 +116,7 @@ add_library(builder_engine_runtime OBJECT
     src/engine/runtime/library_loader.cpp)
 target_include_directories(builder_engine_runtime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
 target_link_libraries(builder_engine_runtime
     PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
@@ -92,6 +130,7 @@ add_library(BuilderEngine::Runtime ALIAS BuilderEngineRuntime)
 set_target_properties(BuilderEngineRuntime PROPERTIES EXPORT_NAME Runtime OUTPUT_NAME BuilderEngineRuntime)
 target_include_directories(BuilderEngineRuntime PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(BuilderEngineRuntime
     PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
@@ -121,6 +160,7 @@ add_library(BuilderEngine::Engine ALIAS BuilderEngineEngine)
 set_target_properties(BuilderEngineEngine PROPERTIES EXPORT_NAME Engine OUTPUT_NAME BuilderEngine)
 target_include_directories(BuilderEngineEngine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 # The runtime objects live only in BuilderEngine::Runtime; Engine links
 # that target PUBLIC so Engine consumers also get the runtime without a
@@ -153,6 +193,8 @@ install(TARGETS BuilderEngineContracts BuilderEngineEngine BuilderEngineRuntime
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(DIRECTORY src/contracts/include/builder src/engine/include/builder
     DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/builder)
 install(EXPORT BuilderEngineTargets
     NAMESPACE BuilderEngine::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/BuilderEngine)

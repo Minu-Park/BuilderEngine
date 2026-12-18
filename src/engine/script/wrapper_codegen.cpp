@@ -283,7 +283,7 @@ GeneratedSource generateUnifiedSource(
     source += "using DynamicFilterLogCallback = void (*)(const char*, int, void*);\n";
     source += "static DynamicFilterLogCallback _dynamicFilterLogCallback = nullptr;\n";
     source += "static void* _dynamicFilterLogUserData = nullptr;\n\n";
-    source += "// Script ABI v7 entry points return a status; no C++ exception crosses the C ABI.\n";
+    source += "// Generated entry points return a status; no C++ exception crosses the C ABI.\n";
     source += "constexpr std::int32_t _dynamicFilterStatusOk = 0;\n";
     source += "constexpr std::int32_t _dynamicFilterStatusFailed = 1;\n";
     source += "static void _dynamicFilterReportException(const char* stage, const char* detail) noexcept {\n";
@@ -617,7 +617,12 @@ DynamicFilterScriptTask runDynamicFilterScript() {
     source += "DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {\n";
     source += "    (void)leaseId; // Output snapshots are copied before the callback returns.\n";
     source += "}\n\n";
-    source += "DYNAMIC_FILTER_EXPORT int playground_script_abi_version() { return 7; }\n\n";
+    source += "DYNAMIC_FILTER_EXPORT const char* builder_engine_version() { return \"";
+    source += escapedCppStringLiteral(builder::kVersion);
+    source += "\"; }\n\n";
+    source += "DYNAMIC_FILTER_EXPORT const char* builder_engine_build_identity() { return \"";
+    source += escapedCppStringLiteral(builder::kBuildIdentity);
+    source += "\"; }\n\n";
 
     if (hasLifecycle) {
         source += "DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept {\n";

@@ -33,6 +33,8 @@ bool isGeneratedCompletion(std::string_view completionText) {
     }
 
     static constexpr std::string_view generatedNames[] = {
+        "builder_engine_build_identity",
+        "builder_engine_version",
         "defaultChannelsForPixelFormat",
         "initialize_script",
         "inputImageData",

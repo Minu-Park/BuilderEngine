@@ -1,8 +1,8 @@
 #pragma once
 
 // Playground processing-script build (Minu-Park/Playground#1053 P2c): wrapper
-// codegen for script ABI v7, build planning, compiler-log mapping and the
-// clangd analysis document. Qt-free; moved from Playground
+// codegen for generated script libraries, build planning, compiler-log
+// mapping and the clangd analysis document. Qt-free; moved from Playground
 // `src/Script/Compile` and `src/Script/Language/ScriptLanguageService`.
 //
 // Lines are 0-based and columns UTF-8 bytes unless stated. Compiler logs use
@@ -14,6 +14,7 @@
 #include "builder/engine/toolchain.hpp"
 #include "builder/script/abi.hpp"
 #include "builder/script/language.hpp"
+#include "builder/version.hpp"
 
 #include <chrono>
 #include <cstddef>

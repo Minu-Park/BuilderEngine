@@ -152,9 +152,11 @@ ScriptEnvironment detectScriptEnvironment(const engine::ToolPaths& tools,
 }
 
 contracts::EnvironmentId configurationId(const ScriptEnvironment& environment) {
-    // Placeholder salt replaced by the build identity in the identity change.
-    std::string salt = "script-abi-";
-    salt += std::to_string(kScriptAbiVersion);
+    // Salted with the full build identity, so any BuilderEngine change
+    // (even a dirty-tree rebuild) produces a different cache key and the
+    // generator always rebuilds; load-time compatibility is separate.
+    std::string salt = "builder-engine-build:";
+    salt += builder::kBuildIdentity;
     return engine::environmentFingerprint(environment.build, salt);
 }
 

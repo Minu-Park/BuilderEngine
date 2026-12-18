@@ -1,22 +1,23 @@
 #pragma once
 
-// Script ABI constants shared between the wrapper codegen
+// Generated-library export names shared between the wrapper codegen
 // (`builder/script/build.hpp`, `src/engine/script/wrapper_codegen.cpp`) and
 // the runtime loader (`builder/script/runtime.hpp`). This header is
 // deliberately tiny and dependency-free so the runtime public header never
-// pulls in build/language/toolchain declarations.
-//
-// The generated wrapper emits these values as literals (the ABI version
-// function returns 7 and the per-frame entry point is `process_frame`);
-// keep the literals and these constants in sync. `runtime_tests` verifies
-// a freshly generated library against both.
+// pulls in build/language/toolchain declarations. The version and build
+// identity values themselves live in the generated `builder/version.hpp`;
+// the wrapper emits them as literals under these export names.
 
 namespace builder::script {
 
-// Exact generated-library ABI version accepted by the runtime.
-inline constexpr int kScriptAbiVersion = 7;
-
 // Exported per-frame entry point name in generated libraries.
 inline constexpr const char* kProcessSymbolName = "process_frame";
+
+// Exported semantic-version entry point (`const char* ()`, "MAJOR.MINOR.PATCH").
+inline constexpr const char* kVersionSymbolName = "builder_engine_version";
+
+// Exported full build-identity entry point (`const char* ()`),
+// e.g. "0.1.0+g<12-hex>" or the plain version outside a git checkout.
+inline constexpr const char* kBuildIdentitySymbolName = "builder_engine_build_identity";
 
 } // namespace builder::script

@@ -169,7 +169,7 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
 
 // Stable 64-bit fingerprint of everything that changes compiler output:
 // compiler path and id, suffix, include/library dirs, library entries and
-// `salt` (e.g. the script ABI version). Same inputs give the same value on
+// `salt` (e.g. the BuilderEngine build identity). Same inputs give the same value on
 // every run and platform.
 contracts::EnvironmentId environmentFingerprint(const BuildEnvironment& environment,
                                                 const std::string& salt = {});

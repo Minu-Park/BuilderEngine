@@ -17,6 +17,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -185,6 +186,27 @@ const std::vector<const char*>& fixtureNames() {
         "unicode", "crlf", "empty", "buildlog-script",
     };
     return names;
+}
+
+// The exported version/build-identity literals change with every configure
+// (git state), so the goldens record placeholders for them.
+std::string normalizedBuildExports(std::string text) {
+    const std::pair<const char*, const char*> exports[] = {
+        {"builder_engine_version()", "<version>"},
+        {"builder_engine_build_identity()", "<identity>"},
+    };
+    for (const auto& [marker, placeholder] : exports) {
+        const std::size_t pos = text.find(marker);
+        if (pos == std::string::npos) {
+            continue;
+        }
+        const std::size_t open = text.find('"', pos);
+        const std::size_t close = open == std::string::npos ? std::string::npos : text.find('"', open + 1);
+        if (open != std::string::npos && close != std::string::npos) {
+            text.replace(open + 1, close - open - 1, placeholder);
+        }
+    }
+    return text;
 }
 
 std::string serializeGenerated(const GeneratedSource& generated) {
@@ -363,9 +385,11 @@ void generatedSourceGoldens() {
         for (const char* comboName : comboNames()) {
             const GeneratedSource generated = generateUnifiedSource(text, parameters);
             checkNoLibraryHelpers(generated.text, std::string(name) + "." + comboName);
+            GeneratedSource comparable = withoutParameterLineDirectives(generated, parameters);
+            comparable.text = normalizedBuildExports(comparable.text);
             checkBytesEqual(std::string(name) + "." + comboName + ".gen",
                             golden(std::string(name) + "." + comboName + ".gen.txt"),
-                            serializeGenerated(withoutParameterLineDirectives(generated, parameters)));
+                            serializeGenerated(comparable));
         }
         std::string paramsOut;
         for (const Parameter& parameter : parameters) {
@@ -708,13 +732,19 @@ void compileAndLoad(const std::string& tag,
     LibraryHandle library = loadLibrary(outcome.libraryPath);
     CHECK(library.handle != nullptr);
     if (library.handle) {
-        using AbiVersionFn = int (*)();
-        const auto abiVersion = reinterpret_cast<AbiVersionFn>(
-            lookupSymbol(library, "playground_script_abi_version"));
-        CHECK(abiVersion != nullptr);
-        if (abiVersion) {
-            CHECK(abiVersion() == kScriptAbiVersion);
+        using StringFn = const char* (*)();
+        const auto version = reinterpret_cast<StringFn>(lookupSymbol(library, kVersionSymbolName));
+        CHECK(version != nullptr);
+        if (version) {
+            CHECK(std::string(version()) == builder::kVersion);
         }
+        const auto identity = reinterpret_cast<StringFn>(lookupSymbol(library, kBuildIdentitySymbolName));
+        CHECK(identity != nullptr);
+        if (identity) {
+            CHECK(std::string(identity()) == builder::kBuildIdentity);
+        }
+        // The integer ABI export is gone.
+        CHECK(lookupSymbol(library, "playground_script_abi_version") == nullptr);
         CHECK(lookupSymbol(library, kProcessSymbolName) != nullptr);
         CHECK(lookupSymbol(library, "initialize_script") != nullptr);
         CHECK(lookupSymbol(library, "release_script") != nullptr);

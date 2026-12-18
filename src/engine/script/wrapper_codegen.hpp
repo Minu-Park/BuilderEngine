@@ -1,6 +1,6 @@
 #pragma once
 
-// Generated-source fragments for the script wrapper (ABI v7). These append
+// Generated-source fragments for the script wrapper. These append
 // consecutive segments of the generated source in ABI order; they do not
 // flush or touch source maps. The unified source generator owns user-line
 // placement.

@@ -20,8 +20,8 @@ that the build enforces today.
 | --- | --- | --- | --- |
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_script` | Object library: script document format, `@interactive` parameters, catalog/dialect, wrapper codegen (ABI v7), build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_runtime` | Object library: generated-library loader, script ABI v7 invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`) | None | Inside `BuilderEngine::Runtime` |
+| `builder_engine_script` | Object library: script document format, `@interactive` parameters, catalog/dialect, wrapper codegen, build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
+| `builder_engine_runtime` | Object library: generated-library loader and invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`, generated `builder/version.hpp`) | None | Inside `BuilderEngine::Runtime` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a`; links `BuilderEngine::Runtime` PUBLIC (the runtime objects exist only in the Runtime archive) | Qt Core as a link-only dependency | Yes |
@@ -156,8 +156,10 @@ dependency policy. It uses only the public toolchain API
 (`detectBuildEnvironment`, `prepareCompile`, `environmentFingerprint`):
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
-registry. `configurationId` is `environmentFingerprint` salted with the
-script ABI version (7).
+registry. `configurationId` is `environmentFingerprint` salted with the full
+build identity (`builder::kBuildIdentity`), so any BuilderEngine change
+rebuilds cached scripts; load-time compatibility is separate (see
+[Script runtime](#script-runtime)).
 
 Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
 open script documents, the selection, file persistence and build state,
@@ -215,7 +217,8 @@ by goldens recorded from the original PG code:
   in `tests/script/golden/README.md`.
 - `script_tests` compares the implementation byte-for-byte with every
   golden and compiles the generated source into a shared library in a
-  Unicode scratch directory, checking the exported ABI v7 symbols. The
+  Unicode scratch directory, checking the exported version and
+  build-identity symbols. The
   generated source carries no built-in library helper families: users
   register any library themselves and convert to the native types.
 
@@ -236,20 +239,44 @@ links or includes the document, script-language/build, platform (Qt
 Core) or editor code; `BuilderEngine::Runtime` links only
 `BuilderEngine::Contracts`, Threads and `${CMAKE_DL_LIBS}`, and
 `BuilderEngine::Engine` exposes it by linking the Runtime target
-PUBLIC (its objects exist once, in the Runtime archive). The ABI
-constants live in `builder/script/abi.hpp` so this header includes no
-build/language/toolchain declaration.
+PUBLIC (its objects exist once, in the Runtime archive). The exported
+symbol names live in `builder/script/abi.hpp` and the version/build
+identity values in the generated `builder/version.hpp`, so this header
+includes no build/language/toolchain declaration and the Runtime target
+links no script codegen or build objects.
 
 Ownership and failure semantics (unchanged from Playground):
 
 - `loadLibrary` is transactional: the candidate library is mapped,
-  its process symbol resolved, and its ABI version exactly matched
-  (7) before the previous library is released. A failed load —
-  missing file, missing symbol, missing/mismatched
-  `playground_script_abi_version` — leaves the previous library,
-  parameters and lifecycle untouched and reports the reason in
-  `error` (UTF-8). On success, parameter values carry over by name
-  from the previous specs; new names start at their defaults.
+  its process symbol resolved, and its exported version
+  (`builder_engine_version`) and build identity
+  (`builder_engine_build_identity`) checked with
+  `builder::script::isCompatible` against the Runtime's compiled-in
+  `builder::kVersion` / `builder::kBuildIdentity` before the previous
+  library is released. A failed load — missing file, missing symbol,
+  missing export, malformed version, or an incompatible
+  version/identity — leaves the previous library, parameters and
+  lifecycle untouched and reports the reason in `error` (UTF-8),
+  naming both the library's and the runtime's version and identity
+  for an incompatibility. On success, parameter values carry over by
+  name from the previous specs; new names start at their defaults.
+
+Version compatibility contract: the version is the release version
+(the CMake `project(BuilderEngine VERSION ...)`, released as the
+matching `vX.Y.Z` git tag) and the build identity is that version plus
+the configure-time source commit (`0.1.0+g<12-hex>`, `-dirty` for a
+dirty tree) or the plain version outside a git checkout. Before 1.0.0
+a runtime accepts only a library whose build identity matches its own
+exactly. From 1.0.0 onward, within one major the generated-wrapper /
+Runtime interface may change only additively: exported symbols, the
+field order and types of the shared view structs, the callback table
+and failure semantics. A new minor may add optional exports that older
+libraries lack and the Runtime must tolerate their absence; patch
+releases change neither side. Any breaking change bumps the major,
+and such a library is then rejected by older-major runtimes. This
+contract governs loading an already-built library only:
+`configurationId` always salts with the full build identity, so the
+generator rebuilds after any BuilderEngine change.
   `initialize()` runs `@init`; a failure status or exception logs
   through the log callback, returns false, and `isLoaded()` stays
   false until a later successful load/initialize.
@@ -312,9 +339,11 @@ conversion in both directions (never the ANSI code page). See `docs/provenance.m
 deviations (error texts are the OS loader's, not QLibrary's).
 
 `runtime_tests` builds real generated libraries through `buildScript`
-and a hand-written ABI fixture through the same toolchain path, then
-exercises the cases above; toolchain-dependent cases skip with a
-printed reason, pure value/validation cases always run.
+and hand-written fixtures through the same toolchain path, then
+exercises the cases above plus a direct `isCompatible` table (the
+>= 1 branches are unreachable through a real load while the runtime
+itself is 0.x); toolchain-dependent cases skip with a printed reason,
+pure value/validation cases always run.
 
 ## BuilderEditor
 

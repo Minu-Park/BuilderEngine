@@ -26,6 +26,10 @@ Only regenerate when the PG sources at the recorded commit change.
 
 ## Intentional differences checked by the test
 
+- The exported `builder_engine_version` / `builder_engine_build_identity`
+  literals change with the configure-time git state, so the goldens record
+  `<version>` / `<identity>` placeholders and `script_tests` normalizes the
+  generated text before comparing.
 - `#line` directives around generated `@interactive` parameter declarations
   are a BuilderEngine fix (parameter-line compiler errors map to the script
   line). `script_tests` verifies each directive's number, removes exactly

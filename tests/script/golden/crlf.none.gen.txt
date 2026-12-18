@@ -43,7 +43,7 @@ using DynamicFilterLogCallback = void (*)(const char*, int, void*);
 static DynamicFilterLogCallback _dynamicFilterLogCallback = nullptr;
 static void* _dynamicFilterLogUserData = nullptr;
 
-// Script ABI v7 entry points return a status; no C++ exception crosses the C ABI.
+// Generated entry points return a status; no C++ exception crosses the C ABI.
 constexpr std::int32_t _dynamicFilterStatusOk = 0;
 constexpr std::int32_t _dynamicFilterStatusFailed = 1;
 static void _dynamicFilterReportException(const char* stage, const char* detail) noexcept {
@@ -1641,7 +1641,9 @@ DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {
     (void)leaseId; // Output snapshots are copied before the callback returns.
 }
 
-DYNAMIC_FILTER_EXPORT int playground_script_abi_version() { return 7; }
+DYNAMIC_FILTER_EXPORT const char* builder_engine_version() { return "<version>"; }
+
+DYNAMIC_FILTER_EXPORT const char* builder_engine_build_identity() { return "<identity>"; }
 
 DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept {
     if (_dynamicFilterScriptInitialized) return _dynamicFilterStatusOk;

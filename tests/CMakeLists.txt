@@ -62,7 +62,8 @@ set_tests_properties(language_tests PROPERTIES TIMEOUT 300)
 add_executable(runtime_tests engine/runtime_tests.cpp)
 target_link_libraries(runtime_tests PRIVATE BuilderEngine::Engine BuilderEngine::Runtime Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_definitions(runtime_tests PRIVATE
-    BUILDER_ENGINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    BUILDER_ENGINE_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    BUILDER_ENGINE_GENERATED_INCLUDE_DIR="${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}")
 builder_engine_add_test(runtime_tests)
 set_tests_properties(runtime_tests PROPERTIES TIMEOUT 900)
 
@@ -91,6 +92,7 @@ if(MSVC)
                 /I${PROJECT_SOURCE_DIR}/src/contracts/include
                 /I${PROJECT_SOURCE_DIR}/src/engine/include
                 /I${PROJECT_SOURCE_DIR}/src/engine
+                /I${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}
                 ${_headers_args}
                 ${CMAKE_CURRENT_SOURCE_DIR}/policy/headers_tu.cpp)
 else()
@@ -99,6 +101,7 @@ else()
                 -I${PROJECT_SOURCE_DIR}/src/contracts/include
                 -I${PROJECT_SOURCE_DIR}/src/engine/include
                 -I${PROJECT_SOURCE_DIR}/src/engine
+                -I${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}
                 ${CMAKE_CURRENT_SOURCE_DIR}/policy/headers_tu.cpp)
 endif()
 

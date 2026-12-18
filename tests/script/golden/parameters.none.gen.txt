@@ -1,26 +1,26 @@
 userScriptStartLine=1521
 sourceMap=21
-1554	4	4	8
-1555	4	7	11
-1556	5	6	8
-1557	4	5	8
-1558	4	5	7
-1559	4	5	9
-1560	0	8	6
-1561	4	4	9
-1562	4	7	10
-1563	4	7	7
-1564	4	7	12
-1565	4	7	12
-1566	4	7	8
-1567	4	4	13
-1568	4	7	6
-1569	3	5	6
-1592	31	0	-1
-1593	31	0	-1
-1570	4	7	8
-1571	4	4	8
-1596	4	0	-1
+1556	4	4	8
+1557	4	7	11
+1558	5	6	8
+1559	4	5	8
+1560	4	5	7
+1561	4	5	9
+1562	0	8	6
+1563	4	4	9
+1564	4	7	10
+1565	4	7	7
+1566	4	7	12
+1567	4	7	12
+1568	4	7	8
+1569	4	4	13
+1570	4	7	6
+1571	3	5	6
+1594	31	0	-1
+1595	31	0	-1
+1572	4	7	8
+1573	4	4	8
+1598	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -54,7 +54,7 @@ using DynamicFilterLogCallback = void (*)(const char*, int, void*);
 static DynamicFilterLogCallback _dynamicFilterLogCallback = nullptr;
 static void* _dynamicFilterLogUserData = nullptr;
 
-// Script ABI v7 entry points return a status; no C++ exception crosses the C ABI.
+// Generated entry points return a status; no C++ exception crosses the C ABI.
 constexpr std::int32_t _dynamicFilterStatusOk = 0;
 constexpr std::int32_t _dynamicFilterStatusFailed = 1;
 static void _dynamicFilterReportException(const char* stage, const char* detail) noexcept {
@@ -1558,7 +1558,9 @@ DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {
     (void)leaseId; // Output snapshots are copied before the callback returns.
 }
 
-DYNAMIC_FILTER_EXPORT int playground_script_abi_version() { return 7; }
+DYNAMIC_FILTER_EXPORT const char* builder_engine_version() { return "<version>"; }
+
+DYNAMIC_FILTER_EXPORT const char* builder_engine_build_identity() { return "<identity>"; }
 
 DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept { return _dynamicFilterStatusOk; }
 
