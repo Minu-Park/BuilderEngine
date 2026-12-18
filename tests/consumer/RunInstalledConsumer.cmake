@@ -68,20 +68,25 @@ if(NOT r EQUAL 0)
     message(FATAL_ERROR "consumer run failed (${r}): ${out}")
 endif()
 message(STATUS "${out}")
-execute_process(COMMAND ${CMAKE_COMMAND} -S "${WORK}/consumer-src" -B "${WORK}/runtime-build"
-    "-DCMAKE_PREFIX_PATH=${moved}" -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
-    -DBE_TEST_RUNTIME_ONLY=TRUE ${_generator_args} RESULT_VARIABLE r)
-if(NOT r EQUAL 0)
-    message(FATAL_ERROR "Qt-free Runtime consumer configure failed")
-endif()
-execute_process(COMMAND ${CMAKE_COMMAND} --build "${WORK}/runtime-build"
-    ${BE_CHILD_CONFIG_ARGS} RESULT_VARIABLE r)
-if(NOT r EQUAL 0)
-    message(FATAL_ERROR "Qt-free Runtime consumer build failed")
-endif()
-be_child_executable(runtime_consumer_exe "${WORK}/runtime-build" builder_engine_runtime_consumer)
-execute_process(COMMAND "${runtime_consumer_exe}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
-if(NOT r EQUAL 0)
-    message(FATAL_ERROR "runtime consumer run failed (${r}): ${out}")
-endif()
-message(STATUS "${out}")
+foreach(optional_engine IN ITEMS FALSE TRUE)
+    set(runtime_build "${WORK}/runtime-build")
+    if(optional_engine)
+        set(runtime_build "${WORK}/runtime-optional-engine-build")
+    endif()
+    execute_process(COMMAND ${CMAKE_COMMAND} -S "${WORK}/consumer-src" -B "${runtime_build}"
+        "-DCMAKE_PREFIX_PATH=${moved}" -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=TRUE
+        -DBE_TEST_RUNTIME_ONLY=TRUE "-DBE_TEST_OPTIONAL_ENGINE=${optional_engine}" ${_generator_args}
+        COMMAND_ERROR_IS_FATAL ANY)
+    execute_process(COMMAND ${CMAKE_COMMAND} --build "${runtime_build}"
+        ${BE_CHILD_CONFIG_ARGS} COMMAND_ERROR_IS_FATAL ANY)
+    be_child_executable(runtime_consumer_exe "${runtime_build}" builder_engine_runtime_consumer)
+    execute_process(COMMAND "${runtime_consumer_exe}" OUTPUT_VARIABLE out COMMAND_ERROR_IS_FATAL ANY)
+    message(STATUS "${out}")
+endforeach()
+
+# A discoverable optional Engine should still be imported; configuring an
+# actual consumer verifies that its link interface resolves (the default case
+# above already builds and runs that same Engine consumer).
+execute_process(COMMAND ${CMAKE_COMMAND} -S "${WORK}/consumer-src" -B "${WORK}/optional-engine-build"
+    "-DCMAKE_PREFIX_PATH=${moved}" "-DQt6_DIR=${QT_DIR}"
+    -DBE_TEST_OPTIONAL_ENGINE=TRUE ${_generator_args} COMMAND_ERROR_IS_FATAL ANY)
