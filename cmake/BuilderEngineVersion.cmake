@@ -22,7 +22,9 @@ set(BUILDER_ENGINE_BUILD_IDENTITY "${VERSION}")
 if(NOT GIT_EXECUTABLE)
     find_program(GIT_EXECUTABLE NAMES git)
 endif()
-if(GIT_EXECUTABLE)
+# An archive under a different repository must not inherit its identity.
+# .git may be a directory or a file (submodules and linked worktrees).
+if(GIT_EXECUTABLE AND EXISTS "${SOURCE_DIR}/.git")
     execute_process(
         COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE_DIR}" rev-parse HEAD
         OUTPUT_VARIABLE _be_git_head

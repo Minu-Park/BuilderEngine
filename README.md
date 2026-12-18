@@ -67,3 +67,13 @@ exist standalone; Playground CI and manual runs cover it. See
 find_package(BuilderEngine 0.1 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE BuilderEngine::Engine)
 ```
+
+For installed Runtime-only consumers, Qt is not needed:
+
+```cmake
+find_package(BuilderEngine 0.1 CONFIG REQUIRED COMPONENTS Runtime)
+target_link_libraries(app PRIVATE BuilderEngine::Runtime)
+```
+
+Use the `Contracts` component if you need only the public value types.
+The default package (or explicit `Engine` component) still needs Qt Core.

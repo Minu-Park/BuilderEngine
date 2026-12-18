@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.21)
 project(BuilderEngineConsumer LANGUAGES CXX)
+if(BE_TEST_RUNTIME_ONLY)
+    find_package(BuilderEngine 0.1 CONFIG REQUIRED COMPONENTS Runtime Contracts)
+    if(TARGET Qt6::Core OR TARGET BuilderEngine::Engine)
+        message(FATAL_ERROR "Runtime-only package loaded the native Engine or Qt")
+    endif()
+else()
 find_package(BuilderEngine 0.1 CONFIG REQUIRED)
 add_executable(builder_engine_consumer main.cpp)
 target_link_libraries(builder_engine_consumer PRIVATE BuilderEngine::Engine)
@@ -7,6 +13,8 @@ target_link_libraries(builder_engine_consumer PRIVATE BuilderEngine::Engine)
 get_target_property(_inc BuilderEngine::Engine INTERFACE_INCLUDE_DIRECTORIES)
 if(_inc MATCHES "[Qq]t6")
     message(FATAL_ERROR "BuilderEngine::Engine exposes a Qt include directory: ${_inc}")
+endif()
+
 endif()
 
 # The runtime alone: compiles and links against BuilderEngine::Runtime

@@ -139,11 +139,11 @@ class ActiveOutputScope final
 {
 public:
     ActiveOutputScope(
-        const RuntimeProcessCallbacks& invocationCallbacks,
+        const Runtime& runtime, const RuntimeProcessCallbacks& invocationCallbacks,
         std::shared_ptr<detail::LibraryLoader> invocationLoader,
         void (*release)(std::uint64_t)) noexcept
         : callbacks(invocationCallbacks), loader(std::move(invocationLoader)), imageRelease(release),
-          _previous(std::exchange(_current, this))
+          _runtime(runtime), _previous(std::exchange(_current, this))
     {}
 
     ~ActiveOutputScope() { _current = _previous; }
@@ -151,7 +151,13 @@ public:
     ActiveOutputScope(const ActiveOutputScope&) = delete;
     ActiveOutputScope& operator=(const ActiveOutputScope&) = delete;
 
-    [[nodiscard]] static ActiveOutputScope* current() noexcept { return _current; }
+    [[nodiscard]] static ActiveOutputScope* current(const Runtime& runtime) noexcept
+    {
+        for (auto* scope = _current; scope; scope = scope->_previous) {
+            if (&scope->_runtime == &runtime) return scope;
+        }
+        return nullptr;
+    }
 
     const RuntimeProcessCallbacks& callbacks;
     const std::shared_ptr<detail::LibraryLoader> loader;
@@ -162,6 +168,7 @@ public:
 
 private:
     inline static thread_local ActiveOutputScope* _current = nullptr;
+    const Runtime& _runtime;
     ActiveOutputScope* const _previous;
 };
 
@@ -760,7 +767,7 @@ bool Runtime::process(
     bool callingNative = false;
     try {
         RuntimeProcessCallbacks callbackCopy = callbacks;
-        ActiveOutputScope outputScope(callbackCopy, activeLoader, imageRelease);
+        ActiveOutputScope outputScope(*this, callbackCopy, activeLoader, imageRelease);
         callingNative = true;
         const std::int32_t status = activeFunc(
             input.imageData,
@@ -922,7 +929,7 @@ void Runtime::dispatchScriptFrame(
 {
     auto* self = static_cast<Runtime*>(userData);
     if (!self) return;
-    auto* const invocation = ActiveOutputScope::current();
+    auto* const invocation = ActiveOutputScope::current(*self);
     const bool independent = !invocation;
     ImageSnapshotFactory snapshotFactory;
     SampleStorageFactory sampleStorageFactory;
