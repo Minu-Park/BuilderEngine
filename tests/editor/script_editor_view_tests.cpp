@@ -427,12 +427,14 @@ private slots:
         };
         bool cornersClean = false;
         bool contentPainted = false;
+        bool grabbed = false;
         for (int attempt = 0; attempt < 50 && !(cornersClean && contentPainted); ++attempt) {
             QTest::qWait(50);
             const QImage image = v.view->grabWindow();
             if (image.isNull() || v.view->width() <= 0) {
                 continue;
             }
+            grabbed = true;
             const double scale = double(image.width()) / double(v.view->width());
             const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
             const int fx = qRound(frameOrigin.x() * scale);
@@ -452,6 +454,11 @@ private slots:
             const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
             const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
             contentPainted = !nearSentinel(image.pixelColor(cx, cy));
+        }
+        if (!grabbed) {
+            // Same policy as renderScreenshot(): an empty offscreen readback
+            // skips only the pixel checks; the layout asserts above still ran.
+            QSKIP("offscreen grabWindow returned no image");
         }
         QVERIFY2(contentPainted, "code surface never painted over the sentinel backdrop");
         QVERIFY2(cornersClean, "child content paints over a frame corner");
