@@ -12,40 +12,40 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # --- Release version and build identity (single version source of truth) ---
 # The CMake project version above is the only version number; releases are
-# the matching vX.Y.Z git tags. The build identity is that version plus,
-# when this source tree is a git checkout at configure time, the first 12
-# hex digits of the commit ("-dirty" appended when tracked files differ;
-# untracked files such as in-tree build directories do not count); without
-# git it is the plain version. CMAKE_CURRENT_SOURCE_DIR (not the project
-# source dir of a parent) keeps this correct under add_subdirectory, where
-# BuilderEngine is itself a submodule checkout.
-set(BUILDER_ENGINE_VERSION ${PROJECT_VERSION})
-set(BUILDER_ENGINE_BUILD_IDENTITY ${BUILDER_ENGINE_VERSION})
+# the matching vX.Y.Z git tags. cmake/BuilderEngineVersion.cmake derives the
+# build identity (version, plus the commit and a "-dirty" mark for tracked
+# changes) and writes builder/version.hpp. It runs at configure time and
+# again before every build, so the identity follows commits and checkouts
+# without a reconfigure. CMAKE_CURRENT_SOURCE_DIR (not a parent's source
+# dir) keeps it correct under add_subdirectory, where BuilderEngine is
+# itself a submodule checkout.
 find_program(BUILDER_ENGINE_GIT_EXECUTABLE NAMES git)
-if(BUILDER_ENGINE_GIT_EXECUTABLE)
-    execute_process(
-        COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} rev-parse HEAD
-        OUTPUT_VARIABLE _builder_engine_git_head
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-        RESULT_VARIABLE _builder_engine_git_head_result)
-    if(_builder_engine_git_head_result EQUAL 0 AND _builder_engine_git_head)
-        string(SUBSTRING ${_builder_engine_git_head} 0 12 _builder_engine_git_short)
-        execute_process(
-            COMMAND ${BUILDER_ENGINE_GIT_EXECUTABLE} -C ${CMAKE_CURRENT_SOURCE_DIR} status --porcelain --untracked-files=no
-            OUTPUT_VARIABLE _builder_engine_git_status
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET
-            RESULT_VARIABLE _builder_engine_git_status_result)
-        set(BUILDER_ENGINE_BUILD_IDENTITY "${BUILDER_ENGINE_VERSION}+g${_builder_engine_git_short}")
-        if(_builder_engine_git_status_result EQUAL 0 AND _builder_engine_git_status)
-            string(APPEND BUILDER_ENGINE_BUILD_IDENTITY "-dirty")
-        endif()
-    endif()
-endif()
 set(BUILDER_ENGINE_GENERATED_INCLUDE_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
-configure_file(cmake/version.hpp.in
-    ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp @ONLY)
+set(_be_version_args
+    -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+    -DVERSION=${PROJECT_VERSION}
+    -DTEMPLATE=${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.hpp.in
+    -DOUTPUT=${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    -DGIT_EXECUTABLE=${BUILDER_ENGINE_GIT_EXECUTABLE})
+set(SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR})
+set(VERSION ${PROJECT_VERSION})
+set(TEMPLATE ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.hpp.in)
+set(OUTPUT ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp)
+set(GIT_EXECUTABLE ${BUILDER_ENGINE_GIT_EXECUTABLE})
+include(cmake/BuilderEngineVersion.cmake)
+unset(SOURCE_DIR)
+unset(VERSION)
+unset(TEMPLATE)
+unset(OUTPUT)
+unset(GIT_EXECUTABLE)
+# Always out of date: re-derives the identity before each build; the header
+# changes (and dependents rebuild) only when the identity does.
+add_custom_target(builder_engine_version
+    COMMAND ${CMAKE_COMMAND} ${_be_version_args}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/BuilderEngineVersion.cmake
+    BYPRODUCTS ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/builder/version.hpp
+    COMMENT "Checking the BuilderEngine build identity"
+    VERBATIM)
 
 option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
 option(BUILDER_ENGINE_BUILD_EDITOR
@@ -170,6 +170,9 @@ target_include_directories(BuilderEngineEngine PUBLIC
 target_link_libraries(BuilderEngineEngine
     PUBLIC BuilderEngineContracts BuilderEngineRuntime
     PRIVATE Qt6::Core Threads::Threads)
+
+add_dependencies(builder_engine_script builder_engine_version)
+add_dependencies(builder_engine_runtime builder_engine_version)
 
 builder_engine_forbid(BuilderEngineContracts ALL)
 builder_engine_forbid(builder_engine_document ALL)
