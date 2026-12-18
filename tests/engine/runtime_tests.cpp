@@ -1515,6 +1515,46 @@ void asyncOutputsBothPaths() {
     }
 }
 
+void throwingBorrowedViewReleasesLease() {
+    if (!fixturesUsable("throwingBorrowedViewReleasesLease")) return;
+    const auto& lib = fixtureBuild().libPath;
+    Runtime runtime;
+    CHECK(loadOk(runtime, lib, "process_lease_image"));
+    CHECK(runtime.initialize());
+    int logAttempts = 0;
+    runtime.setLogCallback([&](const std::string&, bool isError) {
+        if (isError) {
+            ++logAttempts;
+            throw std::runtime_error("host logging failed");
+        }
+    });
+    const int before = fixtureCounter(lib, "fixture_lease_releases");
+    CHECK(before >= 0);
+    RuntimeProcessCallbacks reject;
+    reject.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&) -> bool {
+        throw std::runtime_error("host view sink failed");
+    };
+    bool failed = false;
+    bool escaped = false;
+    bool produced = false;
+    ProcessFailureCode code = ProcessFailureCode::None;
+    try {
+        produced = runtime.process(RuntimeInput{}, reject, &failed, &code);
+    } catch (...) {
+        escaped = true;
+    }
+    CHECK(!escaped && !produced);
+    CHECK(failed && code == ProcessFailureCode::OutputRefused);
+    CHECK(logAttempts == 1);
+    CHECK(fixtureCounter(lib, "fixture_lease_releases") == before + 1);
+    RuntimeProcessCallbacks accept;
+    accept.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&) { return true; };
+    CHECK(runtime.process(RuntimeInput{}, accept, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(fixtureCounter(lib, "fixture_lease_releases") == before + 2);
+    runtime.release();
+}
+
 void parameterSnapshotAndConcurrency() {
     if (!fixturesUsable("parameterSnapshotAndConcurrency")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2054,6 +2094,7 @@ int main() {
     namedWindowAndTypedOutputs();
     sampleStorageFactoryCases();
     asyncOutputsBothPaths();
+    throwingBorrowedViewReleasesLease();
     parameterSnapshotAndConcurrency();
     nestedOutputScopeRestored();
     unicodePathAndDependency();
