@@ -1,0 +1,52 @@
+name: Publish BE validation status
+
+on:
+  workflow_call:
+    inputs:
+      pr:
+        type: string
+        required: true
+      head:
+        type: string
+        required: true
+      base:
+        type: string
+        required: true
+      result:
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  commit-status:
+    if: ${{ github.event_name == 'pull_request' && toJSON(github.event.repository.private) == 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    # This projection is not the validation verdict or merge evidence.
+    continue-on-error: true
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # Unlike GE's trusted-main dispatch, BE runs automatically from the
+      # candidate head, and the recorded base tree may not contain this
+      # publisher yet (bootstrap). The status is display-only and the
+      # script re-verifies the exact PR/head/base binding and the official
+      # run through the GitHub API before posting; the merge gate never
+      # trusts this status.
+      - name: Check out the candidate head tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          persist-credentials: false
+      - name: Publish display-only candidate commit status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BE_STATUS_PR: ${{ inputs.pr }}
+          BE_STATUS_HEAD: ${{ inputs.head }}
+          BE_STATUS_BASE: ${{ inputs.base }}
+          BE_STATUS_RESULT: ${{ inputs.result }}
+        run: python3 -B .github/scripts/be_validation_status.py

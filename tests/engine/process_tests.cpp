@@ -292,7 +292,7 @@ void cancelRealCompile() {
         }, 15000);
 #else
         waitUntil([&] {
-            const auto out = runProcess(sh("pgrep -f 'heavy.cpp' | wc -l")).standardOutput;
+            const auto out = runProcess(sh("pgrep -f 'heavy[.]cpp' | wc -l")).standardOutput;
             observed = std::atoi(out.c_str());
             return observed >= 2;
         }, 10000);
@@ -310,7 +310,7 @@ void cancelRealCompile() {
     CHECK(waitUntil([&] { return clangProcessCount() == 0; }, 5000));
     CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
 #else
-    CHECK(waitUntil([&] { return std::atoi(runProcess(sh("pgrep -f 'heavy.cpp' | wc -l")).standardOutput.c_str()) == 0; }, 2000));
+    CHECK(waitUntil([&] { return std::atoi(runProcess(sh("pgrep -f 'heavy[.]cpp' | wc -l")).standardOutput.c_str()) == 0; }, 2000));
     // No process of that group survives (pgrep -g <pgid>).
     auto left = runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true"));
     CHECK(waitUntil([&] { return runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true")).standardOutput.empty(); }, 2000));

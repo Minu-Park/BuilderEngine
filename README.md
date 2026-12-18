@@ -14,12 +14,15 @@ Status: Stage 1 (authoring). Engine P1–P2 done; BuilderEditor in progress
 - `legacy/CodeEditor/`: the imported legacy widget, kept for reference and regression comparison. It is not installed.
 - `tools/`: standalone generators, not part of the default build (`script-golden` for the Playground goldens, `unicode-case` for the case-mapping tables).
 - `tests/`: engine tests, dependency-policy tests and the installed-consumer test.
-- `docs/`: [architecture](docs/architecture.md) and [provenance](docs/provenance.md).
+- `docs/`: [architecture](docs/architecture.md), [provenance](docs/provenance.md), and the [documentation index](docs/INDEX.md) routing to `docs/operations/` (build/validation) and `docs/workflow/` (development, review, publication, test design).
 
 ## Build
 
 Requires CMake 3.21+, a C++17 compiler and Qt 6.5+ (Core; Widgets and Test for
-the legacy target). `lsp_tests` also needs `clangd`.
+the legacy target). `lsp_tests` also needs `clangd`. The
+`be-headless-<os>` presets in `CMakePresets.json` select the hosted-CI
+configuration below (tests ON; editor, legacy and examples OFF); see
+[build](docs/operations/build.md).
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=<qt-prefix>
@@ -47,6 +50,16 @@ must be findable at test time (the test harness prepends the LLVM `bin`
 directory it finds, e.g. `C:/Program Files/LLVM/bin`). Process containment
 there uses Job Objects; see
 [Platform notes](docs/architecture.md#platform-notes).
+
+## Hosted validation
+
+GitHub Actions runs the headless lane automatically on every non-draft pull
+request and on pushes to `main`: Windows, macOS and Linux runners, pinned
+Qt 6.12.0 Core, the real clang/clangd toolchain, and a guard that fails the
+lane if any test reports a toolchain skip. The editor configuration is not
+part of hosted CI because it needs the PlaygroundUI SDK, which does not
+exist standalone; Playground CI and manual runs cover it. See
+[validation](docs/operations/validation.md).
 
 ## Consume
 
