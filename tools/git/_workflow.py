@@ -656,7 +656,73 @@ def verify_prior_base(pr: dict, tested_base: str, tree: str | None) -> None:
         raise Refused("validation policy changed since the previous CI run; obtain new validation")
 
 
+def run_is_combined(run: dict, pr: dict, workflow_id: int) -> bool:
+    base = run.get("head_sha")
+    return (isinstance(base, str) and SHA.fullmatch(base) is not None and
+            run.get("workflow_id") == workflow_id and run.get("event") == "workflow_dispatch" and
+            run.get("path") == WORKFLOW and run.get("head_branch") == MAIN and
+            repo_name(run.get("repository")) == REPO.casefold() and
+            repo_name(run.get("head_repository")) == REPO.casefold() and
+            run.get("display_title") == f"BE validation PR #{pr['number']} head {pr['head']['sha']} base {base}")
+
+
+def combined_ci(pr: dict, identity: int, tree: str) -> tuple[int, int] | None:
+    """Verify trusted-main evidence for the actual combined tree, not a head badge."""
+    head, current_base = pr["head"]["sha"], pr["base"]["sha"]
+    result = object_value(api(f"actions/workflows/{identity}/runs",
+                               query=("event=workflow_dispatch", "branch=main", "per_page=100")),
+                          "combined CI runs")
+    eligible = []
+    for run in list_value(result.get("workflow_runs"), "combined workflow runs"):
+        if not run_is_combined(run, pr, identity):
+            continue
+        base = run["head_sha"]
+        if base != current_base:
+            try:
+                ancestor(base, current_base, "combined CI source is not an ancestor of current main")
+            except Refused:
+                continue
+            if git("diff", "--name-only", "-z", "--no-renames", base, current_base, "--",
+                   *TRUSTED_POLICY_PATHS):
+                continue
+        eligible.append((run, base))
+    if not eligible:
+        return None
+
+    run, base = max(eligible, key=lambda selected: run_order(selected[0]))
+    _, attempt, run_id = run_order(run)
+    if run.get("status") != "completed" or run.get("conclusion") != "success":
+        raise Refused(f"latest combined BE validation run {run_id} attempt {attempt} is "
+                      f"{run.get('status')}/{run.get('conclusion')}; need completed/success")
+    job_list = object_value(api(f"actions/runs/{run_id}/attempts/{attempt}/jobs",
+                                query=("per_page=100",)), "combined CI attempt jobs")
+    jobs = [job for job in list_value(job_list.get("jobs"), "combined CI jobs") if job.get("name") == CHECK]
+    if (len(jobs) != 1 or jobs[0].get("status") != "completed" or
+            jobs[0].get("conclusion") != "success" or jobs[0].get("head_sha") != base or
+            jobs[0].get("run_id") != run_id or jobs[0].get("run_attempt") != attempt):
+        raise Refused("combined CI lacks one successful verdict job from the trusted dispatch revision")
+    expected = f"Verified combined BE PR #{pr['number']} head {head} base {base} tree {tree}"
+    steps = list_value(jobs[0].get("steps"), "combined CI verdict steps")
+    proofs = [step for step in steps if step.get("name") == expected]
+    if len(proofs) != 1 or proofs[0].get("status") != "completed" or proofs[0].get("conclusion") != "success":
+        raise Refused("combined CI proof does not match the prospective squash tree; validate the current tree")
+    return run_id, attempt
+
+
 def exact_ci(pr: dict, *, tree: str | None = None) -> tuple[int, int]:
+    if tree is None:
+        _, tree = prospective_squash(pr["base"]["sha"], pr["head"]["sha"])
+    combined = combined_ci(pr, official_workflow(), tree)
+    if combined is not None:
+        return combined
+    # Keep previously earned exact-head evidence during the dispatch transition.
+    try:
+        return legacy_ci(pr, tree=tree)
+    except Refused as exc:
+        raise Refused(f"{exc}; run trusted-main validation for the prospective squash tree") from exc
+
+
+def legacy_ci(pr: dict, *, tree: str | None = None) -> tuple[int, int]:
     """Latest official automatic validation run for the exact PR head.
 
     The BE Validation verdict job inside that run already requires every
@@ -763,7 +829,7 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
 
 def preview_validation(number: int, expected_head: str) -> tuple[dict, ValidationReview, tuple[int, int]]:
     """Read-only check of both merge-gate halves for the exact current head:
-    (a) the latest official automatic CI run succeeded on that head, and
+    (a) the latest eligible official CI run proved the prospective squash tree, and
     (b) the latest qualifying review on that head approves it."""
     verify_origin()
     pr = pull(number, ready=True)

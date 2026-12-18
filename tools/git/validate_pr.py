@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
-"""Preview the automatic-CI and review evidence for one exact BE PR head.
+"""Preview review and CI evidence for the exact prospective BE squash.
 
-BE validation runs automatically on every non-draft pull request; nothing is
-dispatched here. This command only reports whether both merge-gate halves
-already hold for the exact current head: the latest official CI run passed
-on that head, and the latest qualifying review on that head approves it.
+This command is read-only. An authorized coordinator dispatches validation
+separately from trusted main after a qualifying exact-head review.
 """
 
 from __future__ import annotations
@@ -31,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"review_record={reviewers.record}")
         if reviewers.mode == "owner-approved":
             print("Same-account owner approval is not independent review; "
-                  "the merge gate still requires the exact-head CI evidence above.")
+                  "the merge gate still requires the verified squash CI evidence above.")
         return 0
     except Refused as exc:
         print(f"validation refused: {exc}", file=sys.stderr)

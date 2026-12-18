@@ -11,7 +11,7 @@
 
 1. Apply this guide once. Read the assigned issue/PR if present; consult [MEMORY.md](MEMORY.md) only for applicable standing decisions, then use the [single routing index](docs/INDEX.md#source-of-truth) to select only applicable contracts. Inspect owning public declarations, implementation and focused tests.
 2. Follow [development](docs/workflow/development.md) and [test design](docs/workflow/test-design.md) for changes. Preserve unrelated work, update owning docs, collect [validation](docs/workflow/validation.md) evidence and report limitations. Follow [delegation](docs/workflow/delegation.md#delegation-contract) when applicable.
-3. Follow [publication](docs/workflow/publication.md), [review](docs/workflow/review.md#4-review-loop), [CI evidence](docs/workflow/validation.md#ci-and-merge-evidence), and [merge](docs/workflow/publication.md#merge) at the applicable stage. BE Validation runs automatically on non-draft PR heads; the merge gate re-verifies exact-head CI success and a qualifying review through the [PR tools](tools/git/README.md). Do not call single-owner approval independent review.
+3. Follow [publication](docs/workflow/publication.md), [review](docs/workflow/review.md#4-review-loop), [CI evidence](docs/workflow/validation.md#ci-and-merge-evidence), and [merge](docs/workflow/publication.md#merge) at the applicable stage. An authorized coordinator dispatches BE Validation from trusted main after review; the merge gate re-verifies the prospective squash tree and a qualifying exact-head review through the [PR tools](tools/git/README.md). Do not call single-owner approval independent review.
 
 ## Documentation routing
 

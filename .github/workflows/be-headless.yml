@@ -4,7 +4,12 @@ on:
   workflow_call:
     inputs:
       revision:
-        description: Exact source head selected by BE Validation
+        description: Exact candidate revision selected by BE Validation
+        type: string
+        required: true
+
+      tree:
+        description: Exact candidate tree selected by BE Validation
         type: string
         required: true
 
@@ -34,6 +39,15 @@ jobs:
         with:
           ref: ${{ inputs.revision }}
           persist-credentials: false
+
+      - name: Verify checkout revision and tree before building
+        shell: bash
+        env:
+          BE_VALIDATION_REVISION: ${{ inputs.revision }}
+          BE_VALIDATION_TREE: ${{ inputs.tree }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BE_VALIDATION_REVISION"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$BE_VALIDATION_TREE"
 
       # Qt 6.12.0 everywhere. aqtinstall 3.3.0 cannot read the Qt >= 6.11
       # Windows repository layout, so the installer is pinned to the

@@ -73,6 +73,7 @@ class Fake:
         self.review_rows = [review()]
         self.prerequisites = {}
         self.runs = [run()]
+        self.combined_runs = []
         self.jobs = [job()]
         self.branch = BRANCH
         self.push_url = f"git@github.com:{REPO}.git"
@@ -189,6 +190,9 @@ class Fake:
         if path == "actions/workflows/validation.yml":
             return {"path": flow.WORKFLOW, "id": 8, "state": "active"}
         if path == "actions/workflows/8/runs":
+            if "event=workflow_dispatch" in args:
+                assert "branch=main" in args
+                return {"total_count": len(self.combined_runs), "workflow_runs": self.combined_runs}
             assert f"head_sha={HEAD}" in args and "event=pull_request" in args and f"branch={BRANCH}" in args
             return {"total_count": len(self.runs), "workflow_runs": self.runs}
         if path.startswith("actions/runs/"):
@@ -642,6 +646,44 @@ class ToolTest(unittest.TestCase):
         self.assertIn("changes requested", self.cli(validate_pr, *args, success=False))
         self.assertFalse(self.fake.writes)
 
+
+    def test_combined_dispatch_validates_changed_tree_without_head_rewrite(self):
+        fake = Fake()
+        combined = run(head=BASE, event="workflow_dispatch", branch="main")
+        combined["display_title"] = f"BE validation PR #{PR} head {HEAD} base {BASE}"
+        verdict = job(head=BASE)
+        verdict["steps"][0]["name"] = f"Verified combined BE PR #{PR} head {HEAD} base {BASE} tree {TREE}"
+        fake.combined_runs = [combined]
+        fake.jobs = [verdict]
+        with patch.object(flow, "command", fake.command):
+            self.assertEqual(flow.exact_ci(fake.pr, tree=TREE), (20, 1))
+            with self.assertRaisesRegex(flow.Refused, "prospective squash tree"):
+                flow.exact_ci(fake.pr, tree="f" * 40)
+            combined["conclusion"] = "failure"
+            with self.assertRaisesRegex(flow.Refused, "completed/failure"):
+                flow.exact_ci(fake.pr, tree=TREE)
+        self.assertEqual(fake.writes, [])
+
+    def test_combined_dispatch_reuses_prior_base_only_with_equivalent_tree_and_policy(self):
+        fake = Fake()
+        prior = "e" * 40
+        combined = run(head=prior, event="workflow_dispatch", branch="main")
+        combined["display_title"] = f"BE validation PR #{PR} head {HEAD} base {prior}"
+        verdict = job(head=prior)
+        verdict["steps"][0]["name"] = f"Verified combined BE PR #{PR} head {HEAD} base {prior} tree {TREE}"
+        fake.combined_runs = [combined]
+        fake.jobs = [verdict]
+        fake.runs = []
+        with patch.object(flow, "command", fake.command):
+            self.assertEqual(flow.exact_ci(fake.pr, tree=TREE), (20, 1))
+            fake.validation_policy_changes = ".github/workflows/validation.yml\0"
+            with self.assertRaisesRegex(flow.Refused, "no official BE validation"):
+                flow.exact_ci(fake.pr, tree=TREE)
+            fake.validation_policy_changes = ""
+            combined["head_branch"] = "topic"
+            with self.assertRaisesRegex(flow.Refused, "no official BE validation"):
+                flow.exact_ci(fake.pr, tree=TREE)
+        self.assertEqual(fake.writes, [])
 
     def test_ci_proof_base_must_be_in_head(self):
         common = (str(PR), "--expect-head", HEAD)

@@ -15,8 +15,8 @@ python3 tools/git/push.py 42 --expect-head FULL_LOCAL_HEAD_SHA
 
 Dry runs only read state. If commit objects are missing, fetch the relevant
 refs explicitly and retry. Open/push do not force-update branches or push
-directly to `main`. Opening or updating a PR starts automatic BE Validation
-on GitHub-hosted runners; these commands never dispatch CI themselves.
+directly to `main`. These commands never dispatch CI. After qualifying review,
+follow [trusted-main validation](../../docs/workflow/validation.md#ci-and-merge-evidence).
 
 From the trusted, current `main` checkout, first obtain a qualifying
 [exact-head review](../../docs/workflow/validation.md#ci-and-merge-evidence).
@@ -44,9 +44,9 @@ python3 tools/git/merge_pr.py 42 --expect-head FULL_REVIEWED_HEAD_SHA
 The merge gate requires both, for the exact current head SHA, and any new
 head invalidates both:
 
-1. The latest official automatic BE Validation run on that head completed
-   successfully, with its one `BE Validation` verdict job and proof step
-   successful on the exact head.
+1. The latest eligible official BE Validation run completed successfully, and
+   its canonical verdict proves the prospective squash tree for that head. A
+   safe previous-base proof remains valid when the tree and policy match.
 2. The latest qualifying review on that head approves it: an independent
    native approval by an authorized non-author, or the verified clean
    owner `COMMENTED` approval (`판정: 승인`, no findings, unedited visible

@@ -1,4 +1,4 @@
-"""Publish a display-only exact-head status from an automatic BE validation run."""
+"""Publish a display-only exact-head status from an trusted-main BE validation run."""
 
 import os
 from pathlib import Path
@@ -55,7 +55,7 @@ def older_than_displayed(run: dict, pr: dict, workflow_id: int, context: str) ->
     # status, while a transient or incomplete official lookup still fails closed.
     created = flow.checked_timestamp(run.get("created_at"), "status source run creation")
     pages = flow.api(f"actions/workflows/{workflow_id}/runs", pages=True, query=(
-        "event=pull_request", f"branch={pr['head']['ref']}", f"head_sha={head}",
+        "event=workflow_dispatch", "branch=main", f"head_sha={pr['base']['sha']}",
         f"created=>={created.isoformat()}", "per_page=100",
     ))
     if not isinstance(pages, list) or not pages:
@@ -72,24 +72,24 @@ def older_than_displayed(run: dict, pr: dict, workflow_id: int, context: str) ->
             rows[flow.positive_id(earlier.get("id"), "status ordering run ID")] = earlier
     if len(rows) < expected_count:
         raise flow.Refused("GitHub returned incomplete official status ordering")
-    return any(run_id in displayed and flow.run_is_official(earlier, pr, workflow_id) and
+    return any(run_id in displayed and flow.run_is_combined(earlier, pr, workflow_id) and
                flow.positive_id(earlier.get("run_number"), "previous run number") > run["run_number"]
                for run_id, earlier in rows.items())
 
 
 def publish(env) -> bool:
     number_text = env.get("BE_STATUS_PR", "")
-    head = flow.sha(env.get("BE_STATUS_HEAD", ""), "automatic-run head")
-    base = flow.sha(env.get("BE_STATUS_BASE", ""), "automatic-run base")
+    head = flow.sha(env.get("BE_STATUS_HEAD", ""), "reviewed head")
+    base = flow.sha(env.get("BE_STATUS_BASE", ""), "trusted base")
     result = env.get("BE_STATUS_RESULT")
     run_id_text = env.get("GITHUB_RUN_ID", "")
     attempt_text = env.get("GITHUB_RUN_ATTEMPT", "")
-    if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "pull_request" or
+    if (env.get("GITHUB_ACTIONS") != "true" or env.get("GITHUB_EVENT_NAME") != "workflow_dispatch" or
             env.get("GITHUB_REPOSITORY") != flow.REPO or
             not re.fullmatch(r"[1-9][0-9]{0,9}", number_text) or
             not re.fullmatch(r"[1-9][0-9]*", run_id_text) or
             not re.fullmatch(r"[1-9][0-9]*", attempt_text) or result not in STATES):
-        raise flow.Refused("status requires an automatic BE validation run for the exact PR head")
+        raise flow.Refused("status requires an trusted-main BE validation run for the exact PR head")
 
     number, run_id, attempt = int(number_text), int(run_id_text), int(attempt_text)
     pr = same_revision(number, head, base)
@@ -98,7 +98,7 @@ def publish(env) -> bool:
     identity = flow.official_workflow()
     run = flow.object_value(flow.api(f"actions/runs/{run_id}"), "status source Actions run")
     if (run.get("id") != run_id or run.get("run_attempt") != attempt or
-            not flow.run_is_official(run, pr, identity)):
+            run.get("head_sha") != base or not flow.run_is_combined(run, pr, identity)):
         raise flow.Refused("status source run is not official validation for this PR exact head")
     flow.positive_id(run.get("run_number"), "status source run number")
 

@@ -309,157 +309,59 @@ def workflow_jobs(text):
                            text.split("\njobs:\n", 1)[1]))
 
 
-class PlanStepTests(unittest.TestCase):
-    def invoke(self, cwd, **overrides):
-        shell = step_shell("Check changed Markdown and select validation lanes")
-        with tempfile.TemporaryDirectory() as temporary:
-            home = Path(temporary)
-            mock = home / "python3"
-            mock.write_text('#!/bin/bash\nprintf "base=%s\\nhead=%s\\npr=%s\\n" '
-                            '"$BE_VALIDATION_BASE" "$BE_VALIDATION_HEAD" "$BE_VALIDATION_PR" > "$CAPTURE"\n')
-            mock.chmod(0o700)
-            capture = home / "capture"
-            output = home / "output"
-            output.write_text("")
-            env = {
-                **os.environ, "PATH": str(home) + os.pathsep + os.environ["PATH"],
-                "GITHUB_EVENT_NAME": "pull_request",
-                "BE_VALIDATION_HEAD": HEAD, "BE_VALIDATION_BASE": BASE, "BE_VALIDATION_PR": "35",
-                "CAPTURE": str(capture), "GITHUB_OUTPUT": str(output),
-                **overrides,
-            }
-            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
-                                    cwd=cwd, env=env, capture_output=True, text=True)
-            captured = dict(line.split("=", 1) for line in capture.read_text().splitlines()) if capture.exists() else {}
-            return result, captured, output.read_text().splitlines()
-
-    def test_pull_request_plan_binds_event_head_base_and_pr(self):
-        result, captured, output = self.invoke(".")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(captured, {"base": BASE, "head": HEAD, "pr": "35"})
-        self.assertIn("pr=35", output)
-
-    def test_push_plan_uses_parent_as_base(self):
-        def run(*args):
-            return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
-
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            run("init", "--quiet")
-            run("config", "user.name", "Test")
-            run("config", "user.email", "test@example.invalid")
-            (repo / "file.txt").write_text("one\n")
-            run("add", ".")
-            run("commit", "--quiet", "-m", "one")
-            parent = run("rev-parse", "HEAD")
-            (repo / "file.txt").write_text("two\n")
-            run("add", ".")
-            run("commit", "--quiet", "-m", "two")
-            head = run("rev-parse", "HEAD")
-            result, captured, _ = self.invoke(repo, GITHUB_EVENT_NAME="push",
-                                              BE_VALIDATION_HEAD=head, BE_VALIDATION_BASE="", BE_VALIDATION_PR="")
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(captured, {"base": parent, "head": head, "pr": ""})
-
-
-class AutomaticTriggerTests(unittest.TestCase):
-    def test_automatic_triggers_permissions_concurrency_and_no_secrets(self):
+class CombinedWorkflowTests(unittest.TestCase):
+    def test_manual_only_and_main_checkouts_are_isolated(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n", text)
-        self.assertNotRegex(text, r"(?m)^  push:")
-        self.assertNotIn("pull_request_target", text)
-        self.assertNotRegex(text, r"(?m)^  workflow_dispatch:")
-        self.assertIn("\npermissions:\n  contents: read\n", text)
-        self.assertIn("group: be-validation-${{ github.event.pull_request.number || github.ref }}", text)
-        self.assertIn("cancel-in-progress: true", text)
-        self.assertNotIn("secrets.", text)
+        self.assertRegex(text, r"(?m)^  workflow_dispatch:")
+        self.assertNotRegex(text, r"(?m)^  (?:push|pull_request|pull_request_target):")
         jobs = workflow_jobs(text)
         self.assertEqual(set(jobs), {"plan", "status-pending", "headless", "validation", "status-result"})
-        self.assertIn("!github.event.pull_request.draft", jobs["plan"])
-        publishers = {name for name, job in jobs.items() if "statuses: write" in job}
-        self.assertEqual(publishers, {"status-pending", "status-result"})
-        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", text), ["statuses", "statuses"])
-        self.assertEqual(text.count("uses: ./.github/workflows/be-headless.yml"), 1)
-        self.assertNotIn("admission", text)
+        self.assertIn("github.ref == 'refs/heads/main'", jobs["plan"])
+        self.assertIn("ref: ${{ github.sha }}", jobs["plan"])
+        self.assertIn("persist-credentials: false", jobs["plan"])
+        self.assertEqual({name for name, job in jobs.items() if "statuses: write" in job},
+                         {"status-pending", "status-result"})
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("write", jobs["headless"])
+        publisher = WORKFLOW.with_name("be-validation-status.yml").read_text(encoding="utf-8")
+        self.assertIn("ref: ${{ github.sha }}", publisher)
+        self.assertNotIn("ref: ${{ inputs.head }}", publisher)
+        self.assertIn("continue-on-error: true", publisher)
         headless = WORKFLOW.with_name("be-headless.yml").read_text(encoding="utf-8")
-        self.assertIn("\non:\n  workflow_call:\n", headless)
-        self.assertNotRegex(headless, r"(?m)^  (?:push|pull_request|pull_request_target|workflow_dispatch):")
-        self.assertNotIn("\nconcurrency:", headless)
+        for runner in ("ubuntu-24.04", "windows-2022", "macos-26"):
+            self.assertIn(runner, headless)
+        self.assertIn('git rev-parse HEAD', headless)
+        self.assertIn("git rev-parse 'HEAD^{tree}'", headless)
+        self.assertIn("persist-credentials: false", headless)
         self.assertNotIn("secrets.", headless)
-        self.assertIn("\npermissions:\n  contents: read\n", headless)
 
-    def test_status_publisher_only_uses_plan_outputs_and_candidate_tree(self):
-        caller = WORKFLOW.read_text(encoding="utf-8")
-        publish = WORKFLOW.with_name("be-validation-status.yml").read_text(encoding="utf-8")
-        self.assertIn("\n  status-pending:\n    needs: plan\n"
-                      "    if: ${{ github.event_name == 'pull_request' && needs.plan.result == 'success' }}\n", caller)
-        self.assertIn("\n  status-result:\n    needs: [plan, status-pending, validation]\n"
-                      "    if: ${{ always() && github.event_name == 'pull_request' && needs.plan.result == 'success' }}\n",
-                      caller)
-        for name, value in (("pr", "pr"), ("head", "head_sha"), ("base", "base_sha")):
-            self.assertEqual(caller.count(f"      {name}: ${{{{ needs.plan.outputs.{value} }}}}"), 2)
-        self.assertIn("      result: ${{ needs.validation.result }}", caller)
-        self.assertIn("      result: pending", caller)
-        self.assertIn("\non:\n  workflow_call:\n", publish)
-        self.assertNotRegex(publish, r"(?m)^  (?:push|pull_request|pull_request_target|workflow_dispatch):")
-        # The automatic model checks out the candidate head (the base tree
-        # may not contain the publisher yet); the script re-verifies the
-        # binding through the API and the status is display-only.
-        self.assertIn("ref: ${{ inputs.head }}", publish)
-        self.assertNotIn("ref: ${{ inputs.base }}", publish)
-        self.assertIn("persist-credentials: false", publish)
-        self.assertNotIn("admission", publish)
-        self.assertEqual(re.findall(r"(?m)^\s+([a-z-]+):\s*write\s*$", publish), ["statuses"])
-        self.assertIn("continue-on-error: true", publish)
+    def test_proof_is_after_verdict_and_binds_all_inputs(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        proof = ("Verified combined BE PR #${{ inputs.pr }} head ${{ inputs.head }} "
+                 "base ${{ inputs.base }} tree ${{ needs.plan.outputs.tree }}")
+        self.assertIn(proof, text)
+        self.assertGreater(text.index(proof), text.index("Require all planned validation lanes"))
 
-
-class VerdictTests(unittest.TestCase):
-    def verdict(self, **overrides):
+    def test_verdict_requires_planned_scope_and_candidate_binding(self):
         shell = step_shell("Require all planned validation lanes")
-        env = {
-            **os.environ, "GITHUB_EVENT_NAME": "pull_request",
-            "PLAN_RESULT": "success", "PLAN_SCOPE": "full",
-            "EXPECTED_PR": "35", "TESTED_PR": "35",
-            "EXPECTED_HEAD": HEAD, "TESTED_HEAD": HEAD,
-            "EXPECTED_BASE": BASE, "TESTED_BASE": BASE,
-            "HEADLESS": "success",
-            **overrides,
-        }
-        return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
-                              env=env, capture_output=True, text=True)
-
-    def test_proof_steps_bind_pr_and_push_heads_after_the_gate(self):
-        lines = WORKFLOW.read_text(encoding="utf-8").splitlines()
-        gate = "      - name: Require all planned validation lanes"
-        pr_proof = ("      - name: 'Verified BE PR #${{ needs.plan.outputs.pr }} head "
-                    "${{ needs.plan.outputs.head_sha }} base ${{ needs.plan.outputs.base_sha }}'")
-        push_proof = ("      - name: 'Verified BE push head ${{ needs.plan.outputs.head_sha }} "
-                      "base ${{ needs.plan.outputs.base_sha }}'")
-        self.assertIn(pr_proof, lines)
-        self.assertIn(push_proof, lines)
-        self.assertGreater(lines.index(pr_proof), lines.index(gate))
-        self.assertGreater(lines.index(push_proof), lines.index(gate))
-        self.assertEqual(lines[lines.index(pr_proof) + 1].strip(), "if: github.event_name == 'pull_request'")
-        self.assertEqual(lines[lines.index(push_proof) + 1].strip(), "if: github.event_name == 'push'")
-
-    def test_scope_result_pairs(self):
-        self.assertEqual(self.verdict().returncode, 0)
-        self.assertEqual(self.verdict(PLAN_SCOPE="docs", HEADLESS="skipped").returncode, 0)
-        push = self.verdict(GITHUB_EVENT_NAME="push", EXPECTED_PR="", TESTED_PR="", EXPECTED_BASE="")
-        self.assertEqual(push.returncode, 0, push.stdout + push.stderr)
-
-    def test_gate_refuses_incomplete_or_mismatched_evidence(self):
-        for override in (
-            {"PLAN_RESULT": "skipped"}, {"PLAN_RESULT": ""}, {"PLAN_SCOPE": ""}, {"PLAN_SCOPE": "partial"},
-            {"TESTED_HEAD": BASE}, {"EXPECTED_HEAD": BASE}, {"TESTED_HEAD": ""},
-            {"EXPECTED_PR": "34"}, {"TESTED_PR": ""}, {"TESTED_PR": "35\n"},
-            {"TESTED_BASE": HEAD}, {"EXPECTED_BASE": OTHER}, {"TESTED_BASE": ""},
-            {"PLAN_SCOPE": "docs"}, {"HEADLESS": "skipped"}, {"HEADLESS": "failure"},
-            {"HEADLESS": "cancelled"}, {"HEADLESS": ""}, {"HEADLESS": "neutral"},
-            {"GITHUB_EVENT_NAME": "push", "EXPECTED_HEAD": BASE},
+        default = {"PLAN_RESULT": "success", "PLAN_SCOPE": "full", "TESTED_REVISION": HEAD,
+                   "TESTED_TREE": BASE, "HEADLESS": "success"}
+        for overrides, expected in (
+            ({}, 0),
+            ({"PLAN_SCOPE": "docs", "HEADLESS": "skipped"}, 0),
+            ({"PLAN_RESULT": "skipped"}, 1),
+            ({"PLAN_SCOPE": "partial"}, 1),
+            ({"TESTED_REVISION": ""}, 1),
+            ({"TESTED_TREE": "bad"}, 1),
+            ({"HEADLESS": "skipped"}, 1),
+            ({"HEADLESS": "failure"}, 1),
+            ({"PLAN_SCOPE": "docs"}, 1),
         ):
-            with self.subTest(override=override):
-                self.assertNotEqual(self.verdict(**override).returncode, 0)
+            with self.subTest(overrides=overrides):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", shell],
+                                        env={**os.environ, **default, **overrides},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
 
 
 if __name__ == "__main__":

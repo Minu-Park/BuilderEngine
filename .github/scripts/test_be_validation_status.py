@@ -16,7 +16,7 @@ PR = {
     "base": {"sha": BASE, "ref": "main", "repo": {"full_name": flow.REPO}},
 }
 ENV = {
-    "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "pull_request",
+    "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
     "GITHUB_RUN_ATTEMPT": "1",
     "GITHUB_REPOSITORY": flow.REPO, "GITHUB_RUN_ID": "121",
     "BE_STATUS_PR": "42", "BE_STATUS_HEAD": HEAD, "BE_STATUS_BASE": BASE,
@@ -24,8 +24,8 @@ ENV = {
 }
 RUN = {
     "id": 121, "run_attempt": 1, "workflow_id": 8, "run_number": 11,
-    "head_sha": HEAD, "head_branch": "topic", "path": flow.WORKFLOW,
-    "event": "pull_request", "display_title": "Example change",
+    "head_sha": BASE, "head_branch": "main", "path": flow.WORKFLOW,
+    "event": "workflow_dispatch", "display_title": f"BE validation PR #42 head {HEAD} base {BASE}",
     "created_at": "2026-12-18T01:03:20Z",
     "repository": {"full_name": flow.REPO}, "head_repository": {"full_name": flow.REPO},
 }
@@ -59,9 +59,9 @@ class StatusTests(unittest.TestCase):
             return self.run
         if path == "actions/workflows/8/runs":
             self.assertTrue(pages)
-            self.assertIn(f"head_sha={HEAD}", query)
-            self.assertIn("event=pull_request", query)
-            self.assertIn("branch=topic", query)
+            self.assertIn(f"head_sha={BASE}", query)
+            self.assertIn("event=workflow_dispatch", query)
+            self.assertIn("branch=main", query)
             self.assertIn("created=>=2026-12-18T01:03:20+00:00", query)
             if self.ordering_error:
                 raise flow.Refused(self.ordering_error)
@@ -100,7 +100,7 @@ class StatusTests(unittest.TestCase):
 
     def test_bad_event_attempt_and_unbound_values_make_no_post(self):
         for key, val in (
-            ("GITHUB_ACTIONS", "false"), ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_ACTIONS", "false"), ("GITHUB_EVENT_NAME", "pull_request"),
             ("GITHUB_RUN_ATTEMPT", ""), ("GITHUB_RUN_ATTEMPT", "0"),
             ("GITHUB_REPOSITORY", "someone/BuilderEngine"), ("GITHUB_RUN_ID", ".."),
             ("BE_STATUS_PR", "0042"), ("BE_STATUS_HEAD", "not-a-sha"),
@@ -114,7 +114,7 @@ class StatusTests(unittest.TestCase):
     def test_run_must_be_exact_registration_not_another_workflow_attempt_or_pr(self):
         for key, val in (
             ("id", 122), ("run_attempt", 2), ("workflow_id", 3), ("path", "other.yml"),
-            ("head_branch", "main"), ("head_sha", BASE), ("event", "push"),
+            ("head_branch", "topic"), ("head_sha", HEAD), ("event", "push"),
             ("head_repository", {"full_name": "someone/BuilderEngine"}),
         ):
             with self.subTest(key=key), self.assertRaises(flow.Refused):
