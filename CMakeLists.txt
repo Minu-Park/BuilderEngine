@@ -72,6 +72,31 @@ if(MSVC)
     target_compile_options(builder_engine_script PRIVATE /utf-8)
 endif()
 
+# --- Script runtime: Qt-free generated-library loader/invocation -----------
+# Links only Contracts, Threads and the platform loader (${CMAKE_DL_LIBS}).
+# Isolation and transport stay with the host (see docs/architecture.md).
+add_library(builder_engine_runtime OBJECT
+    src/engine/runtime/runtime.cpp
+    src/engine/runtime/library_loader.cpp)
+target_include_directories(builder_engine_runtime PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/engine)
+target_link_libraries(builder_engine_runtime
+    PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
+if(MSVC)
+    target_compile_options(builder_engine_runtime PRIVATE /utf-8)
+endif()
+
+add_library(BuilderEngineRuntime STATIC
+    $<TARGET_OBJECTS:builder_engine_runtime>)
+add_library(BuilderEngine::Runtime ALIAS BuilderEngineRuntime)
+set_target_properties(BuilderEngineRuntime PROPERTIES EXPORT_NAME Runtime OUTPUT_NAME BuilderEngineRuntime)
+target_include_directories(BuilderEngineRuntime PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_link_libraries(BuilderEngineRuntime
+    PUBLIC BuilderEngineContracts Threads::Threads ${CMAKE_DL_LIBS})
+
 # --- Private platform layer: Qt Core behind std-only internal headers -------
 add_library(builder_engine_platform OBJECT
     src/engine/platform/process.cpp
@@ -98,15 +123,19 @@ set_target_properties(BuilderEngineEngine PROPERTIES EXPORT_NAME Engine OUTPUT_N
 target_include_directories(BuilderEngineEngine PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-# Qt Core is a link-only dependency of the static archive; it never appears
-# in the public include path.
+# The runtime objects live only in BuilderEngine::Runtime; Engine links
+# that target PUBLIC so Engine consumers also get the runtime without a
+# second copy of its objects. Qt Core is a link-only dependency of the
+# static archive; it never appears in the public include path.
 target_link_libraries(BuilderEngineEngine
-    PUBLIC BuilderEngineContracts
+    PUBLIC BuilderEngineContracts BuilderEngineRuntime
     PRIVATE Qt6::Core Threads::Threads)
 
 builder_engine_forbid(BuilderEngineContracts ALL)
 builder_engine_forbid(builder_engine_document ALL)
 builder_engine_forbid(builder_engine_script ALL)
+builder_engine_forbid(builder_engine_runtime ALL)
+builder_engine_forbid(BuilderEngineRuntime ALL)
 builder_engine_forbid(BuilderEngineEngine GUI)
 
 # --- BuilderEngine::Editor: Qt Quick presentation (optional) ---------------
@@ -118,7 +147,7 @@ if(BUILDER_ENGINE_BUILD_EDITOR)
 endif()
 
 # --- Install / export (relocatable) -----------------------------------------
-install(TARGETS BuilderEngineContracts BuilderEngineEngine
+install(TARGETS BuilderEngineContracts BuilderEngineEngine BuilderEngineRuntime
     EXPORT BuilderEngineTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
