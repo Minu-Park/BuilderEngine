@@ -443,6 +443,52 @@ private slots:
         QCOMPARE(v.cursor(), 9); // start of script line 2 ("// first\n" is 9 units)
     }
 
+    void hostSetParametersPresentsWithoutRequests() {
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QSignalSpy changed(v.model.get(), &ScriptEditorModel::parametersChanged);
+        QSignalSpy requested(v.model.get(), &ScriptEditorModel::parameterValueRequested);
+        builder::script::Parameter gain;
+        gain.varName = "gain";
+        gain.displayName = "Gain";
+        gain.minValue = 0.0;
+        gain.maxValue = 10.0;
+        gain.defaultValue = 5.0;
+        builder::script::Parameter flag;
+        flag.varName = "flag";
+        flag.displayName = "Flag";
+        flag.isBool = true;
+        flag.defaultValue = 1.0;
+
+        // Defaults when no values are given.
+        v.model->setParameters({gain, flag});
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(v.model->parameters().size(), 2);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 5.0);
+        QCOMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 1.0);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("gain"));
+
+        // Host values, clamped like setParameterValue; bools snap to 0/1.
+        v.model->setParameters({gain, flag}, {42.0, 0.2});
+        QCOMPARE(changed.count(), 2);
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 10.0);
+        QCOMPARE(v.model->parameters().at(1).toMap().value(QStringLiteral("value")).toDouble(), 0.0);
+
+        // A value list of the wrong length falls back to the defaults.
+        v.model->setParameters({gain, flag}, {3.0});
+        QCOMPARE(v.model->parameters().at(0).toMap().value(QStringLiteral("value")).toDouble(), 5.0);
+
+        // Host presentation never asks the host to apply a value.
+        QCOMPARE(requested.count(), 0);
+        // A user edit still does.
+        v.model->setParameterValue(0, 7.0);
+        QCOMPARE(requested.count(), 1);
+
+        v.model->setParameters({});
+        QVERIFY(v.model->parameters().isEmpty());
+    }
+
     void setParameterValueClamping() {
         auto environment = detectEnvironment();
         if (!environment) {

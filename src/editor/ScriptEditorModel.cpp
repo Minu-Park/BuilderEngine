@@ -356,6 +356,32 @@ void ScriptEditorModel::setParameterValue(int index, double value) {
     emit parameterValueRequested(index, clamped);
 }
 
+void ScriptEditorModel::setParameters(const std::vector<builder::script::Parameter>& definitions,
+                                      const std::vector<double>& values) {
+    const bool useValues = values.size() == definitions.size();
+    QVariantList params;
+    params.reserve(int(definitions.size()));
+    for (std::size_t i = 0; i < definitions.size(); ++i) {
+        const builder::script::Parameter& parameter = definitions[i];
+        double value = useValues ? values[i] : parameter.defaultValue;
+        if (parameter.isBool) {
+            value = value >= 0.5 ? 1.0 : 0.0;
+        } else if (parameter.minValue <= parameter.maxValue) {
+            value = std::clamp(value, parameter.minValue, parameter.maxValue);
+        }
+        params.push_back(QVariantMap{
+            {QStringLiteral("name"), QString::fromUtf8(parameter.varName)},
+            {QStringLiteral("displayName"), QString::fromUtf8(parameter.displayName)},
+            {QStringLiteral("isBool"), parameter.isBool},
+            {QStringLiteral("minimum"), parameter.minValue},
+            {QStringLiteral("maximum"), parameter.maxValue},
+            {QStringLiteral("decimals"), parameter.decimals},
+            {QStringLiteral("value"), value}});
+    }
+    parameters_ = std::move(params);
+    emit parametersChanged();
+}
+
 void ScriptEditorModel::attachCurrent() {
     const std::string current = workspace_.currentId();
     const bool changed = current != attachedId_;
@@ -449,20 +475,7 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
             // untouched.
             const auto marked = workspace_.markBuildSucceeded(documentId, pending->storeRevision);
             if (marked.isOk() && workspace_.currentId() == documentId) {
-                QVariantList params;
-                for (const builder::script::Parameter& parameter :
-                     builder::script::parseParameters(pending->source)) {
-                    params.push_back(QVariantMap{
-                        {QStringLiteral("name"), QString::fromUtf8(parameter.varName)},
-                        {QStringLiteral("displayName"), QString::fromUtf8(parameter.displayName)},
-                        {QStringLiteral("isBool"), parameter.isBool},
-                        {QStringLiteral("minimum"), parameter.minValue},
-                        {QStringLiteral("maximum"), parameter.maxValue},
-                        {QStringLiteral("decimals"), parameter.decimals},
-                        {QStringLiteral("value"), parameter.defaultValue}});
-                }
-                parameters_ = std::move(params);
-                emit parametersChanged();
+                setParameters(builder::script::parseParameters(pending->source));
             }
         } else if (result.status == builder::contracts::BuildStatus::Failed
                    || result.status == builder::contracts::BuildStatus::TimedOut
