@@ -490,16 +490,18 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
     }
     console_->append(std::move(lines));
 
-    // Always report the actual result to the host, but an earlier compiler
-    // configuration must not update the current model's build state or diagnostics.
-    if (matches && exists &&
-        buildConfiguration(buildClient_->environment()) == std::optional{result.environment}) {
+    // Report the actual result to the host, but apply its presentation only
+    // while this is still the live compiler configuration.
+    const auto matchesEnvironment = [&] {
+        return buildConfiguration(buildClient_->environment()) == std::optional{result.environment};
+    };
+    if (matches && exists && matchesEnvironment()) {
         if (result.status == builder::contracts::BuildStatus::Succeeded) {
-            // The workspace refuses a stale store revision, so an edit
-            // during the build keeps the document dirty and its parameters
-            // untouched.
+            // The workspace refuses a stale revision and notifies synchronously
+            // on success. A slot can make the result stale before it returns.
             const auto marked = workspace_.markBuildSucceeded(documentId, pending->storeRevision);
-            if (marked.isOk() && workspace_.currentId() == documentId) {
+            if (marked.isOk() && !marked.value().dirtySinceBuild && workspace_.currentId() == documentId
+                && matchesEnvironment()) {
                 setParameters(builder::script::parseParameters(pending->source));
             }
         } else if (result.status == builder::contracts::BuildStatus::Failed
@@ -507,7 +509,8 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
                    || result.status == builder::contracts::BuildStatus::ToolchainUnavailable) {
             workspace_.requireBuild(documentId);
         }
-        if (bridge_) {
+        // Workspace and parameter presentation signals can both change the environment.
+        if (bridge_ && matchesEnvironment()) {
             if (builder::engine::Document* native = workspace_.document(documentId)) {
                 bridge_->applyBuildDiagnostics(*native, result.document.revision, result.diagnostics);
             }

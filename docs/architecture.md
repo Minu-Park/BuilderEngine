@@ -680,7 +680,9 @@ and fill `parameters` from the built source. A changed compiler configuration
 makes the current document buildable again; reapplying the same configuration
 does not. A result from an earlier configuration still reaches the host and
 console, but does not update the current model's build state, diagnostics, or
-parameters. Console lines reference their build's document for click-to-source
+parameters. Since workspace and presentation notifications are synchronous,
+the editor also checks the live configuration again before applying parameters
+or diagnostics. Console lines reference their build's document for click-to-source
 (`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.

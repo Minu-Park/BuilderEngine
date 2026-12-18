@@ -329,6 +329,82 @@ private slots:
         QCOMPARE(v.model->parameters().size(), 1);
     }
 
+    void reentrantEnvironmentChangeDuringBuildCompletion_data() {
+        QTest::addColumn<bool>("switchWhenParametersPresented");
+        QTest::newRow("build-state-signal") << false;
+        QTest::newRow("parameters-signal") << true;
+    }
+
+    void reentrantEnvironmentChangeDuringBuildCompletion() {
+        QFETCH(bool, switchWhenParametersPresented);
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(std::string(kValidSource) + "#warning \"reentrant build probe\"\n"));
+
+        auto changed = *environment;
+        changed.build.extraIncludeDirs.push_back(v.scratchParent.path().toStdString());
+        const auto oldId = builder::script::configurationId(*environment);
+        const auto newId = builder::script::configurationId(changed);
+        QVERIFY(!(oldId == newId));
+
+        bool switched = false;
+        int finishes = 0;
+        const auto switchDuringDelivery = [&] {
+            if (switched || v.model->building() || v.currentState().dirtySinceBuild) {
+                return;
+            }
+            switched = true;
+            v.model->setEnvironment(changed);
+            if (!switchWhenParametersPresented) {
+                // A host may install its own presentation for the new state.
+                v.model->setParameters(builder::script::parseParameters("int hostGain = 9; // @interactive\n"));
+            }
+        };
+        QObject::connect(v.model.get(), switchWhenParametersPresented ? &ScriptEditorModel::parametersChanged
+                                                                      : &ScriptEditorModel::buildStateChanged,
+                         v.model.get(), switchDuringDelivery, Qt::DirectConnection);
+        QObject::connect(v.model.get(), &ScriptEditorModel::buildFinished, v.model.get(),
+                         [&](const builder::contracts::BuildResult&) { ++finishes; });
+
+        BuildWatcher oldBuild;
+        oldBuild.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(oldBuild.wait(), "original compiler did not finish");
+        QVERIFY(switched);
+        QCOMPARE(finishes, 1);
+        QCOMPARE(oldBuild.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(oldBuild.result.environment == oldId);
+        QVERIFY(!oldBuild.result.diagnostics.empty()); // a real warning also reached the host
+        QVERIFY(v.currentState().dirtySinceBuild && v.model->canBuild());
+        QCOMPARE(v.model->parameters().size(), 1);
+        QCOMPARE(v.model->parameters().first().toMap().value(QStringLiteral("name")).toString(),
+                 switchWhenParametersPresented ? QStringLiteral("gain") : QStringLiteral("hostGain"));
+        QCOMPARE(v.bridge->diagnosticCount(), 0);
+        bool retainedSummary = false;
+        for (const auto& line : v.model->consoleLines()) {
+            retainedSummary |= line.toMap().value(QStringLiteral("text")).toString()
+                == QStringLiteral("Compilation finished.");
+        }
+        QVERIFY(retainedSummary);
+
+        BuildWatcher newBuild;
+        newBuild.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(newBuild.wait(), "current compiler did not finish");
+        QCOMPARE(finishes, 2);
+        QCOMPARE(newBuild.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(newBuild.result.environment == newId);
+        QVERIFY(!v.currentState().dirtySinceBuild);
+        QCOMPARE(v.model->parameters().size(), 1);
+        QCOMPARE(v.model->parameters().first().toMap().value(QStringLiteral("name")).toString(), QStringLiteral("gain"));
+        QVERIFY(v.bridge->diagnosticCount() > 0);
+    }
+
     void cancelYieldsCancelled() {
         auto environment = detectEnvironment();
         if (!environment) {
