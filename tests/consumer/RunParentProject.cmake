@@ -8,6 +8,40 @@ set(src "${WORK}/src")
 set(build "${WORK}/build")
 file(MAKE_DIRECTORY "${src}")
 
+# Source archives embedded in an unrelated Git project must not inherit that
+# project's commit SHA. A linked worktree has a .git file, not a directory.
+find_program(_be_test_git NAMES git REQUIRED)
+set(_be_fixture "${WORK}/parent-repo")
+set(_be_archive "${_be_fixture}/vendor/BuilderEngine")
+set(_be_worktree "${WORK}/linked-worktree")
+file(MAKE_DIRECTORY "${_be_archive}")
+function(_be_fixture_git)
+    execute_process(COMMAND "${_be_test_git}" -C "${_be_fixture}" ${ARGV}
+        COMMAND_ERROR_IS_FATAL ANY OUTPUT_QUIET)
+endfunction()
+_be_fixture_git(init -q)
+_be_fixture_git(-c user.name=Fixture -c user.email=fixture@example.invalid
+    -c commit.gpgSign=false commit -q --allow-empty -m fixture)
+_be_fixture_git(worktree add -qd "${_be_worktree}")
+execute_process(COMMAND "${_be_test_git}" -C "${_be_fixture}" rev-parse HEAD
+    OUTPUT_VARIABLE _be_fixture_sha OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
+string(SUBSTRING "${_be_fixture_sha}" 0 12 _be_fixture_sha)
+file(WRITE "${WORK}/identity.in" "@BUILDER_ENGINE_BUILD_IDENTITY@")
+function(_be_expect_identity source expected)
+    execute_process(COMMAND "${CMAKE_COMMAND}" "-DSOURCE_DIR=${source}" -DVERSION=0.1.2
+        "-DTEMPLATE=${WORK}/identity.in" "-DOUTPUT=${WORK}/identity.txt"
+        "-DGIT_EXECUTABLE=${_be_test_git}" -P "${BE_SOURCE}/cmake/BuilderEngineVersion.cmake"
+        COMMAND_ERROR_IS_FATAL ANY)
+    file(READ "${WORK}/identity.txt" actual)
+    string(STRIP "${actual}" actual)
+    if(NOT actual STREQUAL expected)
+        message(FATAL_ERROR "Build identity for ${source}: got '${actual}', expected '${expected}'")
+    endif()
+endfunction()
+_be_expect_identity("${_be_archive}" "0.1.2")
+_be_expect_identity("${_be_fixture}" "0.1.2+g${_be_fixture_sha}")
+_be_expect_identity("${_be_worktree}" "0.1.2+g${_be_fixture_sha}")
+
 set(parent_cmake [=[
 cmake_minimum_required(VERSION 3.21)
 project(BuilderEngineParentCheck LANGUAGES CXX)
