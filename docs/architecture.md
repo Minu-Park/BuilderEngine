@@ -677,8 +677,9 @@ row removals for trimming, never a reset per line),
 confirm success through the revision-checked `markBuildSucceeded`, require
 a rebuild after failures, apply build diagnostics at the built revision,
 and fill `parameters` from the built source. A changed compiler configuration
-makes the current document buildable again; reapplying the same configuration
-does not. A result from an earlier configuration still reaches the host and
+makes all previously built open documents buildable again; reapplying the
+same configuration does not invalidate their builds. A result started before
+a configuration change still reaches the host and
 console, but does not update the current model's build state, diagnostics, or
 parameters. Since workspace and presentation notifications are synchronous,
 the editor also checks the live configuration again before applying parameters

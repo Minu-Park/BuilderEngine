@@ -199,6 +199,7 @@ private:
         std::string documentId;
         builder::contracts::DocumentVersion version;
         std::uint64_t storeRevision = 0;
+        std::uint64_t environmentGeneration = 0;
         std::string source;
     };
 
@@ -215,6 +216,7 @@ private:
     QMetaObject::Connection bridgeEditedConnection_;
     std::string attachedId_;
     std::optional<PendingBuild> pending_;
+    std::uint64_t environmentGeneration_ = 0;
     std::string scratchRoot_;
     BuildAdmission buildAdmission_;
     bool admitting_ = false;

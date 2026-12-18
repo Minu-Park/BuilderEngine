@@ -279,8 +279,23 @@ private slots:
         QCOMPARE(first.result.status, builder::contracts::BuildStatus::Succeeded);
         QVERIFY(!v.model->canBuild());
 
+        v.model->newScript();
+        QCOMPARE(v.model->currentIndex(), 1);
+        QVERIFY(v.setCurrentSource(kValidSource));
+        BuildWatcher second;
+        second.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(second.wait(), "second tab build did not finish");
+        QCOMPARE(second.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(!v.model->canBuild());
+
         v.model->setEnvironment(*environment);
         QVERIFY(!v.model->canBuild()); // reapplying the same configuration is a no-op
+
+        const auto beforeChange = v.model->workspace().documents();
+        QCOMPARE(beforeChange.size(), std::size_t{2});
+        QVERIFY(!beforeChange[0].dirtySinceBuild);
+        QVERIFY(!beforeChange[1].dirtySinceBuild);
 
         auto changed = *environment;
         changed.build.extraIncludeDirs.push_back(v.scratchParent.path().toStdString());
@@ -289,9 +304,28 @@ private slots:
         v.model->setEnvironment(changed);
         QVERIFY(v.currentState().dirtySinceBuild);
         QVERIFY(v.model->canBuild());
+        const auto invalidated = v.model->workspace().documents();
+        QVERIFY(invalidated[0].dirtySinceBuild);
+        QVERIFY(invalidated[1].dirtySinceBuild);
+        v.model->select(0);
+        QVERIFY(v.currentState().dirtySinceBuild);
+        QVERIFY(v.model->canBuild());
+        BuildWatcher rebuilt;
+        rebuilt.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(rebuilt.wait(), "inactive tab did not rebuild");
+        QCOMPARE(rebuilt.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(!v.model->canBuild());
+    }
+
+    void oldEnvironmentBuildDoesNotMarkCurrentConfigurationBuilt_data() {
+        QTest::addColumn<bool>("restoreOriginalConfiguration");
+        QTest::newRow("different-configuration") << false;
+        QTest::newRow("restore-original-configuration") << true;
     }
 
     void oldEnvironmentBuildDoesNotMarkCurrentConfigurationBuilt() {
+        QFETCH(bool, restoreOriginalConfiguration);
         auto environment = detectEnvironment();
         if (!environment) {
             QSKIP("no usable compiler toolchain detected");
@@ -312,6 +346,7 @@ private slots:
         v.model->build(); // BuildClient snapshots the original configuration here.
         QVERIFY(v.model->building());
         v.model->setEnvironment(changed);
+        if (restoreOriginalConfiguration) v.model->setEnvironment(*environment);
         QVERIFY2(oldBuild.wait(), "old-configuration build did not finish");
         QCOMPARE(oldBuild.result.status, builder::contracts::BuildStatus::Succeeded);
         QVERIFY(oldBuild.result.environment == oldId);
@@ -324,7 +359,7 @@ private slots:
         v.model->build();
         QVERIFY2(newBuild.wait(), "new-configuration build did not finish");
         QCOMPARE(newBuild.result.status, builder::contracts::BuildStatus::Succeeded);
-        QVERIFY(newBuild.result.environment == newId);
+        QVERIFY(newBuild.result.environment == (restoreOriginalConfiguration ? oldId : newId));
         QVERIFY(!v.currentState().dirtySinceBuild);
         QCOMPARE(v.model->parameters().size(), 1);
     }

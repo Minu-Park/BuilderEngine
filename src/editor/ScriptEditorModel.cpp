@@ -109,15 +109,11 @@ void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
 void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
     const bool configurationChanged =
         !(buildConfiguration(buildClient_->environment()) == buildConfiguration(environment));
+    if (configurationChanged) ++environmentGeneration_;
     buildClient_->setEnvironment(std::move(environment));
-    if (configurationChanged) {
-        const std::string documentId = workspace_.currentId();
-        const auto state = workspace_.describe(documentId);
-        if (state.isOk() && !state.value().dirtySinceBuild) {
-            // The workspace's change handler also publishes buildStateChanged.
-            workspace_.requireBuild(documentId);
-            return;
-        }
+    if (configurationChanged && workspace_.requireBuildForAll()) {
+        // The workspace's single change notification also publishes buildStateChanged.
+        return;
     }
     emit buildStateChanged();
 }
@@ -356,6 +352,7 @@ void ScriptEditorModel::build() {
     request.source = pending.source;
     request.scratchDir = scratchRoot_ + "/" + std::to_string(pending.id.value);
 
+    pending.environmentGeneration = environmentGeneration_;
     pending_ = pending;
     if (!buildClient_->start(std::move(request))) {
         pending_.reset();
@@ -529,7 +526,8 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
     // Report the actual result to the host, but apply its presentation only
     // while this is still the live compiler configuration.
     const auto matchesEnvironment = [&] {
-        return buildConfiguration(buildClient_->environment()) == std::optional{result.environment};
+        return pending->environmentGeneration == environmentGeneration_
+            && buildConfiguration(buildClient_->environment()) == std::optional{result.environment};
     };
     if (matches && exists && matchesEnvironment()) {
         if (result.status == builder::contracts::BuildStatus::Succeeded) {
