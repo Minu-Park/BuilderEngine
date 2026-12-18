@@ -555,6 +555,47 @@ private slots:
         QVERIFY(QDir(scratch + QStringLiteral("/1")).exists());
     }
 
+    void buildAdmissionIgnoresNestedBuildAndReadsDocumentAfter() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        v.model->setEnvironment(*environment);
+        v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
+        auto& workspace = v.model->workspace();
+        const std::string first = workspace.currentId();
+        QVERIFY(workspace.replaceText(first, "auto img = get().image();\n").isOk());
+        QCoreApplication::processEvents();
+        QVERIFY(v.model->canBuild());
+
+        // The callback requests a nested build and switches to a new
+        // document, as a host prompting under a modal loop might.
+        int consulted = 0;
+        v.model->setBuildAdmission([&] {
+            ++consulted;
+            v.model->build();
+            v.model->newScript();
+            return std::string();
+        });
+        BuildWatcher watcher;
+        watcher.watch(v.model.get());
+        v.model->build();
+        QCOMPARE(consulted, 1);
+        const std::string selected = workspace.currentId();
+        QVERIFY(selected != first);
+        const builder::engine::Document* native = workspace.document(selected);
+        QVERIFY(native != nullptr);
+        QVERIFY2(watcher.wait(), "build did not finish");
+        // Exactly one build ran, for the document selected after the
+        // callback, at its current version.
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QVERIFY(watcher.result.document == native->version());
+    }
+
     void setParameterValueClamping() {
         auto environment = detectEnvironment();
         if (!environment) {

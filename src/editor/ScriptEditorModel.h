@@ -96,10 +96,13 @@ public:
     // to a directory under the system temporary directory.
     void setScratchRoot(std::string root);
     // Host admission for editor builds, consulted by build() after its
-    // canBuild checks and before any build side effect (no BuildClient
-    // start, no scratch directory, no build id). It returns an empty string
-    // to admit, or a refusal message, which is appended to the console as
-    // an error. Unset admits every build.
+    // canBuild check and before any build state is read or any side effect
+    // (no BuildClient start, no scratch directory, no build id). It returns
+    // an empty string to admit, or a refusal message, which is appended to
+    // the console as an error. While it runs, build() requests are ignored;
+    // after it admits, build() rechecks canBuild and reads the current
+    // document afresh, so changes made during the callback are honored.
+    // Unset admits every build.
     using BuildAdmission = std::function<std::string()>;
     void setBuildAdmission(BuildAdmission admission);
 
@@ -212,6 +215,7 @@ private:
     std::optional<PendingBuild> pending_;
     std::string scratchRoot_;
     BuildAdmission buildAdmission_;
+    bool admitting_ = false;
     std::uint64_t nextBuildId_ = 1;
     bool loaded_ = false;
     QVariantList parameters_;

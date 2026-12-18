@@ -268,8 +268,24 @@ QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
 }
 
 void ScriptEditorModel::build() {
-    if (!canBuild()) {
+    if (!canBuild() || admitting_) {
         return;
+    }
+    if (buildAdmission_) {
+        // The host decides before any build state is read or taken. A build
+        // requested from inside the callback (e.g. under a modal prompt) is
+        // ignored, and everything below is read only after it returns, so
+        // a document or environment change made meanwhile is honored.
+        admitting_ = true;
+        std::string refusal = buildAdmission_();
+        admitting_ = false;
+        if (!refusal.empty()) {
+            appendConsole(QString::fromStdString(refusal), QStringLiteral("error"), 0, workspace_.currentId());
+            return;
+        }
+        if (!canBuild()) {
+            return;
+        }
     }
     const std::string current = workspace_.currentId();
     builder::engine::Document* native = workspace_.document(current);
@@ -279,13 +295,6 @@ void ScriptEditorModel::build() {
     const auto described = workspace_.describe(current);
     if (described.isErr()) {
         return;
-    }
-    if (buildAdmission_) {
-        const std::string refusal = buildAdmission_();
-        if (!refusal.empty()) {
-            appendConsole(QString::fromStdString(refusal), QStringLiteral("error"), 0, current);
-            return;
-        }
     }
     PendingBuild pending;
     pending.id = builder::contracts::BuildId{nextBuildId_};
