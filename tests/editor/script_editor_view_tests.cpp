@@ -26,6 +26,7 @@
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtTest>
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <optional>
@@ -357,6 +358,110 @@ private slots:
         v.activateTab(QStringLiteral("code"));
         QCOMPARE(pages->property("currentIndex").toInt(), 0);
         QVERIFY(codePage->property("visible").toBool());
+    }
+
+    void editorFrameRadiusInsetAndCorners() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
+        QQuickItem* tabs = findItem(v.root, "ProcessingViewTabs");
+        QQuickItem* pages = findItem(v.root, "ProcessingViewPages");
+        QQuickItem* statusBar = findItem(v.root, "EditorStatusBar");
+        QVERIFY(frame && tabs && pages && statusBar && v.codeEditor);
+
+        QObject* theme = v.root->property("theme").value<QObject*>();
+        QVERIFY(theme);
+        const QVariantMap metrics = theme->property("metrics").toMap();
+        const double radiusToken = metrics.value(QStringLiteral("CONTROL_RADIUS")).toDouble();
+        const double borderToken = metrics.value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+        // Native parity: the QSS ProcessingEditorSurface literal is 8px, and
+        // CONTROL_RADIUS is the 8px token (TREE_FRAME_RADIUS is 10px).
+        QCOMPARE(radiusToken, 8.0);
+        QCOMPARE(frame->property("radius").toDouble(), radiusToken);
+
+        // The content inset clears the inner corner arc at its 45-degree
+        // point, at least the border width (4 DIP at the factory tokens).
+        const double expectedInset = std::max(
+            borderToken, std::ceil(radiusToken - (radiusToken - borderToken) / std::sqrt(2.0)));
+        const QPointF tabsInFrame = tabs->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(tabsInFrame.x(), expectedInset);
+        QCOMPARE(tabsInFrame.y(), expectedInset);
+        const QPointF editorInFrame = v.codeEditor->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(editorInFrame.x(), expectedInset);
+        QVERIFY(editorInFrame.y() > expectedInset); // below tabs, rule and file row
+        QCOMPARE(editorInFrame.x() + v.codeEditor->width(), frame->width() - expectedInset);
+        const QPointF statusInFrame = statusBar->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(statusInFrame.x(), expectedInset);
+        // The page stack fills the inset content area; the status bar sits
+        // one SplitView handle above its bottom edge.
+        const QPointF pagesInFrame = pages->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(pagesInFrame.x(), expectedInset);
+        QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInset);
+        QVERIFY(statusInFrame.y() + statusBar->height() <= frame->height() - expectedInset);
+        QVERIFY(statusInFrame.y() + statusBar->height() > frame->height() - expectedInset - 20);
+
+        // Sentinel backdrop: recolour only the view background rectangle, so
+        // any child painting over a frame corner shows against the backdrop
+        // that should show through outside the rounded frame. Sampling is
+        // scale-aware, so the same checks run at 1x and at 2x (the hidpi
+        // ctest entry sets QT_SCALE_FACTOR=2 before QApplication).
+        QQuickItem* backdrop = nullptr;
+        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
+        QVERIFY(rootItem);
+        for (QQuickItem* child : rootItem->childItems()) {
+            if (QLatin1String(child->metaObject()->className()) == QLatin1String("QQuickRectangle")
+                && child->width() == rootItem->width() && child->height() == rootItem->height()) {
+                backdrop = child;
+                break;
+            }
+        }
+        QVERIFY2(backdrop, "view background rectangle not found");
+        const QColor sentinel(QStringLiteral("#ff00ff"));
+        backdrop->setProperty("color", sentinel);
+        QCoreApplication::processEvents();
+
+        const auto nearSentinel = [&sentinel](const QColor& color) {
+            return color.isValid() && std::abs(color.red() - sentinel.red()) < 32
+                && std::abs(color.green() - sentinel.green()) < 32
+                && std::abs(color.blue() - sentinel.blue()) < 32;
+        };
+        bool cornersClean = false;
+        bool contentPainted = false;
+        bool grabbed = false;
+        for (int attempt = 0; attempt < 50 && !(cornersClean && contentPainted); ++attempt) {
+            QTest::qWait(50);
+            const QImage image = v.view->grabWindow();
+            if (image.isNull() || v.view->width() <= 0) {
+                continue;
+            }
+            grabbed = true;
+            const double scale = double(image.width()) / double(v.view->width());
+            const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
+            const int fx = qRound(frameOrigin.x() * scale);
+            const int fy = qRound(frameOrigin.y() * scale);
+            const int fw = qRound(frame->width() * scale);
+            const int fh = qRound(frame->height() * scale);
+            if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
+                || fy + fh > image.height()) {
+                continue;
+            }
+            cornersClean = nearSentinel(image.pixelColor(fx, fy))
+                && nearSentinel(image.pixelColor(fx + fw - 1, fy))
+                && nearSentinel(image.pixelColor(fx, fy + fh - 1))
+                && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1));
+            const QPointF contentPoint = v.codeEditor->mapToScene(
+                QPointF(v.codeEditor->width() - 5, v.codeEditor->height() - 5));
+            const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
+            const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
+            contentPainted = !nearSentinel(image.pixelColor(cx, cy));
+        }
+        if (!grabbed) {
+            // Same policy as renderScreenshot(): an empty offscreen readback
+            // skips only the pixel checks; the layout asserts above still ran.
+            QSKIP("offscreen grabWindow returned no image");
+        }
+        QVERIFY2(contentPainted, "code surface never painted over the sentinel backdrop");
+        QVERIFY2(cornersClean, "child content paints over a frame corner");
     }
 
     void statusBarCaretSaveAndClangd() {
