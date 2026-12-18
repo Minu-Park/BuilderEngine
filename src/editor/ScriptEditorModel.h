@@ -3,6 +3,7 @@
 #include "ScriptConsoleModel.h"
 #include "builder/contracts/build.hpp"
 #include "builder/script/build.hpp"
+#include "builder/script/language.hpp"
 #include "builder/script/workspace.hpp"
 
 #include <QObject>
@@ -135,6 +136,16 @@ public:
     // to 0/1) and emits parameterValueRequested; the host applies it to
     // the runtime in Stage 2.
     Q_INVOKABLE void setParameterValue(int index, double value);
+    // Host presentation of a parameter set the host owns, for example the
+    // parameters of the build it installed through another path (an API
+    // build) or values it changed itself. Replaces `parameters` with
+    // `definitions`, each value taken from `values` at the same index when
+    // `values` has one entry per definition (clamped like setParameterValue)
+    // and from the definition's default otherwise. Emits parametersChanged
+    // only, never parameterValueRequested. A later successful build of the
+    // current document or a document switch replaces the set again.
+    void setParameters(const std::vector<builder::script::Parameter>& definitions,
+                       const std::vector<double>& values = {});
     // Host requests (dialogs and execution belong to the host).
     Q_INVOKABLE void requestOpen() { emit openRequested(); }
     Q_INVOKABLE void requestLoadToggle() { emit loadToggleRequested(!loaded_); }
