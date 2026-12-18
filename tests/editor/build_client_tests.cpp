@@ -262,6 +262,73 @@ private slots:
         QVERIFY(v.currentState().dirtySinceBuild);
     }
 
+    void changedBuildEnvironmentRequiresRebuild() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kValidSource));
+
+        BuildWatcher first;
+        first.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(first.wait(), "build did not finish");
+        QCOMPARE(first.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(!v.model->canBuild());
+
+        v.model->setEnvironment(*environment);
+        QVERIFY(!v.model->canBuild()); // reapplying the same configuration is a no-op
+
+        auto changed = *environment;
+        changed.build.extraIncludeDirs.push_back(v.scratchParent.path().toStdString());
+        QVERIFY(!(builder::script::configurationId(changed)
+                  == builder::script::configurationId(*environment)));
+        v.model->setEnvironment(changed);
+        QVERIFY(v.currentState().dirtySinceBuild);
+        QVERIFY(v.model->canBuild());
+    }
+
+    void oldEnvironmentBuildDoesNotMarkCurrentConfigurationBuilt() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kValidSource));
+
+        auto changed = *environment;
+        changed.build.extraIncludeDirs.push_back(v.scratchParent.path().toStdString());
+        const auto oldId = builder::script::configurationId(*environment);
+        const auto newId = builder::script::configurationId(changed);
+        QVERIFY(!(oldId == newId));
+
+        BuildWatcher oldBuild;
+        oldBuild.watch(v.model.get());
+        v.model->build(); // BuildClient snapshots the original configuration here.
+        QVERIFY(v.model->building());
+        v.model->setEnvironment(changed);
+        QVERIFY2(oldBuild.wait(), "old-configuration build did not finish");
+        QCOMPARE(oldBuild.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(oldBuild.result.environment == oldId);
+        QVERIFY(v.currentState().dirtySinceBuild);
+        QVERIFY(v.model->parameters().isEmpty());
+        QVERIFY(v.model->canBuild());
+
+        BuildWatcher newBuild;
+        newBuild.watch(v.model.get());
+        v.model->build();
+        QVERIFY2(newBuild.wait(), "new-configuration build did not finish");
+        QCOMPARE(newBuild.result.status, builder::contracts::BuildStatus::Succeeded);
+        QVERIFY(newBuild.result.environment == newId);
+        QVERIFY(!v.currentState().dirtySinceBuild);
+        QCOMPARE(v.model->parameters().size(), 1);
+    }
+
     void cancelYieldsCancelled() {
         auto environment = detectEnvironment();
         if (!environment) {

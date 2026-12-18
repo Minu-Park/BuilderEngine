@@ -15,6 +15,14 @@
 
 namespace {
 
+std::optional<builder::contracts::EnvironmentId> buildConfiguration(
+    const std::optional<builder::script::ScriptEnvironment>& environment) {
+    if (!environment) {
+        return std::nullopt;
+    }
+    return builder::script::configurationId(*environment);
+}
+
 QString titleFor(const builder::script::DocumentState& state, int index) {
     if (!state.filePath.empty()) {
         return QString::fromUtf8(builder::script::document::displayBaseName(state.filePath));
@@ -97,7 +105,18 @@ void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
 }
 
 void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
+    const bool configurationChanged =
+        !(buildConfiguration(buildClient_->environment()) == buildConfiguration(environment));
     buildClient_->setEnvironment(std::move(environment));
+    if (configurationChanged) {
+        const std::string documentId = workspace_.currentId();
+        const auto state = workspace_.describe(documentId);
+        if (state.isOk() && !state.value().dirtySinceBuild) {
+            // The workspace's change handler also publishes buildStateChanged.
+            workspace_.requireBuild(documentId);
+            return;
+        }
+    }
     emit buildStateChanged();
 }
 
@@ -442,7 +461,10 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
     }
     console_->append(std::move(lines));
 
-    if (matches && exists) {
+    // Always report the actual result to the host, but an earlier compiler
+    // configuration must not update the current model's build state or diagnostics.
+    if (matches && exists &&
+        buildConfiguration(buildClient_->environment()) == std::optional{result.environment}) {
         if (result.status == builder::contracts::BuildStatus::Succeeded) {
             // The workspace refuses a stale store revision, so an edit
             // during the build keeps the document dirty and its parameters

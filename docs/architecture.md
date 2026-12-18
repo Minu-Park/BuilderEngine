@@ -674,8 +674,12 @@ list model with `kConsoleLimit` rows: one row insertion per build result and
 row removals for trimming, never a reset per line),
 confirm success through the revision-checked `markBuildSucceeded`, require
 a rebuild after failures, apply build diagnostics at the built revision,
-and fill `parameters` from the built source; console lines reference their
-build's document for click-to-source (`revealConsoleLine`). `documentsChanged`
+and fill `parameters` from the built source. A changed compiler configuration
+makes the current document buildable again; reapplying the same configuration
+does not. A result from an earlier configuration still reaches the host and
+console, but does not update the current model's build state, diagnostics, or
+parameters. Console lines reference their build's document for click-to-source
+(`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.
 
