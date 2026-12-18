@@ -154,7 +154,9 @@ std::vector<long long> clangdPids() {
     return pids;
 #else
     std::vector<long long> pids;
-    const std::string command = "pgrep -x -P " + std::to_string(static_cast<long long>(getpid())) + " clangd 2>/dev/null";
+    // No -x: packaged clangd binaries are versioned (comm "clangd-18",
+    // "clangd-22", ...), so an exact-name match finds nothing on Linux.
+    const std::string command = "pgrep -P " + std::to_string(static_cast<long long>(getpid())) + " clangd 2>/dev/null";
     FILE* pipe = popen(command.c_str(), "r");
     if (!pipe) return pids;
     char buffer[128];

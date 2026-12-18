@@ -655,7 +655,7 @@ void cancelLongCompileTerminatesCompiler() {
         waitUntil([&] {
             ProcessSpec probe;
             probe.program = "/bin/sh";
-            probe.arguments = {"-c", "pgrep -f 'heavy.cpp' | wc -l"};
+            probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
             observed = std::atoi(runProcess(probe).standardOutput.c_str());
             return observed >= 2;
         }, 10000);
@@ -681,7 +681,7 @@ void cancelLongCompileTerminatesCompiler() {
     CHECK(waitUntil([&] {
         ProcessSpec probe;
         probe.program = "/bin/sh";
-        probe.arguments = {"-c", "pgrep -f 'heavy.cpp' | wc -l"};
+        probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
         return std::atoi(runProcess(probe).standardOutput.c_str()) == 0;
     }, 2000));
 #endif
