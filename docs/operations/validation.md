@@ -8,7 +8,7 @@ For a full-scope plan, the workflow calls [BE headless checks](../../.github/wor
 
 | OS | Runner | Toolchain | Qt arch |
 | --- | --- | --- | --- |
-| Linux | `ubuntu-24.04` | distribution `clang`/`clangd`/`lld` | `linux_gcc_64` |
+| Linux | `ubuntu-24.04` | LLVM 22 `clang`/`clangd`/`lld` from apt.llvm.org (matching the pinned Windows LLVM) | `linux_gcc_64` |
 | macOS | `macos-latest` | Xcode clang/clangd | `clang_64` |
 | Windows | `windows-2022` | MSVC environment (`VsDevCmd` x64) plus hash-pinned LLVM 22.1.7 `clang-cl`/`clangd` from [`.github/scripts/bootstrap_llvm.py`](../../.github/scripts/bootstrap_llvm.py) | `win64_msvc2022_64` |
 
