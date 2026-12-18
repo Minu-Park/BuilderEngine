@@ -296,8 +296,9 @@ generator rebuilds after any BuilderEngine change.
   the invocation completed and emitted at least one valid output.
   A native failure status reports `failed=true` with
   `ProcessFailureCode::RuntimeFailed`; a rejected synchronous output
-  (malformed payload, invalid destination, refused view sink or
-  refused sample storage) reports `OutputRefused`; an invalid input
+  (malformed payload, invalid destination, refused view sink, refused
+  sample storage, or exception in the synchronous owned-frame consumer)
+  reports `OutputRefused`; an invalid input
   view fails before the native call with `failed=true` and code
   `None`. Synchronous outputs already delivered through the callbacks
   belong to the failed invocation and must be discarded by the

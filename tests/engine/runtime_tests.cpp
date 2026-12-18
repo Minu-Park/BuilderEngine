@@ -17,6 +17,7 @@
 #include <filesystem>
 #include <functional>
 #include <optional>
+#include <stdexcept>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -1125,6 +1126,46 @@ void failedInvocationsPublishNothing() {
     }
 }
 
+void throwingOwnedOutputConsumerRejectsInvocation() {
+    if (!fixturesUsable("throwingOwnedOutputConsumerRejectsInvocation")) return;
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, fixtureBuild().libPath, "process_two_outputs"));
+    CHECK(runtime.initialize());
+
+    for (const int rejectAt : {1, 2}) {
+        int attempted = 0;
+        int staged = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            CHECK(frame.isValid());
+            if (++attempted == rejectAt) throw std::runtime_error("host failed to stage output");
+            ++staged;
+        };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        logs.clear();
+        CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+        CHECK(attempted >= rejectAt);
+        if (rejectAt == 2) CHECK(staged == 1);
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(logContains(logs, "host failed to stage output"));
+        CHECK(runtime.isLoaded());
+    }
+
+    int outputs = 0;
+    RuntimeProcessCallbacks accept;
+    accept.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+        if (frame.isValid()) ++outputs;
+    };
+    bool failed = true;
+    ProcessFailureCode code = ProcessFailureCode::OutputRefused;
+    CHECK(runtime.process(RuntimeInput{}, accept, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None && outputs == 2);
+    runtime.release();
+}
+
 void malformedPayloadsRejected() {
     if (!fixturesUsable("malformedPayloadsRejected")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2008,6 +2049,7 @@ int main() {
     compatibilityPredicate();
     transactionalLoadAndCompatibility();
     failedInvocationsPublishNothing();
+    throwingOwnedOutputConsumerRejectsInvocation();
     malformedPayloadsRejected();
     namedWindowAndTypedOutputs();
     sampleStorageFactoryCases();
