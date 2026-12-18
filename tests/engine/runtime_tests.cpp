@@ -553,12 +553,16 @@ bool ensureFixtures() {
     fs::copy_file(depSourcePath, depDest, fs::copy_options::overwrite_existing, ec);
     CHECK(!ec);
 #if defined(_WIN32)
-    // The import library sits next to the DLL with a .lib suffix.
+    // The main fixture links against fixturedep.lib. The linker may already
+    // have written it under that name; copy only a differently named one.
     fs::path importSource = depSourcePath;
     importSource.replace_extension(".lib");
     const fs::path importDest = depDir / pathFromUtf8("fixturedep.lib");
-    fs::copy_file(importSource, importDest, fs::copy_options::overwrite_existing, ec);
-    CHECK(!ec);
+    if (importSource != importDest && fs::exists(importSource, ec)) {
+        fs::copy_file(importSource, importDest, fs::copy_options::overwrite_existing, ec);
+        CHECK(!ec);
+    }
+    CHECK(fs::exists(importDest, ec));
 #endif
 #if defined(__APPLE__)
     // dyld does not search LC_RPATH for a bare leaf install name, so the
@@ -1540,12 +1544,22 @@ void unicodePathAndDependency() {
     CHECK(runtime.process(RuntimeInput{}, callbacks));
     CHECK(pixel == 41U);
 
-    // The dependency directory was prepended to PATH by the loader.
-    const char* pathEnv = std::getenv("PATH");
-    CHECK(pathEnv != nullptr);
-    if (pathEnv) {
-        CHECK(std::string(pathEnv).find(build.depDirUtf8) != std::string::npos);
-    }
+    // The dependency directory was prepended to PATH by the loader. On
+    // Windows read the wide environment: the narrow one goes through the
+    // ANSI code page, which cannot hold every character of the directory.
+#if defined(_WIN32)
+    std::wstring widePath(32767, L'\0');
+    const DWORD pathLength = GetEnvironmentVariableW(L"PATH", widePath.data(),
+                                                     static_cast<DWORD>(widePath.size()));
+    CHECK(pathLength > 0U && pathLength < widePath.size());
+    widePath.resize(pathLength < widePath.size() ? pathLength : 0U);
+    const std::string pathEnv = utf8Path(fs::path(widePath));
+#else
+    const char* pathValue = std::getenv("PATH");
+    CHECK(pathValue != nullptr);
+    const std::string pathEnv = pathValue ? pathValue : "";
+#endif
+    CHECK(pathEnv.find(build.depDirUtf8) != std::string::npos);
     runtime.release();
 }
 
