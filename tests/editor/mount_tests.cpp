@@ -373,24 +373,25 @@ private slots:
         QVERIFY(editor->edit->hasActiveFocus());
 
         // On a toolbar button (outside the code surface), Tab moves between
-        // QML controls: AI prompt -> load toggle (build is disabled without
+        // QML controls: load toggle -> limits (build is disabled without
         // an environment, so it is skipped by the tab chain).
-        QQuickItem* ai = findItem(editor->root, "ProcessingAiPromptButton");
-        QVERIFY(ai);
-        ai->forceActiveFocus();
+        QVERIFY(!findItem(editor->root, "ProcessingAiPromptButton"));
+        QQuickItem* toggle = findItem(editor->root, "ProcessingEnableToggle");
+        QVERIFY(toggle);
+        toggle->forceActiveFocus();
         pump();
-        QVERIFY(ai->hasActiveFocus());
+        QVERIFY(toggle->hasActiveFocus());
         QTest::keyClick(editor->qw, Qt::Key_Tab);
         pump();
         QQuickItem* afterTab = editor->activeItem();
         QVERIFY(afterTab);
-        QVERIFY(afterTab != ai);
+        QVERIFY(afterTab != toggle);
         QVERIFY(afterTab != editor->edit);
-        QCOMPARE(afterTab->objectName(), QStringLiteral("ProcessingEnableToggle"));
+        QCOMPARE(afterTab->objectName(), QStringLiteral("ProcessingExecutionLimits"));
         QVERIFY(editor->qw->hasFocus());
 
-        // Chain end: Tab keeps walking the QML controls (toggle, limits,
-        // tabs, combo, new/load/save, splitter) and then reaches the editor
+        // Chain end: Tab keeps walking the QML controls (limits, tabs,
+        // combo, new/load/save, splitter) and then reaches the editor
         // (TextEdit.activeFocusOnTab); it never leaves the QQuickWidget to
         // the sibling widget from inside. Documented limitation: once the
         // editor has focus, Tab/Backtab stay indent/outdent (editor-first
@@ -854,7 +855,7 @@ private slots:
                  "no accessible Load/Unload toggle");
         QVERIFY2(hasName(QStringLiteral("execution limits")), "no accessible Limits button");
         QVERIFY2(hasName(QStringLiteral("New Script")), "no accessible New Script button");
-        QVERIFY2(hasName(QStringLiteral("Copy AI Guide Prompt")), "no accessible AI prompt button");
+        QVERIFY2(!hasName(QStringLiteral("Copy AI Guide Prompt")), "removed AI prompt button is still accessible");
         QVERIFY2(hasName(QStringLiteral("Script documents")), "no accessible document combo");
         QVERIFY2(foundTabList, "no PageTabList named 'Script views'");
         QVERIFY2(hasName(QStringLiteral("Code Editor")), "no Code Editor page tab");

@@ -12,11 +12,9 @@
 #include "builder/script/language.hpp"
 
 #include <QApplication>
-#include <QClipboard>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QGuiApplication>
 #include <QImage>
 #include <QSignalSpy>
 #include <QQmlEngine>
@@ -223,18 +221,14 @@ private slots:
         QVERIFY(v.bridge->viewMatchesCore());
     }
 
-    void aiPromptButtonCopiesPrompt() {
+    void toolbarHasNoAiPromptButton() {
         ViewHandle v;
         QVERIFY2(v.load(), "ScriptEditorView failed to load");
-        QGuiApplication::clipboard()->setText(QStringLiteral("stale"));
-        QQuickItem* button = findItem(v.root, "ProcessingAiPromptButton");
-        QVERIFY(button);
-        QCOMPARE(button->property("glyph").toString(), QStringLiteral("ai-generated-text"));
-        clickItem(v.view.get(), button);
-        QCoreApplication::processEvents();
-        const QString expected = QString::fromUtf8(
-            builder::script::aiPromptText().c_str());
-        QCOMPARE(QGuiApplication::clipboard()->text(), expected);
+        QVERIFY(!findItem(v.root, "ProcessingAiPromptButton"));
+        QVERIFY(findItem(v.root, "ProcessingToolBar"));
+        QVERIFY(findItem(v.root, "ProcessingCompileButton"));
+        QVERIFY(findItem(v.root, "ProcessingEnableToggle"));
+        QVERIFY(findItem(v.root, "ProcessingExecutionLimits"));
     }
 
     void loadToggleAndLimitsRequests() {
