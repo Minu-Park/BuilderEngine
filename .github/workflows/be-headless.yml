@@ -55,8 +55,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wget gnupg procps
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /usr/share/keyrings/llvm-snapshot.gpg >/dev/null
+          sudo apt-get install -y --no-install-recommends procps
+          curl -fsSL -o /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
+          test -s /tmp/llvm-snapshot.gpg.key
+          sudo install -m 644 /tmp/llvm-snapshot.gpg.key /usr/share/keyrings/llvm-snapshot.gpg
           echo "deb [arch=amd64 signed-by=/usr/share/keyrings/llvm-snapshot.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" | sudo tee /etc/apt/sources.list.d/llvm.list
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends clang-22 clangd-22 lld-22
