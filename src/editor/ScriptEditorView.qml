@@ -224,17 +224,28 @@ FocusScope {
         }
 
         // --- One surface frame: page tabs, rule, then the page stack -------
+        // Native parity (Playground 60_processing.qss
+        // QFrame#ProcessingEditorSurface): an 8px radius frame whose layout
+        // is flush inside its border. CONTROL_RADIUS is the 8px token;
+        // TREE_FRAME_RADIUS (10) and BUBBLE_RADIUS (9) are other surfaces.
+        // The content inset clears the inner corner arc at the 45-degree
+        // point (ceil to whole DIP, at least the border width), so no child
+        // paints over the corners or the border itself at any radius.
         Rectangle {
             id: editorFrame
             objectName: "ProcessingEditorSurface"
             Layout.fillWidth: true
             Layout.fillHeight: true
             color: Ui.Theme.colors.surface
+            radius: Ui.Theme.metrics["CONTROL_RADIUS"]
             border.width: Ui.Theme.metrics["CONTROL_BORDER_WIDTH"]
             border.color: Ui.Theme.colors.border
 
             ColumnLayout {
                 anchors.fill: parent
+                anchors.margins: Math.max(editorFrame.border.width,
+                                         Math.ceil(editorFrame.radius
+                                                   - (editorFrame.radius - editorFrame.border.width) / Math.SQRT2))
                 spacing: 0
 
                 Ui.TabBar {
