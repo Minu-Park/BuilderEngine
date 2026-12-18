@@ -2,6 +2,7 @@
 # add_subdirectory()s BuilderEngine with its tests ON. The parent also owns
 # a `document_tests` target of its own: configure fails if any BuilderEngine
 # target or ctest name collides with it (all are BuilderEngine-prefixed).
+include("${CMAKE_CURRENT_LIST_DIR}/ChildBuild.cmake")
 file(REMOVE_RECURSE "${WORK}")
 set(src "${WORK}/src")
 set(build "${WORK}/build")
@@ -43,23 +44,20 @@ int main() {
 ]=])
 
 set(parent_configure ${CMAKE_COMMAND} -S "${src}" -B "${build}" -DQt6_DIR=${QT_DIR})
-if(GENERATOR)
-    list(APPEND parent_configure -G "${GENERATOR}")
-    if(BUILD_TYPE)
-        list(APPEND parent_configure "-DCMAKE_BUILD_TYPE=${BUILD_TYPE}")
-    endif()
-endif()
+be_child_generator_args(_generator_args)
+list(APPEND parent_configure ${_generator_args})
 execute_process(COMMAND ${parent_configure} RESULT_VARIABLE r)
 if(NOT r EQUAL 0)
     message(FATAL_ERROR "parent configure failed")
 endif()
-execute_process(COMMAND ${CMAKE_COMMAND} --build "${build}" --target document_tests RESULT_VARIABLE r)
+execute_process(COMMAND ${CMAKE_COMMAND} --build "${build}" --target document_tests ${BE_CHILD_CONFIG_ARGS}
+    RESULT_VARIABLE r)
 if(NOT r EQUAL 0)
     message(FATAL_ERROR "parent build failed")
 endif()
 
 # BuilderEngine's tests are discovered under the parent build, prefixed.
-execute_process(COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${build}" -N
+execute_process(COMMAND ${CMAKE_CTEST_COMMAND} --test-dir "${build}" -N ${BE_CHILD_CTEST_CONFIG_ARGS}
     RESULT_VARIABLE r OUTPUT_VARIABLE listing)
 if(NOT r EQUAL 0)
     message(FATAL_ERROR "parent ctest discovery failed")
@@ -71,10 +69,7 @@ foreach(expected BuilderEngineDocumentTests BuilderEngineRuntimeTests BuilderEng
     endif()
 endforeach()
 
-set(parent_exe "${build}/document_tests")
-if(WIN32)
-    set(parent_exe "${parent_exe}.exe")
-endif()
+be_child_executable(parent_exe "${build}" document_tests)
 execute_process(COMMAND "${parent_exe}" RESULT_VARIABLE r OUTPUT_VARIABLE out)
 if(NOT r EQUAL 0)
     message(FATAL_ERROR "parent executable failed (${r}): ${out}")
