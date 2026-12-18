@@ -1522,9 +1522,11 @@ void throwingBorrowedViewReleasesLease() {
     CHECK(loadOk(runtime, lib, "process_lease_image"));
     CHECK(runtime.initialize());
     int logAttempts = 0;
+    int leasesAtDiagnostic = -1;
     runtime.setLogCallback([&](const std::string&, bool isError) {
         if (isError) {
             ++logAttempts;
+            leasesAtDiagnostic = fixtureCounter(lib, "fixture_lease_releases");
             throw std::runtime_error("host logging failed");
         }
     });
@@ -1546,6 +1548,7 @@ void throwingBorrowedViewReleasesLease() {
     CHECK(!escaped && !produced);
     CHECK(failed && code == ProcessFailureCode::OutputRefused);
     CHECK(logAttempts == 1);
+    CHECK(leasesAtDiagnostic == before + 1);
     CHECK(fixtureCounter(lib, "fixture_lease_releases") == before + 1);
     RuntimeProcessCallbacks accept;
     accept.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&) { return true; };
