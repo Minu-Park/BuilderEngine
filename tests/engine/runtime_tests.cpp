@@ -1159,8 +1159,8 @@ void throwingOwnedOutputConsumerRejectsInvocation() {
         ProcessFailureCode code = ProcessFailureCode::None;
         logs.clear();
         CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
-        CHECK(attempted >= rejectAt);
-        if (rejectAt == 2) CHECK(staged == 1);
+        CHECK(attempted == rejectAt);
+        CHECK(staged == rejectAt - 1);
         CHECK(failed && code == ProcessFailureCode::OutputRefused);
         CHECK(logContains(logs, "host failed to stage output"));
         CHECK(runtime.isLoaded());

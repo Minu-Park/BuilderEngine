@@ -930,6 +930,12 @@ void Runtime::dispatchScriptFrame(
     auto* self = static_cast<Runtime*>(userData);
     if (!self) return;
     auto* const invocation = ActiveOutputScope::current(*self);
+    // A previous refusal already invalidated this transaction. Do not stage
+    // more owned frames or views, but still return any lease to the script.
+    if (invocation && invocation->rejected) {
+        if (leaseId && invocation->imageRelease) invocation->imageRelease(leaseId);
+        return;
+    }
     const bool independent = !invocation;
     ImageSnapshotFactory snapshotFactory;
     SampleStorageFactory sampleStorageFactory;
@@ -980,10 +986,6 @@ void Runtime::dispatchScriptFrame(
     if (viewSink) {
         // The sink performs the one copy (or references recognized storage) before the script's memory
         // can change, so no owned intermediate is built here.
-        if (invocation && invocation->rejected) {
-            if (leaseId && releaseImage) releaseImage(leaseId);
-            return;
-        }
         const bool valid = validOutputView(*view);
         bool accepted = false;
         if (valid) {
