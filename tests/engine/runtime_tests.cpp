@@ -251,7 +251,7 @@ FIXTURE_EXPORT std::int32_t process_two_outputs(
     const RuntimeImageResourceView*, std::int32_t,
     const double*, std::int32_t) {
     emitImage(2);
-    emitImage(2);
+    emitImage(2, 77U);
     return 0;
 }
 
@@ -1143,7 +1143,8 @@ void throwingOwnedOutputConsumerRejectsInvocation() {
     Runtime runtime;
     std::vector<std::string> logs;
     runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
-    CHECK(loadOk(runtime, fixtureBuild().libPath, "process_two_outputs"));
+    const auto& lib = fixtureBuild().libPath;
+    CHECK(loadOk(runtime, lib, "process_two_outputs"));
     CHECK(runtime.initialize());
 
     for (const int rejectAt : {1, 2}) {
@@ -1158,9 +1159,12 @@ void throwingOwnedOutputConsumerRejectsInvocation() {
         bool failed = false;
         ProcessFailureCode code = ProcessFailureCode::None;
         logs.clear();
+        const int releasesBefore = fixtureCounter(lib, "fixture_lease_releases");
         CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
         CHECK(attempted == rejectAt);
         CHECK(staged == rejectAt - 1);
+        // The second output owns a lease even when the transaction is already refused.
+        CHECK(fixtureCounter(lib, "fixture_lease_releases") == releasesBefore + 1);
         CHECK(failed && code == ProcessFailureCode::OutputRefused);
         CHECK(logContains(logs, "host failed to stage output"));
         CHECK(runtime.isLoaded());
@@ -1173,8 +1177,10 @@ void throwingOwnedOutputConsumerRejectsInvocation() {
     };
     bool failed = true;
     ProcessFailureCode code = ProcessFailureCode::OutputRefused;
+    const int releasesBefore = fixtureCounter(lib, "fixture_lease_releases");
     CHECK(runtime.process(RuntimeInput{}, accept, &failed, &code));
     CHECK(!failed && code == ProcessFailureCode::None && outputs == 2);
+    CHECK(fixtureCounter(lib, "fixture_lease_releases") == releasesBefore + 1);
     runtime.release();
 }
 
