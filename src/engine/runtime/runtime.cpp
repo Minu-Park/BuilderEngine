@@ -965,6 +965,17 @@ void Runtime::dispatchScriptFrame(
         }
         return;
     }
+    const auto reportCallbackFailure = [self, invocation](const char* detail) noexcept {
+        if (invocation) invocation->rejected = true;
+        // Diagnostics must not replace the refusal or unwind into the script.
+        try {
+            self->dispatchLog(
+                detail ? std::string("Script frame callback exception: ") + detail
+                       : "Unknown script frame callback exception.",
+                true);
+        } catch (...) {
+        }
+    };
     const FrameViewSink& viewSink = invocation ? invocation->callbacks.frameViewOutput : asyncViewSink;
     if (viewSink) {
         // The sink performs the one copy (or references recognized storage) before the script's memory
@@ -979,9 +990,13 @@ void Runtime::dispatchScriptFrame(
             try {
                 accepted = viewSink(destination, *view);
             } catch (const std::exception& exception) {
-                self->dispatchLog(std::string("Script frame callback exception: ") + exception.what(), true);
+                if (leaseId && releaseImage) releaseImage(leaseId);
+                reportCallbackFailure(exception.what());
+                return;
             } catch (...) {
-                self->dispatchLog("Unknown script frame callback exception.", true);
+                if (leaseId && releaseImage) releaseImage(leaseId);
+                reportCallbackFailure(nullptr);
+                return;
             }
         }
         if (leaseId && releaseImage) releaseImage(leaseId);
@@ -1065,17 +1080,6 @@ void Runtime::dispatchScriptFrame(
         }
         return;
     }
-    const auto reportCallbackFailure = [self, invocation](const char* detail) noexcept {
-        if (invocation) invocation->rejected = true;
-        // Diagnostics must not replace the refusal or unwind into the script.
-        try {
-            self->dispatchLog(
-                detail ? std::string("Script frame callback exception: ") + detail
-                       : "Unknown script frame callback exception.",
-                true);
-        } catch (...) {
-        }
-    };
     try {
         if (invocation) {
             if (invocation->callbacks.frameOutput) {

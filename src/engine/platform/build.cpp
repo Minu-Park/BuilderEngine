@@ -16,7 +16,6 @@
 #include <QStandardPaths>
 #include <QTextStream>
 
-#include <algorithm>
 #include <utility>
 
 namespace builder::engine {
@@ -230,10 +229,10 @@ std::string platformSharedLibrarySuffix() {
 // then the UTF-8 bytes) and every list is count-prefixed (uint64
 // little-endian element count, then the elements), so field boundaries can
 // never be ambiguous. Field order:
-//   version (uint64le, currently 1)
+//   version (uint64le, currently 2)
 //   salt, compilerPath, compilerId, sharedLibrarySuffix
 //   extraIncludeDirs (in order)
-//   libraries, sorted lexicographically by every field; per entry: id,
+//   libraries (in compiler search order); per entry: id,
 //     displayName, includeDir, libraryDir, runtimeDir, libraries (in order),
 //     signatureHeaders (in order), available (one byte, 0 or 1)
 //   systemIncludeDirs, systemLibDirs (in order)
@@ -266,17 +265,6 @@ struct FingerprintHasher {
         }
     }
 };
-
-bool libraryLess(const Library& a, const Library& b) {
-    if (a.id != b.id) return a.id < b.id;
-    if (a.displayName != b.displayName) return a.displayName < b.displayName;
-    if (a.includeDir != b.includeDir) return a.includeDir < b.includeDir;
-    if (a.libraryDir != b.libraryDir) return a.libraryDir < b.libraryDir;
-    if (a.runtimeDir != b.runtimeDir) return a.runtimeDir < b.runtimeDir;
-    if (a.libraries != b.libraries) return a.libraries < b.libraries;
-    if (a.signatureHeaders != b.signatureHeaders) return a.signatureHeaders < b.signatureHeaders;
-    return a.available < b.available;
-}
 
 } // namespace
 
@@ -365,17 +353,15 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
 contracts::EnvironmentId environmentFingerprint(const BuildEnvironment& environment,
                                                 const std::string& salt) {
     FingerprintHasher hasher;
-    hasher.u64(1); // serialization version
+    hasher.u64(2); // Do not reuse version 1 keys that ignored library search order.
     hasher.text(salt);
     hasher.text(environment.compilerPath);
     hasher.text(environment.compilerId);
     hasher.text(environment.sharedLibrarySuffix);
     hasher.texts(environment.extraIncludeDirs);
 
-    std::vector<Library> libraries = environment.libraries;
-    std::sort(libraries.begin(), libraries.end(), libraryLess);
-    hasher.u64(libraries.size());
-    for (const Library& library : libraries) {
+    hasher.u64(environment.libraries.size());
+    for (const Library& library : environment.libraries) {
         hasher.text(library.id);
         hasher.text(library.displayName);
         hasher.text(library.includeDir);

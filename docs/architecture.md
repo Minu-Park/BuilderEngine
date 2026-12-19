@@ -169,9 +169,20 @@ dependency policy. It uses only the public toolchain API
 hosts pass `ToolchainDefaults`, extra include directories and the
 `LibraryRegistry` explicitly — no PG build-time defines and no singleton
 registry. `configurationId` is `environmentFingerprint` salted with the full
-build identity (`builder::kBuildIdentity`), so any BuilderEngine change
+build identity (`builder::kBuildIdentity`). The fingerprint preserves the
+compiler's configured library order because header and link search precedence
+can change the artifact. Any BuilderEngine change
 rebuilds cached scripts; load-time compatibility is separate (see
 [Script runtime](#script-runtime)).
+
+The wrapper lifts literal user includes to file scope. In the leading
+include-only prologue, it moves balanced conditional groups as complete
+units, including nested branches and continued conditions. Blank lines
+and line comments can appear in these groups, even with a literal `/*` in a
+line comment. Real block comments are outside this include-only recognition. The compiler,
+not the generator, evaluates the guards. Compiler diagnostics in these
+groups map back to the original script lines. Keep conditional includes
+in this prologue, separate from executable script code or macro definitions.
 
 Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
 open script documents, the selection, file persistence and build state,
@@ -403,7 +414,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
-| `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
+| `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
 | `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs, the surface frame radius token with the content inset clearing the rounded corners (rendered corner pixels, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
 | `BuilderEngineScriptEditorViewTestsHidpi` | The same binary's frame-corner slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): the frame's outer corner pixels stay on the sentinel backdrop at the doubled pixel size |
 | `BuilderEngineMountTests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
@@ -676,8 +687,15 @@ list model with `kConsoleLimit` rows: one row insertion per build result and
 row removals for trimming, never a reset per line),
 confirm success through the revision-checked `markBuildSucceeded`, require
 a rebuild after failures, apply build diagnostics at the built revision,
-and fill `parameters` from the built source; console lines reference their
-build's document for click-to-source (`revealConsoleLine`). `documentsChanged`
+and fill `parameters` from the built source. A changed compiler configuration
+makes all previously built open documents buildable again; reapplying the
+same configuration does not invalidate their builds. A result started before
+a configuration change still reaches the host and
+console, but does not update the current model's build state, diagnostics, or
+parameters. Since workspace and presentation notifications are synchronous,
+the editor also checks the live configuration again before applying parameters
+or diagnostics. Console lines reference their build's document for click-to-source
+(`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.
 
