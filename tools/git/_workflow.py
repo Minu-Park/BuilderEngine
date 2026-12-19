@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -656,7 +657,13 @@ def verify_prior_base(pr: dict, tested_base: str, tree: str | None) -> None:
         raise Refused("validation policy changed since the previous CI run; obtain new validation")
 
 
-def exact_ci(pr: dict, *, tree: str | None = None) -> tuple[int, int]:
+class CIProof(NamedTuple):
+    run_id: int
+    attempt: int
+    tested_base: str
+
+
+def exact_ci(pr: dict, *, tree: str | None = None) -> CIProof:
     """Latest official automatic validation run for the exact PR head.
 
     The BE Validation verdict job inside that run already requires every
@@ -697,7 +704,7 @@ def exact_ci(pr: dict, *, tree: str | None = None) -> tuple[int, int]:
         raise Refused("automatic CI lacks successful proof of the PR, exact tested head and recorded base")
     tested_base = sha(proof[0]["name"].removeprefix(prefix), "CI proof base")
     verify_prior_base(pr, tested_base, tree)
-    return (run_id, attempt)
+    return CIProof(run_id, attempt, tested_base)
 
 
 @dataclass(frozen=True)
@@ -758,10 +765,10 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
     return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
-                     run, f"{title} (#{number})", message)
+                     (run.run_id, run.attempt), f"{title} (#{number})", message)
 
 
-def preview_validation(number: int, expected_head: str) -> tuple[dict, ValidationReview, tuple[int, int]]:
+def preview_validation(number: int, expected_head: str) -> tuple[dict, ValidationReview, CIProof]:
     """Read-only check of both merge-gate halves for the exact current head:
     (a) the latest official automatic CI run succeeded on that head, and
     (b) the latest qualifying review on that head approves it."""

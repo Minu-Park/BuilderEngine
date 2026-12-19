@@ -15,7 +15,7 @@ import sys
 # Running the preview must not dirty the worktree.
 sys.dont_write_bytecode = True
 
-from _workflow import Refused, preview_validation, proof_title
+from _workflow import Refused, preview_validation
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -25,8 +25,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         pr, reviewers, run = preview_validation(args.pr, args.expect_head)
-        print(f"Ready: {proof_title(pr).removeprefix('Verified ')}; "
-              f"{reviewers.mode}, reviewed by {reviewers.reviewers}; CI run {run[0]} attempt {run[1]}")
+        print(f"Ready: BE PR #{pr['number']} head {pr['head']['sha']}; "
+              f"{reviewers.mode}, reviewed by {reviewers.reviewers}; CI run {run.run_id} attempt {run.attempt}")
+        print(f"tested_base={run.tested_base}")
+        print(f"current_main={pr['base']['sha']}")
         print(f"admission={reviewers.mode}")
         print(f"review_record={reviewers.record}")
         if reviewers.mode == "owner-approved":

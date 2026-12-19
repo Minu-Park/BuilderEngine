@@ -669,6 +669,19 @@ class ToolTest(unittest.TestCase):
         self.fake.absent_ancestor_pairs.add((OTHER, BASE))
         self.assertIn("not an ancestor of current main", self.merge_dry(success=False))
 
+    def test_validation_preview_distinguishes_tested_and_current_merge_base(self):
+        args = (str(PR), "--expect-head", HEAD)
+        output = self.cli(validate_pr, *args)
+        self.assertIn(f"tested_base={BASE}", output)
+        self.assertIn(f"current_main={BASE}", output)
+        self.fake.common_base = OTHER
+        self.fake.jobs[0]["steps"][0]["name"] = f"Verified BE PR #{PR} head {HEAD} base {OTHER}"
+        output = self.cli(validate_pr, *args)
+        self.assertIn(f"tested_base={OTHER}", output)
+        self.assertIn(f"current_main={BASE}", output)
+        self.assertNotIn(f"tested_base={BASE}", output)
+        self.assertFalse(self.fake.writes)
+
     def test_rerun_of_same_head_is_accepted_and_newer_run_supersedes(self):
         self.fake.runs = [run(ident=19), run(attempt=2)]
         self.fake.jobs = [job(attempt=2)]
