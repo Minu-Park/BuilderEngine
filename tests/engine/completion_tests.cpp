@@ -676,6 +676,17 @@ void testSignatureMatchesAndSplit() {
         EXPECT_STR(dup.after, ", int a)");
     }
 
+    {
+        const SignatureParts first = splitSignature("int blend(int, int)", {"int", "int"}, 0);
+        EXPECT_STR(first.before, "int blend(");
+        EXPECT_STR(first.active, "int");
+        EXPECT_STR(first.after, ", int)");
+        const SignatureParts second = splitSignature("int blend(int, int)", {"int", "int"}, 1);
+        EXPECT_STR(second.before, "int blend(int, ");
+        EXPECT_STR(second.active, "int");
+        EXPECT_STR(second.after, ")");
+    }
+
     // Fallback path: split the outer parentheses on top-level commas.
     {
         const SignatureParts parts = splitSignature("foo(int alpha, double beta)", {}, 1);

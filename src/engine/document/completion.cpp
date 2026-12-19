@@ -594,11 +594,26 @@ SignatureParts splitSignature(std::string_view label, const std::vector<std::str
     if (!parameterLabels.empty()) {
         const std::size_t last = parameterLabels.size() - 1;
         const int clamped = std::max(0, std::min(activeParameter, static_cast<int>(last)));
-        const std::string& paramText = parameterLabels[static_cast<std::size_t>(clamped)];
-        const std::size_t pos = paramText.empty() ? 0 : label.find(paramText);
-        if (pos == std::string_view::npos) {
+        const auto openParen = label.find('(');
+        const auto closeParen = label.rfind(')');
+        if (openParen == std::string_view::npos || closeParen == std::string_view::npos
+            || closeParen <= openParen) {
             return SignatureParts{std::string(label), {}, {}};
         }
+        // Resolve labels in declaration order, not from the return type or
+        // from the first occurrence of an identically spelled parameter.
+        std::size_t next = openParen + 1;
+        std::size_t pos = next;
+        for (int i = 0; i <= clamped; ++i) {
+            const auto& text = parameterLabels[static_cast<std::size_t>(i)];
+            pos = label.find(text, next);
+            if (text.empty() || pos == std::string_view::npos || pos >= closeParen
+                || text.size() > closeParen - pos) {
+                return SignatureParts{std::string(label), {}, {}};
+            }
+            next = pos + text.size();
+        }
+        const auto& paramText = parameterLabels[static_cast<std::size_t>(clamped)];
         return SignatureParts{std::string(label.substr(0, pos)), paramText,
                               std::string(label.substr(pos + paramText.size()))};
     }
