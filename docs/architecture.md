@@ -287,7 +287,7 @@ Ownership and failure semantics (unchanged from Playground):
 Version compatibility contract: the version is the release version
 (the CMake `project(BuilderEngine VERSION ...)`, released as the
 matching `vX.Y.Z` git tag) and the build identity is that version plus
-the configure-time source commit (`0.1.0+g<12-hex>`, `-dirty` for a
+the configure-time source commit (`1.0.0+g<12-hex>`, `-dirty` for a
 dirty tree) or the plain version outside a git checkout. Before 1.0.0
 a runtime accepts only a library whose build identity matches its own
 exactly. From 1.0.0 onward, within one major the generated-wrapper /

@@ -64,14 +64,14 @@ exist standalone; Playground CI and manual runs cover it. See
 ## Consume
 
 ```cmake
-find_package(BuilderEngine 0.1 CONFIG REQUIRED)
+find_package(BuilderEngine 1.0 CONFIG REQUIRED)
 target_link_libraries(app PRIVATE BuilderEngine::Engine)
 ```
 
 For installed Runtime-only consumers, Qt is not needed:
 
 ```cmake
-find_package(BuilderEngine 0.1 CONFIG REQUIRED COMPONENTS Runtime)
+find_package(BuilderEngine 1.0 CONFIG REQUIRED COMPONENTS Runtime)
 target_link_libraries(app PRIVATE BuilderEngine::Runtime)
 ```
 

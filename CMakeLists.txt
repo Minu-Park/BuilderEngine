@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(BuilderEngine
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Native authoring engine and Qt Quick editor for Playground processing scripts"
     LANGUAGES CXX)
 

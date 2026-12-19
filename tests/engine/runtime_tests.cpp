@@ -454,6 +454,7 @@ struct FixtureBuild {
     std::string reason;
     fs::path dir;
     std::string libPath;
+    std::string compatibleIdentityPath;
     std::string mismatchIdentityPath;
     std::string noIdentityPath;
     std::string depMainPath;
@@ -535,6 +536,12 @@ bool ensureFixtures() {
                                    &build.reason)
                         .value_or("");
     if (build.libPath.empty()) return false;
+
+    build.compatibleIdentityPath = compileFixture(
+        build.dir, "fixture_other_build.cpp", kFixtureSource,
+        versionIdentityDefines(builder::kVersion, std::string(builder::kBuildIdentity) + "-other-build"),
+        &build.reason).value_or("");
+    if (build.compatibleIdentityPath.empty()) return false;
 
     build.mismatchIdentityPath = compileFixture(build.dir, "fixture_mismatch.cpp", kFixtureSource,
                                                 versionIdentityDefines("0.0.9",
@@ -867,9 +874,8 @@ void runtimeValueTypes() {
     CHECK(std::string(kBuildIdentitySymbolName) == "builder_engine_build_identity");
 }
 
-// The load-compatibility rule, exercised directly because this runtime is
-// itself pre-1.0 (0.x): the >= 1 branches cannot be reached through a real
-// fixture load here and are covered by this table instead.
+// Check the full compatibility matrix independently of the installed
+// Runtime's current version; the fixture load below checks its live behavior.
 void compatibilityPredicate() {
     // Pre-1.0 runtime: only an exact build-identity match loads.
     CHECK(isCompatible("0.1.0", "0.1.0+g111111111111", "0.1.0", "0.1.0+g111111111111"));
@@ -1024,7 +1030,7 @@ void transactionalLoadAndCompatibility() {
     const fs::path invalidPath = dir / "invalid_lib.bin";
     writeFile(invalidPath, "not a dynamic library");
     CHECK(!runtime.loadLibrary(utf8Path(invalidPath), {}, "process_frame", {}, &error));
-    // Build-identity mismatch and missing identity export.
+    // Incompatible release and missing identity export.
     CHECK(!runtime.loadLibrary(fixtureBuild().mismatchIdentityPath, {}, "process_frame", {}, &error));
     CHECK(error.find("Incompatible generated library") != std::string::npos);
     CHECK(error.find("library version '0.0.9'") != std::string::npos);
@@ -1035,6 +1041,12 @@ void transactionalLoadAndCompatibility() {
 
     // Every failed load above kept the previous library active.
     CHECK(runtime.isLoaded());
+    { const auto once = processOnce(); CHECK(once.first && once.second == 1); }
+
+    // The current stable release accepts an actual ABI-compatible library
+    // from a different build. Load, initialize and process it, not just probe metadata.
+    CHECK(loadOk(runtime, fixtureBuild().compatibleIdentityPath, "process_valid_output"));
+    CHECK(runtime.initialize());
     { const auto once = processOnce(); CHECK(once.first && once.second == 1); }
     runtime.release();
     } // main transactional runtime destroyed: its reservation is freed
