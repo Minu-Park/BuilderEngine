@@ -22,7 +22,7 @@ From the trusted, current `main` checkout, first obtain a qualifying
 [exact-head review](../../docs/workflow/validation.md#ci-and-merge-evidence).
 The authenticated BE owner may approve in a clean native GitHub review,
 including on their own PR. Independent native approval remains a separate
-route. Fetch that commit so preflight can verify it includes current main,
+route. Fetch that commit and current main so preflight can verify the prospective squash,
 then preview the merge gate (read-only; it dispatches nothing):
 
 ```sh

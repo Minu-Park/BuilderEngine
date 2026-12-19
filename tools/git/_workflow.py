@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from typing import NamedTuple
 from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -627,7 +628,42 @@ def official_workflow() -> int:
     return identity
 
 
-def exact_ci(pr: dict) -> tuple[int, int]:
+def prospective_squash(base: str, head: str) -> tuple[str, str]:
+    """Return the single common ancestor and prospective squash tree."""
+    common = sha(git("merge-base", "--all", base, head).strip(), "unique merge base")
+    if common == base:
+        return common, sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
+    try:
+        tree = git("merge-tree", "--write-tree", base, head).strip()
+    except Refused as exc:
+        raise Refused("prospective squash conflicts or could not be verified; integrate main") from exc
+    return common, sha(tree, "prospective squash tree")
+
+
+def verify_prior_base(pr: dict, tested_base: str, tree: str | None) -> None:
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    if tested_base == base:
+        ancestor(base, head, "the validated base is not an ancestor of the PR head")
+        return
+    ancestor(tested_base, base, "the validated base is not an ancestor of current main")
+    ancestor(tested_base, head, "the validated base is not an ancestor of the PR head")
+    if tree is None:
+        _, tree = prospective_squash(base, head)
+    tested_tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "CI-tested head tree")
+    if tree != tested_tree:
+        raise Refused("prospective squash changes the CI-tested inputs; integrate main and re-validate the combined tree")
+    if git("diff", "--name-only", "-z", "--no-renames", tested_base, base, "--",
+           ".github/workflows", ".github/scripts"):
+        raise Refused("validation policy changed since the previous CI run; obtain new validation")
+
+
+class CIProof(NamedTuple):
+    run_id: int
+    attempt: int
+    tested_base: str
+
+
+def exact_ci(pr: dict, *, tree: str | None = None) -> CIProof:
     """Latest official automatic validation run for the exact PR head.
 
     The BE Validation verdict job inside that run already requires every
@@ -661,10 +697,14 @@ def exact_ci(pr: dict) -> tuple[int, int]:
     # Successful job and proof from the workflow itself, never a PR comment,
     # candidate job, or cosmetic commit status.
     steps = list_value(jobs[0].get("steps"), "CI verdict steps")
-    proof = [step for step in steps if step.get("name") == proof_title(pr)]
+    prefix = f"Verified BE PR #{pr['number']} head {pr['head']['sha']} base "
+    proof = [step for step in steps
+             if isinstance(step.get("name"), str) and step["name"].startswith(prefix)]
     if len(proof) != 1 or proof[0].get("status") != "completed" or proof[0].get("conclusion") != "success":
         raise Refused("automatic CI lacks successful proof of the PR, exact tested head and recorded base")
-    return (run_id, attempt)
+    tested_base = sha(proof[0]["name"].removeprefix(prefix), "CI proof base")
+    verify_prior_base(pr, tested_base, tree)
+    return CIProof(run_id, attempt, tested_base)
 
 
 @dataclass(frozen=True)
@@ -704,10 +744,9 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
         raise Refused("PR HEAD does not match --expect-head")
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
-    ancestor(base, head, "PR has not integrated current main")
+    common, tree = prospective_squash(base, head)
     verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/merge_pr.py"))
-    check_commit_policy(base, head)
-    tree = sha(git("rev-parse", f"{head}^{{tree}}").strip(), "reviewed tree")
+    check_commit_policy(common, head)
     title = pr.get("title")
     if not isinstance(title, str) or not title.strip() or "\n" in title or "\r" in title:
         raise Refused("invalid PR title")
@@ -715,10 +754,10 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_attribution(f"{title}\n{body}", "PR title or description")
-    require_delegator_for_metadata(base, head, body)
+    require_delegator_for_metadata(common, head, body)
     check_dependencies(number, body, base)
     review = validation_review(pr)
-    run = exact_ci(pr)
+    run = exact_ci(pr, tree=tree)
     confirmed = pull(number, ready=True)
     if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
             confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):
@@ -726,10 +765,10 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     links = [line.strip() for line in body.splitlines() if ISSUE_REF.fullmatch(line)]
     message = "\n".join(links) or f"Squash-merged from #{number} at {head[:12]}."
     return MergePlan(number, branch, base, head, tree, review.reviewers, review.mode, review.record,
-                     run, f"{title} (#{number})", message)
+                     (run.run_id, run.attempt), f"{title} (#{number})", message)
 
 
-def preview_validation(number: int, expected_head: str) -> tuple[dict, ValidationReview, tuple[int, int]]:
+def preview_validation(number: int, expected_head: str) -> tuple[dict, ValidationReview, CIProof]:
     """Read-only check of both merge-gate halves for the exact current head:
     (a) the latest official automatic CI run succeeded on that head, and
     (b) the latest qualifying review on that head approves it."""
@@ -740,10 +779,9 @@ def preview_validation(number: int, expected_head: str) -> tuple[dict, Validatio
         raise Refused("PR HEAD does not match --expect-head")
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
-    ancestor(base, head, "the reviewed PR head does not include current main; "
-                         "update the PR and obtain qualifying approval on the new head")
+    _, tree = prospective_squash(base, head)
     review = validation_review(pr)
-    run = exact_ci(pr)
+    run = exact_ci(pr, tree=tree)
     confirmed = pull(number, ready=True)
     if pr_binding(confirmed) != pr_binding(pr) or remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR head or base changed during validation preview")
