@@ -570,6 +570,48 @@ void fingerprintIsStableAndSensitive() {
     CHECK(environmentFingerprint(mutated).value != reference.value);
 }
 
+void orderedLibrariesChangeHeaderSelectionAndBuildIdentity() {
+    const fs::path dir = makeTempDir("library-order");
+    const auto library = [&](const char* id, int value) {
+        const auto include = dir / id;
+        fs::create_directories(include);
+        writeFile(include / "builder_order_probe.h", "#define TEST_LIBRARY_VALUE " + std::to_string(value) + "\n");
+        auto entry = makeLibrary(include);
+        entry.id = entry.displayName = id;
+        entry.runtimeDir = entry.includeDir;
+        entry.signatureHeaders = {"builder_order_probe.h"};
+        entry.available = true;
+        return entry;
+    };
+
+    LibraryRegistry registry;
+    auto first = detectBuildEnvironment(ToolPaths{}, ToolchainDefaults{}, registry);
+    first.libraries = {library("first", 11), library("second", 22)};
+    auto reversed = first;
+    std::reverse(reversed.libraries.begin(), reversed.libraries.end());
+
+    const auto verifySelection = [&](const BuildEnvironment& env, int expected) {
+        const auto scratch = dir / ("compile-" + std::to_string(expected));
+        fs::create_directories(scratch);
+        writeFile(scratch / "unit.cpp", "#include <builder_order_probe.h>\n"
+                  "static_assert(TEST_LIBRARY_VALUE == " + std::to_string(expected) + ");\n");
+        std::string error;
+        const auto plan = prepareCompile(env, {utf8Path(scratch), "unit.cpp", {}}, &error);
+        CHECK(plan.has_value());
+        if (!plan) {
+            std::cerr << error << "\n";
+            return;
+        }
+        const auto result = compile(*plan, CancelToken(), std::chrono::milliseconds(120000));
+        if (!result.succeeded()) std::cerr << result.error << "\n" << result.log << "\n";
+        CHECK(result.succeeded());
+    };
+    verifySelection(first, 11);
+    verifySelection(reversed, 22);
+    CHECK(!(environmentFingerprint(first) == environmentFingerprint(reversed)));
+    fs::remove_all(dir);
+}
+
 // Real detection + planning + compile of a shared library whose scratch
 // directory contains a space, Korean text and an emoji.
 void realCompileBuildsSharedLibrary() {
@@ -731,6 +773,7 @@ int main(int argc, char* argv[]) {
     toolPathsDoNotAssumeConsumerLayout(argv0);
     changeHandlerAndRevisionFireExactlyOnRealChanges();
     fingerprintIsStableAndSensitive();
+    orderedLibrariesChangeHeaderSelectionAndBuildIdentity();
     realCompileBuildsSharedLibrary();
     cancelLongCompileTerminatesCompiler();
 #if defined(_WIN32)
