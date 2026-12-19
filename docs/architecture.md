@@ -74,9 +74,11 @@ registry, tool paths, Windows toolchain and build service (see
 `docs/provenance.md`); the Qt Core logic stays in `builder_engine_platform`
 behind std types. There is no process-wide singleton and no
 `QCoreApplication` dynamic property: hosts pass `ToolPaths` explicitly, and
-the engine never probes a host install layout. Registry changes are reported
-through `LibraryRegistry::setChangeHandler` and counted by
-`LibraryRegistry::revision()`.
+the engine never probes a host install layout. Compile plans for GNU-style
+drivers pass configured libraries after the source so the linker can resolve
+symbols from static archives. The order of the configured libraries is
+preserved. Registry changes are reported through
+`LibraryRegistry::setChangeHandler` and counted by `LibraryRegistry::revision()`.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
