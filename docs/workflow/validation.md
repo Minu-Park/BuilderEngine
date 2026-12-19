@@ -16,7 +16,7 @@ Opening, synchronizing, reopening or marking a pull request ready starts BE Vali
 
 [BE Validation](../../.github/workflows/validation.yml) runs automatically on GitHub-hosted runners:
 
-- `pull_request` (opened, synchronize, reopened, ready_for_review; all base branches), using the plain event, never `pull_request_target`, and `push` to `main`.
+- `pull_request` (opened, synchronize, reopened, ready_for_review; all base branches), using the plain event, never `pull_request_target`. Pushes to `main` do not run this workflow.
 - Minimal permissions (`contents: read`, elevated only for the display-status publishers) and no secrets.
 - A per-PR concurrency group with `cancel-in-progress: true`, so a new push cancels the superseded run.
 - Draft pull requests are skipped; `ready_for_review` starts the run.

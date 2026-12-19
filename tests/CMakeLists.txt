@@ -50,6 +50,17 @@ set_tests_properties(BuilderEngineScriptTests PROPERTIES TIMEOUT 900)
 # Toolchain tests use only the public std API (no private headers, no Qt).
 add_executable(BuilderEngineToolchainTests engine/toolchain_tests.cpp)
 target_link_libraries(BuilderEngineToolchainTests PRIVATE BuilderEngine::Engine Threads::Threads)
+if(UNIX)
+    add_library(BuilderEngineToolchainArchiveFixture STATIC engine/toolchain_archive_fixture.cpp)
+    set_target_properties(BuilderEngineToolchainArchiveFixture PROPERTIES
+        OUTPUT_NAME buildertoolchainarchivefixture POSITION_INDEPENDENT_CODE ON)
+    add_dependencies(BuilderEngineToolchainTests BuilderEngineToolchainArchiveFixture)
+    target_compile_definitions(BuilderEngineToolchainTests PRIVATE
+        BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR="$<TARGET_FILE_DIR:BuilderEngineToolchainArchiveFixture>")
+    if(CMAKE_DL_LIBS)
+        target_link_libraries(BuilderEngineToolchainTests PRIVATE ${CMAKE_DL_LIBS})
+    endif()
+endif()
 builder_engine_add_test(BuilderEngineToolchainTests)
 set_tests_properties(BuilderEngineToolchainTests PROPERTIES TIMEOUT 600)
 

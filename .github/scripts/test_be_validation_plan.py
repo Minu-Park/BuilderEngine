@@ -366,7 +366,7 @@ class AutomaticTriggerTests(unittest.TestCase):
     def test_automatic_triggers_permissions_concurrency_and_no_secrets(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertIn("  pull_request:\n    types: [opened, synchronize, reopened, ready_for_review]\n", text)
-        self.assertIn("  push:\n    branches: [main]\n", text)
+        self.assertNotRegex(text, r"(?m)^  push:")
         self.assertNotIn("pull_request_target", text)
         self.assertNotRegex(text, r"(?m)^  workflow_dispatch:")
         self.assertIn("\npermissions:\n  contents: read\n", text)

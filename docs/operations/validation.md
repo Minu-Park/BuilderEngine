@@ -2,7 +2,7 @@
 
 ## Hosted headless lane
 
-[BE Validation](../../.github/workflows/validation.yml) triggers automatically on `pull_request` (opened, synchronize, reopened, ready_for_review; all base branches, plain event only) and on `push` to `main`, with `contents: read`, no secrets, and a per-PR concurrency group that cancels superseded runs. Draft PRs are skipped. The merge gate that consumes these runs is owned by [PR validation](../workflow/validation.md#ci-and-merge-evidence).
+[BE Validation](../../.github/workflows/validation.yml) triggers automatically on `pull_request` (opened, synchronize, reopened, ready_for_review; all base branches, plain event only) but not on pushes to `main`, with `contents: read`, no secrets, and a per-PR concurrency group that cancels superseded runs. Draft PRs are skipped. The merge gate that consumes these runs is owned by [PR validation](../workflow/validation.md#ci-and-merge-evidence).
 
 For a full-scope plan, the workflow calls [BE headless checks](../../.github/workflows/be-headless.yml), a Windows/macOS/Linux matrix on GitHub-hosted runners:
 
