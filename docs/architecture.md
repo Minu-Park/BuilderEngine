@@ -708,7 +708,9 @@ toolbar stays keyboard-reachable outside it. The icon-only execution toolbar
 next command, limits at the far right) sits directly above one rounded
 surface frame holding the left-aligned page tabs, the 1 px `border` rule
 below them and the page stack — there is no usage banner and no second
-inset frame. The frame radius is `CONTROL_RADIUS`, matching the native
+inset frame. The load button uses paired glyphs with hover preview. Only the
+model confirms a load or unload, so a refused request keeps its previous state.
+The frame radius is `CONTROL_RADIUS`, matching the native
 `QFrame#ProcessingEditorSurface` radius, and its content inset clears the
 inner corner arc so children never paint over the corners or the border. The code
 page carries the file toolbar (document combo with the `*` modified marker,

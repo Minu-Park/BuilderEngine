@@ -244,19 +244,24 @@ private slots:
         QSignalSpy loadSpy(v.model, &ScriptEditorModel::loadToggleRequested);
         QSignalSpy limitsSpy(v.model, &ScriptEditorModel::limitsRequested);
 
-        QCOMPARE(toggle->property("glyph").toString(), QStringLiteral("plug-disconnected"));
+        QCOMPARE(toggle->property("shownGlyph").toString(), QStringLiteral("plug-disconnected"));
         QCOMPARE(toggle->property("tooltip").toString(), QStringLiteral("Load script"));
         clickItem(v.view.get(), toggle);
         QCOMPARE(loadSpy.count(), 1);
         QCOMPARE(loadSpy.at(0).at(0).toBool(), true);
+        QVERIFY(toggle->property("stateToggle").toBool());
+        QVERIFY(!toggle->property("checked").toBool());
 
         v.model->setLoaded(true);
         QCoreApplication::processEvents();
-        QCOMPARE(toggle->property("glyph").toString(), QStringLiteral("plug-connected"));
+        QCOMPARE(toggle->property("shownGlyph").toString(), QStringLiteral("plug-connected"));
         QCOMPARE(toggle->property("tooltip").toString(), QStringLiteral("Unload script"));
         clickItem(v.view.get(), toggle);
         QCOMPARE(loadSpy.count(), 2);
         QCOMPARE(loadSpy.at(1).at(0).toBool(), false);
+        QVERIFY(toggle->property("checked").toBool());
+        v.model->setLoaded(false);
+        QTRY_VERIFY(!toggle->property("checked").toBool());
 
         clickItem(v.view.get(), limits);
         QCOMPARE(limitsSpy.count(), 1);

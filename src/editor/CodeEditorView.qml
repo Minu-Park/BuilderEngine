@@ -759,7 +759,7 @@ FocusScope {
         TextEdit {
             id: edit
             width: flick.width
-            leftPadding: 8
+            leftPadding: Ui.Theme.metrics.SPACE_ROW
             textMargin: 0
             focus: true
             activeFocusOnPress: true
@@ -772,7 +772,7 @@ FocusScope {
             selectionColor: editorPalette.selection
             selectedTextColor: editorPalette.text
             font.family: Ui.Theme.fonts.FONT_MONO
-            font.pixelSize: 13
+            font.pixelSize: Ui.Theme.fonts.FONT_TITLE
             tabStopDistance: fontMetrics.advanceWidth(" ") * 4
             Accessible.name: qsTr("Script editor")
             Accessible.role: Accessible.EditableText
@@ -839,10 +839,10 @@ FocusScope {
         x: gutter.width
         y: Math.max(0, flick.y + edit.cursorRectangle.y - flick.contentY - height - 2)
         width: flick.width
-        height: signatureText.implicitHeight + 8
+        height: signatureText.implicitHeight + 2 * Ui.Theme.metrics.SPACE_TIGHT
         color: editorPalette.workspace
         border.color: editorPalette.border
-        border.width: 1
+        border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
 
         property string beforeText: ""
         property string activeText: ""
@@ -852,7 +852,7 @@ FocusScope {
             id: signatureText
             objectName: "signatureText"
             anchors.fill: parent
-            anchors.margins: 4
+            anchors.margins: Ui.Theme.metrics.SPACE_TIGHT
             wrapMode: Text.Wrap
             textFormat: Text.StyledText
             color: editorPalette.text
@@ -892,19 +892,19 @@ FocusScope {
         z: 15
         visible: false
         width: 180
-        height: 2 + Math.min(root.completionVisibleItems.length, root.completionMaxRows) * rowHeight
+        height: 2 * Ui.Theme.metrics.CONTROL_BORDER_WIDTH + Math.min(root.completionVisibleItems.length, root.completionMaxRows) * rowHeight
         color: editorPalette.surface
         border.color: editorPalette.border
-        border.width: 1
+        border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
         radius: 4
         clip: true
 
-        property real rowHeight: completionSymbolMetrics.height + 8
+        property real rowHeight: completionSymbolMetrics.height + 2 * Ui.Theme.metrics.SPACE_TIGHT
 
         ListView {
             id: completionList
             anchors.fill: parent
-            anchors.margins: 1
+            anchors.margins: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
             clip: true
             model: root.completionVisibleItems
             currentIndex: root.completionCurrentIndex
@@ -967,10 +967,10 @@ FocusScope {
         z: 20
         visible: false
         width: 200
-        height: hoverTooltipText.implicitHeight + 16
+        height: hoverTooltipText.implicitHeight + 2 * Ui.Theme.metrics.SPACE_ROW
         color: editorPalette.workspace
         border.color: editorPalette.border
-        border.width: 1
+        border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
         radius: 4
 
         property string plainText: ""
@@ -981,12 +981,12 @@ FocusScope {
             id: hoverTooltipText
             objectName: "hoverTooltipText"
             anchors.fill: parent
-            anchors.margins: 8
+            anchors.margins: Ui.Theme.metrics.SPACE_ROW
             wrapMode: Text.Wrap
             textFormat: Text.StyledText
             color: hoverTooltip.errorShown ? editorPalette.errorUnderline : editorPalette.text
             font.family: Ui.Theme.fonts.FONT_MONO
-            font.pixelSize: 12
+            font.pixelSize: Ui.Theme.fonts.FONT_BODY
             text: hoverTooltip.htmlText
         }
     }

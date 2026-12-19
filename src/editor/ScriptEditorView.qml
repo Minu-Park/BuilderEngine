@@ -203,7 +203,12 @@ FocusScope {
             Ui.GlyphButton {
                 id: loadToggleButton
                 objectName: "ProcessingEnableToggle"
-                glyph: root.model && root.model.loaded ? "plug-connected" : "plug-disconnected"
+                checkable: true
+                uncheckedGlyph: "plug-disconnected"
+                checkedGlyph: "plug-connected"
+                checked: root.model ? root.model.loaded : false
+                // A click requests a change. The model may decline or complete later.
+                onToggled: checked = Qt.binding(() => root.model ? root.model.loaded : false)
                 tooltip: root.model && root.model.loaded ? qsTr("Unload script") : qsTr("Load script")
                 onClicked: {
                     if (root.model)
