@@ -136,11 +136,12 @@ bool isAtSignatureCommaBoundary(std::string_view line, std::size_t position) noe
 // Whether `label` names `functionName` as a whole word.
 bool signatureMatches(std::string_view label, std::string_view functionName) noexcept;
 
-// `label` split around the active parameter for bold rendering. With
-// parameter labels, the first occurrence of the active one (clamped) is
-// active. Otherwise the text between the outer parentheses is split on
-// top-level commas ('(' '<' nest), trimmed, rejoined with ", ", and the
-// active one (clamped) is marked.
+// `label` split around the active parameter for bold rendering. Explicit
+// parameter labels are matched in declaration order within the argument list.
+// If the clamped active label cannot be matched in order, nothing is bolded.
+// Without explicit labels, split the text between the outer parentheses on
+// top-level commas ('(' '<' nest), trim, rejoin with ", ", and mark the
+// clamped active parameter.
 struct SignatureParts {
     std::string before;
     std::string active;
