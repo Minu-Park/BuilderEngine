@@ -587,7 +587,6 @@ class ToolTest(unittest.TestCase):
         historical = "- 이전 지적 처리: `123abcd`의 `[P3·제안]` 해결됨 — 테스트 추가\n"
         ref = "Ref:\n" + historical
         bodies = {
-            "approval alone omits explicit empty findings": "",
             "empty heading omits explicit outcome": "지적 사항:",
             "ref without findings": ref,
             "ref without empty declaration": "지적 사항:\n" + ref,
@@ -626,6 +625,19 @@ class ToolTest(unittest.TestCase):
             "- 별도 스킬·probe·직접 빌드/테스트 미실행(수동 CI 미트리거)."))
         self.assertTrue(flow.clean_owner_comment(
             verdict + "지적 사항: 없음\nRef:\n- 검토 범위: `tests/example.cpp`"))
+
+    def test_solo_review_accepts_standalone_verdict_and_unlabeled_evidence(self):
+        row = self.owner_setup()
+        for body in ("승인", "판정: 승인", "Review coverage confirmed.\n승인",
+                     "승인\nRef:\n새로운 테스트 결과를 대조했습니다."):
+            with self.subTest(body=body):
+                row["body"] = self.fake.review_node["body"] = body
+                self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        for body in ("수정 요청", "승인\n수정 요청", "승인\n승인"):
+            with self.subTest(body=body):
+                row["body"] = self.fake.review_node["body"] = body
+                with self.assertRaises(flow.Refused):
+                    flow.validation_review(self.fake.pr)
 
     def test_native_owner_review_accepts_first_review_evidence(self):
         body = (

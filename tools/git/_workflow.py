@@ -357,16 +357,26 @@ def check_dependencies(number: int, body: str, base: str) -> None:
         ancestor(merged, base, f"prerequisite PR #{item} merge commit is absent from validated main")
 
 
+OWNER_VERDICT = re.compile(r"(?:판정[ \t]*:[ \t]*)?(승인|수정 요청|수정 필요|변경 요청)")
+
+
+def standalone_owner_verdict(raw: str) -> str | None:
+    line = raw.rstrip()
+    match = OWNER_VERDICT.fullmatch(line)
+    return match.group(1) if match else None
+
+
 def review_body_decision(body: str) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
-    verdict_seen = False
+    verdict_seen = in_reference = False
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         if verdict_seen and re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
-            break
+            in_reference = True
         verdict = REVIEW_VERDICT.fullmatch(line)
-        if REVIEW_FINDING.match(line) or (verdict and verdict.group(1) != "승인"):
+        standalone = standalone_owner_verdict(line)
+        if (not in_reference and REVIEW_FINDING.match(line)) or (standalone and standalone != "승인") or (verdict and verdict.group(1) != "승인"):
             return "CHANGES_REQUESTED"
         verdict_seen |= bool(verdict)
     return "APPROVED" if verdict_seen else None
@@ -450,15 +460,11 @@ def is_repo_owner(account) -> bool:
 
 
 def clean_owner_comment(body: str) -> bool:
-    # Only an explicit empty current findings section can open a terminal Ref.
-    # Historical disposition is not a license to put a new finding after Ref.
     if not isinstance(body, str):
         return False
     lines = body.splitlines()
-    nonempty = [line.strip() for line in lines if line.strip()]
-    if not nonempty or nonempty[0] != "판정: 승인":
+    if [verdict for row in lines if (verdict := standalone_owner_verdict(row))] != ["승인"]:
         return False
-    verdicts = 0
     in_findings = in_reference = empty = False
     empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
     reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
@@ -469,19 +475,13 @@ def clean_owner_comment(body: str) -> bool:
         rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
         re.I,
     )
-    # A prior-review receipt is evidence, not another findings section.
-    # Keep this sentence closed: arbitrary history prose can carry a real veto.
-    prior_clearance = re.compile(
-        r"[-+*] +이전 항목 처리: +(?:직전|이전) 승인 리뷰"
-        r"\(`[0-9a-f]{7,40}`\) 이후 남은 지적 없음[.。]?",
-        re.I,
-    )
-    reference_metadata = re.compile(
-        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|수명·재진입 점검|스킬/probe|"
-        r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
-        r"|직접 빌드·테스트 미실행(?:\([^\n]+\))?\.?"
-        r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
-        re.I,
+    # Ref is evidence, not a second decision or findings section. Do not
+    # require specific labels for benign evidence; still reject explicit
+    # outstanding work as well as structured findings.
+    open_work = re.compile(
+        r"미해결|수정 필요|수정 요청|남은 지적 있음|"
+        r"\b(?:unresolved|not fixed|still (?:broken|needs work)|"
+        r"please fix|requires? (?:a fix|fixing)|additional work required|fix it)\b", re.I,
     )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     # The markup exception is confined to a deliberately small Markdown
@@ -510,7 +510,7 @@ def clean_owner_comment(body: str) -> bool:
         # GitHub renders paired single-backtick C++ template tokens as
         # literal code, not as HTML. Limit this to approved Ref metadata.
         markup_input = raw
-        if simple_code_spans and in_reference and reference_metadata.fullmatch(visible):
+        if simple_code_spans and in_reference:
             parts = raw.split(tick)
             for index in range(1, len(parts), 2):
                 if template_literal.fullmatch(parts[index]):
@@ -519,21 +519,30 @@ def clean_owner_comment(body: str) -> bool:
         if hidden_markup.search(markup_input) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
         if reference.fullmatch(visible):
-            if in_reference or verdicts != 1 or not (in_findings and empty):
+            if in_reference or (in_findings and not empty):
                 return False
             in_reference = True
             continue
-        if verdict := REVIEW_VERDICT.fullmatch(line):
-            if in_reference or verdict.group(1) != "승인":
+        if standalone_owner_verdict(raw):
+            if in_reference or in_findings:
                 return False
-            verdicts += 1
-        section = re.fullmatch(r"(?:#+\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
+            continue
+        if REVIEW_VERDICT.fullmatch(line) or standalone_owner_verdict(line):
+            return False
+        section = re.fullmatch(
+            r"(?:(?:[-+]|#{1,6}|\d+[.)])\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
+        if open_work.search(line):
+            return False
         if in_reference:
+            if re.match(r"^[-+][ \t]+이전 항목 처리:", line) and not re.fullmatch(
+                    r"[-+][ \t]+이전 항목 처리: +(?:직전|이전) 승인 리뷰"
+                    r"\([`][0-9a-f]{7,40}[`]\) 이후 남은 지적 없음[.。]?", visible, re.I):
+                return False
+            if raw.startswith((" ", "\t")) or line.startswith(">") or section:
+                return False
             tags = OWNER_FINDING.findall(line)
-            if tags:
-                if len(tags) != 1 or not historical_finding.match(visible):
-                    return False
-            elif not (reference_metadata.fullmatch(visible) or prior_clearance.fullmatch(visible)):
+            if REVIEW_FINDING.match(line) or OWNER_ADVISORY.match(line) or (
+                    tags and (not empty or len(tags) != 1 or not historical_finding.match(visible))):
                 return False
         elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
@@ -549,7 +558,7 @@ def clean_owner_comment(body: str) -> bool:
             if not empty_findings.fullmatch(line):
                 return False
             empty = True
-    return verdicts == 1 and in_findings and empty
+    return not in_findings or empty
 
 
 OWNER_REVIEW_QUERY = """query($id: ID!) {
