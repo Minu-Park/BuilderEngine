@@ -315,7 +315,9 @@ generator rebuilds after any BuilderEngine change.
   view fails before the native call with `failed=true` and code
   `None`. Synchronous outputs already delivered through the callbacks
   belong to the failed invocation and must be discarded by the
-  consumer: a failed invocation publishes nothing.
+  consumer: a failed invocation publishes nothing. After an output is
+  refused, later synchronous outputs in that invocation are not delivered
+  to either callback path; any associated leases are still returned.
 - Outputs are validated against the destination rules (UTF-16-unit
   name bound 128, 65536-byte wire bound, trimmed names, reserved
   `Original` tab name) and the shape bounds of the owned-copy
