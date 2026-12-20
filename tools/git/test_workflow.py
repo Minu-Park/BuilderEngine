@@ -735,6 +735,38 @@ class ToolTest(unittest.TestCase):
         self.assertNotIn(f"tested_base={BASE}", output)
         self.assertFalse(self.fake.writes)
 
+    def test_stale_api_base_binds_to_live_main_without_waiving_tree_proof(self):
+        self.fake.remote["main"] = OTHER
+        with self.subTest("status and merge use live ref"):
+            output = self.cli(pr_status, str(PR), "--json")
+            self.assertEqual(json.loads(output)["base"], OTHER)
+            self.assertIn("Would squash", self.merge_dry())
+            output = self.cli(validate_pr, str(PR), "--expect-head", HEAD)
+            self.assertIn(f"current_main={OTHER}", output)
+            self.assertIn(f"tested_base={BASE}", output)
+        self.fake.prospective_tree = "f" * 40
+        self.assertIn("changes the CI-tested inputs", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.add((BASE, OTHER))
+        self.assertIn("not a known ancestor of live main", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.clear()
+        self.fake.remote[BRANCH] = BASE
+        self.assertIn("disagree about the current head", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_live_target_moving_during_preflight_still_blocks(self):
+        original = flow.remote_tip
+        sightings = 0
+        def moving(branch, **kwargs):
+            nonlocal sightings
+            if branch == "main":
+                sightings += 1
+                if sightings > 1:
+                    return OTHER
+            return original(branch, **kwargs)
+        with patch.object(flow, "remote_tip", side_effect=moving):
+            self.assertIn("bindings", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
     def test_rerun_of_same_head_is_accepted_and_newer_run_supersedes(self):
         self.fake.runs = [run(ident=19), run(attempt=2)]
         self.fake.jobs = [job(attempt=2)]
