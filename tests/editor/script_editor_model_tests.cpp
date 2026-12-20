@@ -598,6 +598,88 @@ private slots:
         QVERIFY(watcher.result.document == native->version());
     }
 
+    void buildConsoleNotificationCannotReplaceActiveAdmission() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ScriptEditorModel model;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        model.setEnvironment(*environment);
+        model.setScratchRoot(dir.path().toStdString());
+        auto& workspace = model.workspace();
+        const std::string first = workspace.currentId();
+        QVERIFY(workspace.replaceText(first, "auto img = get().image();\n").isOk());
+        model.newScript();
+        const std::string second = workspace.currentId();
+        QVERIFY(workspace.replaceText(second, "auto other = get().image();\n").isOk());
+        model.select(0);
+        const auto firstVersion = workspace.document(first)->version();
+
+        int admissions = 0;
+        model.setBuildAdmission([&] {
+            ++admissions;
+            return std::string();
+        });
+        bool notified = false;
+        connect(model.console(), &QAbstractItemModel::rowsInserted, &model, [&] {
+            if (!std::exchange(notified, true)) {
+                model.select(1);
+                model.build();
+            }
+        }, Qt::DirectConnection);
+
+        BuildWatcher watcher;
+        watcher.watch(&model);
+        model.build();
+        QVERIFY2(watcher.wait(), "build did not finish");
+        QVERIFY(notified);
+        QCOMPARE(admissions, 1);
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QVERIFY(watcher.result.document == firstVersion);
+        QVERIFY(!workspace.describe(first).value().dirtySinceBuild);
+        QVERIFY(workspace.describe(second).value().dirtySinceBuild);
+        QCOMPARE(workspace.currentId(), second);
+    }
+
+    void closingDocumentFromBuildNotificationDoesNotLaunchIt() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ScriptEditorModel model;
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        model.setEnvironment(*environment);
+        model.setScratchRoot(dir.path().toStdString());
+        auto& workspace = model.workspace();
+        model.newScript();
+        const auto closing = workspace.currentId();
+        QVERIFY(workspace.replaceText(closing, "auto img = get().image();\n").isOk());
+        bool closed = false;
+        connect(model.console(), &QAbstractItemModel::rowsInserted, &model, [&] {
+            if (!std::exchange(closed, true)) {
+                model.removeCurrent();
+            }
+        }, Qt::DirectConnection);
+
+        BuildWatcher watcher;
+        watcher.watch(&model);
+        model.build();
+        QVERIFY(closed);
+        QVERIFY(workspace.describe(closing).isErr());
+        QVERIFY(!model.building());
+        QVERIFY(!watcher.done);
+
+        QVERIFY(workspace.replaceText(workspace.currentId(), "auto img = get().image();\n").isOk());
+        model.build();
+        QVERIFY2(watcher.wait(), "surviving document could not build");
+        QCOMPARE(watcher.result.id.value, std::uint64_t{1});
+        QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+    }
+
     void buildAdmissionThrowRefusesAndRetrySucceeds() {
         auto environment = detectEnvironment();
         if (!environment) {

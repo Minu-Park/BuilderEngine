@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QPointer>
+#include <QScopeGuard>
 #include <QUuid>
 
 #include <algorithm>
@@ -299,6 +300,16 @@ void ScriptEditorModel::build() {
     if (!canBuild() || admitting_) {
         return;
     }
+    // Hold admission across synchronous diagnostics, console and client
+    // notifications, not just the optional host callback. A nested build
+    // must not overwrite the pending request or consume its build ID.
+    const QPointer<ScriptEditorModel> alive(this);
+    admitting_ = true;
+    auto releaseAdmission = qScopeGuard([alive] {
+        if (alive) {
+            alive->admitting_ = false;
+        }
+    });
     if (buildAdmission_) {
         // The host decides before any build state is read or taken. A build
         // requested from inside the callback (e.g. under a modal prompt) is
@@ -309,8 +320,6 @@ void ScriptEditorModel::build() {
         // touch nothing if the model was destroyed while it ran (e.g. the
         // editor closed under a modal prompt).
         const BuildAdmission admission = buildAdmission_;
-        const QPointer<ScriptEditorModel> alive(this);
-        admitting_ = true;
         std::string refusal;
         try {
             refusal = admission();
@@ -322,7 +331,6 @@ void ScriptEditorModel::build() {
         if (!alive) {
             return;
         }
-        admitting_ = false;
         if (!refusal.empty()) {
             appendConsole(QString::fromStdString(refusal), QStringLiteral("error"), 0, workspace_.currentId());
             return;
@@ -355,7 +363,15 @@ void ScriptEditorModel::build() {
     if (bridge_) {
         bridge_->clearBuildDiagnostics(native->id());
     }
+    if (!alive || !workspace_.document(current)) {
+        return;
+    }
     appendConsole(QStringLiteral("Building %1...").arg(title), QStringLiteral("command"), 0, current);
+    // A notification may change selection or close the sampled document.
+    // Continue for the original document only if it still exists.
+    if (!alive || !workspace_.document(current)) {
+        return;
+    }
 
     builder::script::ScriptBuildRequest request;
     request.id = pending.id;
@@ -365,13 +381,21 @@ void ScriptEditorModel::build() {
 
     pending.environmentGeneration = environmentGeneration_;
     pending_ = pending;
-    if (!buildClient_->start(std::move(request))) {
-        pending_.reset();
-        appendConsole(QStringLiteral("Build could not be started."), QStringLiteral("error"), 0, current);
-        emit buildStateChanged();
+    const bool started = buildClient_->start(std::move(request));
+    if (!alive) {
         return;
     }
-    ++nextBuildId_;
+    if (!started) {
+        pending_.reset();
+        appendConsole(QStringLiteral("Build could not be started."), QStringLiteral("error"), 0, current);
+        if (!alive) {
+            return;
+        }
+    } else {
+        ++nextBuildId_;
+    }
+    admitting_ = false;
+    releaseAdmission.dismiss();
     emit buildStateChanged();
 }
 
