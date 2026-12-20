@@ -1023,6 +1023,33 @@ void sameLibraryOutputIsolation() {
 #endif
 }
 
+void independentLibrariesLoadDuringConcurrentUnloads() {
+    if (!fixturesUsable("independentLibrariesLoadDuringConcurrentUnloads")) return;
+    const FixtureBuild& build = fixtureBuild();
+    std::atomic<bool> start{false};
+    auto repeatedlyLoad = [&](const std::string& library, const char* symbol, bool& success) {
+        while (!start.load()) std::this_thread::yield();
+        for (int iteration = 0; iteration < 50; ++iteration) {
+            Runtime runtime;
+            if (!runtime.loadLibrary(library, {}, symbol, {}, nullptr)) {
+                success = false;
+                return;
+            }
+            runtime.release();
+        }
+    };
+    bool normal = true;
+    bool compatible = true;
+    std::thread first(repeatedlyLoad, std::cref(build.libPath), "process_frame", std::ref(normal));
+    std::thread second(repeatedlyLoad, std::cref(build.compatibleIdentityPath),
+                       "process_valid_output", std::ref(compatible));
+    start.store(true);
+    first.join();
+    second.join();
+    CHECK(normal);
+    CHECK(compatible);
+}
+
 void transactionalLoadAndCompatibility() {
     if (!fixturesUsable("transactionalLoadAndCompatibility")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2194,6 +2221,7 @@ int main() {
     fixtureLifecycle();
     compatibilityPredicate();
     sameLibraryOutputIsolation();
+    independentLibrariesLoadDuringConcurrentUnloads();
     transactionalLoadAndCompatibility();
     failedInvocationsPublishNothing();
     throwingOwnedOutputConsumerRejectsInvocation();

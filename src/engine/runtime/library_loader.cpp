@@ -27,9 +27,11 @@ namespace fs = std::filesystem;
 namespace builder::script::detail {
 namespace {
 
-// Process-wide set of canonical library paths owned by active loaders.
+// Serialize native open/close with their occupancy updates. Handle values can
+// be recycled as soon as native close returns. Keep reservations visible
+// through close, including to library hooks reentering on the same thread.
 struct ActiveLibraryPaths {
-    std::mutex mutex;
+    std::recursive_mutex mutex;
     std::set<std::string> values;
     std::set<void*> handles;
 };
@@ -168,19 +170,16 @@ std::string canonicalLibraryKey(const std::string& path) {
 
 bool reserveLibraryPath(const std::string& key) {
     ActiveLibraryPaths& paths = activeLibraryPaths();
-    std::lock_guard<std::mutex> lock(paths.mutex);
     return paths.values.insert(key).second;
 }
 
 bool reserveLibraryHandle(void* handle) {
     ActiveLibraryPaths& paths = activeLibraryPaths();
-    std::lock_guard<std::mutex> lock(paths.mutex);
     return paths.handles.insert(handle).second;
 }
 
 void releaseLibraryOccupancy(const std::string& key, void* handle) {
     ActiveLibraryPaths& paths = activeLibraryPaths();
-    std::lock_guard<std::mutex> lock(paths.mutex);
     paths.values.erase(key);
     if (handle) paths.handles.erase(handle);
 }
@@ -317,21 +316,21 @@ LibraryLoader::LibraryLoader(std::string path)
     : _path(std::move(path)) {}
 
 LibraryLoader::~LibraryLoader() {
-    void* ownedHandle = nullptr;
+    const std::lock_guard<std::recursive_mutex> lifecycle(activeLibraryPaths().mutex);
+    void* handle = nullptr;
     {
-        std::lock_guard<std::mutex> lock(_mutex);
-        if (_handle) {
-            if (_ownsHandle) ownedHandle = _handle;
+        const std::lock_guard<std::mutex> lock(_mutex);
+        handle = std::exchange(_handle, nullptr);
+    }
+    if (handle) {
 #if defined(_WIN32)
-            FreeLibrary(static_cast<HMODULE>(_handle));
+        FreeLibrary(static_cast<HMODULE>(handle));
 #else
-            dlclose(_handle);
+        dlclose(handle);
 #endif
-            _handle = nullptr;
-        }
     }
     if (_ownsOccupancy) {
-        releaseLibraryOccupancy(_occupancyKey, ownedHandle);
+        releaseLibraryOccupancy(_occupancyKey, _ownsHandle ? handle : nullptr);
     }
 }
 
@@ -339,19 +338,22 @@ std::shared_ptr<LibraryLoader> LibraryLoader::load(
     const std::string& path,
     const std::vector<std::string>& dependencyDirectories,
     std::string* error) {
+    std::string occupancyKey = canonicalLibraryKey(path);
+    // Declare the lock first so failure paths close any acquired native
+    // reference and release their reservation before another thread enters.
+    const std::lock_guard<std::recursive_mutex> lifecycle(activeLibraryPaths().mutex);
     auto loader = std::shared_ptr<LibraryLoader>(new LibraryLoader(path));
-    const std::string occupancyKey = canonicalLibraryKey(path);
-    if (!reserveLibraryPath(occupancyKey)) {
+    loader->_occupancyKey = std::move(occupancyKey);
+    if (!reserveLibraryPath(loader->_occupancyKey)) {
         const std::string loadError =
-            "The dynamic library is already active in this process: " + occupancyKey;
+            "The dynamic library is already active in this process: " + loader->_occupancyKey;
         if (error) {
             *error = loadError;
         }
         std::fprintf(stderr, "[DynamicLibraryLoader] Refusing duplicate library path: %s\n",
-                     occupancyKey.c_str());
+                     loader->_occupancyKey.c_str());
         return nullptr;
     }
-    loader->_occupancyKey = occupancyKey;
     loader->_ownsOccupancy = true;
 
     prepareProcessRuntimePaths(dependencyDirectories);
@@ -392,7 +394,7 @@ std::shared_ptr<LibraryLoader> LibraryLoader::load(
     // Distinct canonical paths (for example, hard links) can still name the
     // same native mapping, whose callback and script state are shared.
     if (!reserveLibraryHandle(loader->_handle)) {
-        if (error) *error = "The dynamic library is already active in this process: " + occupancyKey;
+        if (error) *error = "The dynamic library is already active in this process: " + loader->_occupancyKey;
         return nullptr;
     }
     loader->_ownsHandle = true;
