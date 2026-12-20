@@ -48,10 +48,12 @@ head invalidates both:
    successfully, with its one `BE Validation` verdict job and proof step
    successful on the exact head.
 2. The latest qualifying review on that head approves it: an independent
-   native approval by an authorized non-author, or the verified clean
-   owner `COMMENTED` approval (first nonempty plain-text line `승인` or `판정: 승인`, unedited visible
-   review node), under the same review-record rules as GE. Current-head
-   vetoes block both routes.
+   native `APPROVED` by an authorized non-author, or an owner `COMMENTED`
+   review whose first nonempty plain-text line is `승인` or `판정: 승인`.
+   Both routes verify a matching visible, unedited GitHub review node. The
+   native structured state or first comment line supplies the verdict;
+   explanatory body text does not. Current-head vetoes block both routes.
+
 
 Display-only commit statuses (`BE validation / PR #42`) never satisfy the
 merge gate; the tool re-verifies the official run and the review records
