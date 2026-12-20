@@ -9,7 +9,7 @@ import sys
 # Running preflight, including --dry-run, must not dirty the worktree.
 sys.dont_write_bytecode = True
 
-from _workflow import (Refused, branch_pull, pr_binding, prepare, pull,
+from _workflow import (MAIN, Refused, branch_pull, git, prepare, pull,
                        push_candidate, remote_tip)
 
 
@@ -22,15 +22,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         candidate = prepare(args.expect_head)
+        if git("rev-parse", f"{candidate.base}^{{tree}}").strip() == git(
+                "rev-parse", f"{candidate.head}^{{tree}}").strip():
+            raise Refused("the work branch has no changes against current main")
         pr = pull(args.pr) if args.pr is not None else branch_pull(candidate.branch)
         tip = remote_tip(candidate.branch, optional=True)
         if pr is not None:
-            if pr["head"]["ref"] != candidate.branch or pr["base"]["sha"] != candidate.base:
-                raise Refused("this is not the PR work branch or its base has changed")
+            # The PR API can lag after main advances. Both reads still
+            # verify repository, target ref and old head; prepare() and
+            # push_candidate() bind and recheck the actual origin/main SHA.
+            if (pr["base"]["ref"], pr["head"]["ref"]) != (MAIN, candidate.branch):
+                raise Refused("this is not the PR work branch or its target")
             if pr["head"]["sha"] != tip:
                 raise Refused("origin and GitHub disagree about the PR head")
-            if pr_binding(pull(pr["number"])) != pr_binding(pr):
-                raise Refused("PR head or base changed during preflight")
+            confirmed = pull(pr["number"])
+            if (confirmed["base"]["ref"], confirmed["head"]["ref"], confirmed["head"]["sha"]) != (
+                MAIN, candidate.branch, tip
+            ):
+                raise Refused("PR head or target changed during preflight")
         push_candidate(candidate, tip, dry_run=args.dry_run)
         if args.dry_run:
             print(f"Would push {candidate.head} to origin/{candidate.branch}")
