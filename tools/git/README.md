@@ -49,7 +49,7 @@ head invalidates both:
    successful on the exact head.
 2. The latest qualifying review on that head approves it: an independent
    native approval by an authorized non-author, or the verified clean
-   owner `COMMENTED` approval (`판정: 승인`, no findings, unedited visible
+   owner `COMMENTED` approval (first nonempty plain-text line `승인` or `판정: 승인`, unedited visible
    review node), under the same review-record rules as GE. Current-head
    vetoes block both routes.
 
