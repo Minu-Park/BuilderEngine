@@ -663,6 +663,27 @@ class ToolTest(unittest.TestCase):
         ):
             self.assertFalse(flow.clean_owner_comment(rejected))
 
+    def test_native_owner_review_accepts_lifecycle_reference_code(self):
+        body = (
+            "판정: 승인\n\n지적 사항:\n- 없음\n\nRef:\n"
+            "- 깊이 등급: (A) pr-opened 전체 리뷰.\n"
+            "- 수명·재진입 점검: `QPointer<ScriptEditorModel> alive` + "
+            "`qScopeGuard`로 재진입과 문서 수명 확인.\n"
+            "- 직접 빌드·테스트 미실행(diff 및 코드 검토)."
+        )
+        row = self.owner_setup()
+        row["body"] = body
+        self.fake.review_node["body"] = body
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        for rejected in (
+            body.replace("`QPointer<ScriptEditorModel> alive`", "QPointer<ScriptEditorModel> alive"),
+            body.replace("`QPointer<ScriptEditorModel> alive`", "<span hidden>evidence</span>"),
+            body.replace("`qScopeGuard`", "<!-- hidden -->"),
+            body.replace("`qScopeGuard`", "[P2] unresolved"),
+            body + "\n- 제안: unresolved",
+        ):
+            self.assertFalse(flow.clean_owner_comment(rejected))
+
     def test_followup_review_history_receipt_is_structured(self):
         prefix = "판정: 승인\n\n지적 사항:\n- 없음\n\nRef:\n"
         receipt = "- 이전 항목 처리: 직전 승인 리뷰(`fe76f348`) 이후 남은 지적 없음."

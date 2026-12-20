@@ -477,7 +477,7 @@ def clean_owner_comment(body: str) -> bool:
         re.I,
     )
     reference_metadata = re.compile(
-        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
+        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|수명·재진입 점검|스킬/probe|"
         r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
         r"|직접 빌드·테스트 미실행(?:\([^\n]+\))?\.?"
         r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
@@ -489,7 +489,16 @@ def clean_owner_comment(body: str) -> bool:
         if not visible.strip():
             continue
         line = visible.replace("*", "").replace("_", "").strip()
-        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
+        # GitHub renders paired single-backtick C++ template tokens as
+        # literal code, not as HTML. Limit this to approved Ref metadata.
+        markup_input = raw
+        if in_reference and reference_metadata.fullmatch(visible):
+            markup_input = re.sub(
+                r"(?<![`\\])`QPointer<[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*>(?: [A-Za-z_]\w*)?`(?!`)",
+                lambda m: m[0].replace("<", "").replace(">", ""),
+                raw,
+            )
+        if hidden_markup.search(markup_input) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
         if reference.fullmatch(visible):
             if in_reference or verdicts != 1 or not (in_findings and empty):
