@@ -321,6 +321,8 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows[0]["body"] = "판정: 승인\n- [P2] Behavior regresses\nRef\n- [P3] evidence"
         self.assertIn("changes requested", self.merge_dry(success=False))
         self.fake.review_rows[0]["body"] = "판정: 승인\nRef\n- [P3] evidence"
+        self.assertIn("changes requested", self.merge_dry(success=False))
+        self.fake.review_rows[0]["body"] = "판정: 승인\nRef\n- Previously resolved: [P3] Evidence was verified."
         self.assertIn("Would squash", self.merge_dry())
 
     def test_trusted_native_red_comment_blocks_without_granting_approval(self):
@@ -332,7 +334,7 @@ class ToolTest(unittest.TestCase):
         self.assertIn("changes requested by checker", self.merge_dry(success=False))
         note["body"] = "판정: 승인\nRef\n2. Severity: [P1] Existing evidence"
         self.fake.review_rows = [note]
-        self.assertIn("independent", self.merge_dry(success=False))
+        self.assertIn("changes requested by checker", self.merge_dry(success=False))
 
     def test_clean_explicit_comment_clears_only_own_textual_veto(self):
         old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
@@ -638,6 +640,22 @@ class ToolTest(unittest.TestCase):
                 row["body"] = self.fake.review_node["body"] = body
                 with self.assertRaises(flow.Refused):
                     flow.validation_review(self.fake.pr)
+
+    def test_neutral_followup_preserves_verdict_but_structured_finding_blocks(self):
+        original = self.owner_setup()
+        later = {**original, "id": 3, "body": "There are no unresolved findings.",
+                 "submitted_at": "2026-12-17T20:00:59Z"}
+        self.fake.review_rows.append(later)
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        red = {**original, "id": 17, "body": "수정 요청",
+               "submitted_at": "2026-12-17T19:59:58Z"}
+        original["body"] = self.fake.review_node["body"] = "승인"
+        self.fake.review_rows.insert(0, red)
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        for body in ("수정 요청", "Findings:\n- Test misses a case.", "Ref:\n- [P2] Current finding"):
+            later["body"] = body
+            with self.assertRaisesRegex(flow.Refused, "changes requested"):
+                flow.validation_review(self.fake.pr)
 
     def test_native_owner_review_accepts_first_review_evidence(self):
         body = (

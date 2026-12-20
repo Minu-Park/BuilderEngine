@@ -366,19 +366,69 @@ def standalone_owner_verdict(raw: str) -> str | None:
     return match.group(1) if match else None
 
 
+FINDINGS_HEADING = re.compile(
+    r"(?:(?:[-+]|#{1,6}|\d+[.)])\s*)?(?:findings|지적 사항|지적사항)\s*(?:[:：]\s*(.*))?", re.I,
+)
+EMPTY_FINDINGS = re.compile(
+    r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I,
+)
+
+
+def structured_findings(body: str) -> bool:
+    active = False
+    for raw in body.splitlines():
+        line = raw.strip().replace("*", "").replace("_", "").strip()
+        if not line:
+            continue
+        if re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
+            active = False
+            continue
+        if section := FINDINGS_HEADING.fullmatch(line):
+            active = True
+            line = section.group(1) or ""
+        if active and line and not EMPTY_FINDINGS.fullmatch(line):
+            return True
+    return False
+
+
+_SEVERITY = r"`?\[\s*P[0-3][^\]]*\]`?"
+HISTORICAL_FINDING = re.compile(
+    rf"^[-+*] +(?:이전 지적 처리:.*?{_SEVERITY} +해결됨(?=\s|[.!。]|$)"
+    rf"|이전 +{_SEVERITY} +해결 확인: +\S"
+    rf"|Previously resolved:.*?{_SEVERITY}(?=\s|[.!。]|$))",
+    re.I,
+)
+# Ref is evidence, not a second decision or findings section. Do not
+# require specific labels for benign evidence; still reject explicit
+# outstanding work as well as structured findings.
+OPEN_WORK = re.compile(
+    r"미해결|수정 필요|수정 요청|남은 지적 있음|"
+    r"\b(?:unresolved|not fixed|still (?:broken|needs work)|"
+    r"please fix|requires? (?:a fix|fixing)|additional work required|fix it|not approved(?: yet)?|approval withdrawn)\b", re.I,
+)
+
+def explicit_open_work(line: str) -> bool:
+    neutral = re.sub(r"\bno unresolved (?:findings|issues|items)\b", "", line, flags=re.I)
+    return bool(OPEN_WORK.search(neutral))
+
+
 def review_body_decision(body: str) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
+    if structured_findings(body):
+        return "CHANGES_REQUESTED"
     verdict_seen = in_reference = False
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
-        if verdict_seen and re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
+        if re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
             in_reference = True
+            continue
         verdict = REVIEW_VERDICT.fullmatch(line)
         standalone = standalone_owner_verdict(line)
-        if (not in_reference and REVIEW_FINDING.match(line)) or (standalone and standalone != "승인") or (verdict and verdict.group(1) != "승인"):
+        if (explicit_open_work(line) or (REVIEW_FINDING.match(line) and
+                not (in_reference and HISTORICAL_FINDING.match(line))) or (standalone and standalone != "승인") or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
-        verdict_seen |= bool(verdict)
+        verdict_seen |= bool(verdict or (standalone == "승인" and not in_reference and clean_owner_comment(body)))
     return "APPROVED" if verdict_seen else None
 
 
@@ -466,23 +516,7 @@ def clean_owner_comment(body: str) -> bool:
     if [verdict for row in lines if (verdict := standalone_owner_verdict(row))] != ["승인"]:
         return False
     in_findings = in_reference = empty = False
-    empty_findings = re.compile(r"(?:(?:[-+*]|\d+[.)])\s*)?(?:none|no findings|없음|없습니다|해당 없음|0)[.。]?$", re.I)
     reference = re.compile(r"(?:#{1,6}[ \t]+)?Ref[ \t]*:?", re.I)
-    severity = r"`?\[\s*P[0-3][^\]]*\]`?"
-    historical_finding = re.compile(
-        rf"^[-+*] +(?:이전 지적 처리:.*?{severity} +해결됨(?=\s|[.!。]|$)"
-        rf"|이전 +{severity} +해결 확인: +\S"
-        rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
-        re.I,
-    )
-    # Ref is evidence, not a second decision or findings section. Do not
-    # require specific labels for benign evidence; still reject explicit
-    # outstanding work as well as structured findings.
-    open_work = re.compile(
-        r"미해결|수정 필요|수정 요청|남은 지적 있음|"
-        r"\b(?:unresolved|not fixed|still (?:broken|needs work)|"
-        r"please fix|requires? (?:a fix|fixing)|additional work required|fix it)\b", re.I,
-    )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
     # The markup exception is confined to a deliberately small Markdown
     # subset: plain text and paired, line-local single-backtick code spans.
@@ -529,9 +563,8 @@ def clean_owner_comment(body: str) -> bool:
             continue
         if REVIEW_VERDICT.fullmatch(line) or standalone_owner_verdict(line):
             return False
-        section = re.fullmatch(
-            r"(?:(?:[-+]|#{1,6}|\d+[.)])\s*)?(?:findings|지적 사항|지적사항)\s*[:：]?\s*(.*)", line, re.I)
-        if open_work.search(line):
+        section = FINDINGS_HEADING.fullmatch(line)
+        if explicit_open_work(line):
             return False
         if in_reference:
             if re.match(r"^[-+][ \t]+이전 항목 처리:", line) and not re.fullmatch(
@@ -542,7 +575,7 @@ def clean_owner_comment(body: str) -> bool:
                 return False
             tags = OWNER_FINDING.findall(line)
             if REVIEW_FINDING.match(line) or OWNER_ADVISORY.match(line) or (
-                    tags and (not empty or len(tags) != 1 or not historical_finding.match(visible))):
+                    tags and (not empty or len(tags) != 1 or not HISTORICAL_FINDING.match(visible))):
                 return False
         elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
@@ -551,11 +584,11 @@ def clean_owner_comment(body: str) -> bool:
                 return False
             in_findings = True
             if section.group(1):
-                empty = bool(empty_findings.fullmatch(section.group(1)))
+                empty = bool(EMPTY_FINDINGS.fullmatch(section.group(1)))
                 if not empty:
                     return False
         elif in_findings:
-            if not empty_findings.fullmatch(line):
+            if not EMPTY_FINDINGS.fullmatch(line):
                 return False
             empty = True
     return not in_findings or empty
@@ -605,7 +638,10 @@ def verify_owner_review_node(item: dict, pr: dict) -> str:
 def owner_validation_review(rows: list[dict], pr: dict) -> ValidationReview:
     head = pr["head"]["sha"]
     own = [row for row in rows if row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN
-           and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}]
+           and row.get("state") in {"COMMENTED", "APPROVED", "DISMISSED", "CHANGES_REQUESTED"}
+           and (row.get("state") != "COMMENTED" or
+                review_body_decision(row.get("body") or "") is not None or
+                any(standalone_owner_verdict(line) for line in (row.get("body") or "").splitlines()))]
     if not own:
         raise Refused("owner approval requires an exact-head clean owner COMMENTED review")
     latest = max(own, key=lambda row: review_order(row, "submitted_at"))
