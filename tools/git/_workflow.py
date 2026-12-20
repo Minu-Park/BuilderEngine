@@ -352,7 +352,7 @@ COMMENT_CHANGE_REQUEST = {"수정 요청", "판정: 수정 요청", "판정: 수
 def review_body_decision(body: str) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
-    first = next((row for row in body.splitlines() if row.strip()), "")
+    first = next((row for row in body.removeprefix("\ufeff").splitlines() if row.strip()), "")
     if first.rstrip() in COMMENT_APPROVAL:
         return "APPROVED"
     if first.rstrip() in COMMENT_CHANGE_REQUEST:

@@ -559,6 +559,14 @@ class ToolTest(unittest.TestCase):
 
 
 
+    def test_first_control_line_has_six_exact_spellings(self):
+        for verdict in ("승인", "판정: 승인"):
+            self.assertEqual(flow.review_body_decision("\ufeff\n  \n" + verdict + "  \n수정 요청"), "APPROVED")
+        for verdict in ("수정 요청", "판정: 수정 요청", "판정: 수정 필요", "판정: 변경 요청"):
+            self.assertEqual(flow.review_body_decision(verdict + "\n승인"), "CHANGES_REQUESTED")
+        for invalid in (" 승인", "**승인**", "판정 : 승인", "판정:승인", "Summary\n승인"):
+            self.assertIsNone(flow.review_body_decision(invalid))
+
     def test_solo_review_accepts_standalone_verdict_and_unlabeled_evidence(self):
         row = self.owner_setup()
         for body in ("승인", "판정: 승인", "\n승인\nReview coverage confirmed.",
