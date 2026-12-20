@@ -354,8 +354,9 @@ reference to the image storage.
 
 The private loader (`src/engine/runtime/library_loader.cpp`, a port of
 Playground `DynamicLibraryLoader` without Qt) reserves each canonical
-library path exclusively process-wide (a duplicate load fails with an
-"already active" error; a failed load releases the reservation),
+library path and native mapping exclusively process-wide (including path aliases
+that the OS resolves to the same mapping). A duplicate load fails with an
+"already active" error, and a failed load releases its own reservation. The loader
 prepends existing dependency directories to `PATH` under a lock on
 every platform, and on Windows registers them persistently with
 `AddDllDirectory` (with `SetDefaultDllDirectories` configured once).

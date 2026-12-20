@@ -29,7 +29,7 @@ public:
         std::string* error = nullptr);
 
     /**
-     * @brief Unloads the library and releases its canonical-path reservation.
+     * @brief Unloads the library and releases its path and native-mapping reservations.
      */
     ~LibraryLoader();
 
@@ -50,6 +50,7 @@ private:
     std::string _path;
     std::string _occupancyKey;
     bool _ownsOccupancy = false;
+    bool _ownsHandle = false;
     void* _handle = nullptr;
     mutable std::mutex _mutex;
 };

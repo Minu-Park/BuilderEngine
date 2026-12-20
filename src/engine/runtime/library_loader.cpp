@@ -31,6 +31,7 @@ namespace {
 struct ActiveLibraryPaths {
     std::mutex mutex;
     std::set<std::string> values;
+    std::set<void*> handles;
 };
 
 // Serializes process-global dynamic-library search-path changes.
@@ -171,10 +172,17 @@ bool reserveLibraryPath(const std::string& key) {
     return paths.values.insert(key).second;
 }
 
-void releaseLibraryPath(const std::string& key) {
+bool reserveLibraryHandle(void* handle) {
+    ActiveLibraryPaths& paths = activeLibraryPaths();
+    std::lock_guard<std::mutex> lock(paths.mutex);
+    return paths.handles.insert(handle).second;
+}
+
+void releaseLibraryOccupancy(const std::string& key, void* handle) {
     ActiveLibraryPaths& paths = activeLibraryPaths();
     std::lock_guard<std::mutex> lock(paths.mutex);
     paths.values.erase(key);
+    if (handle) paths.handles.erase(handle);
 }
 
 bool isDirectory(const std::string& path) {
@@ -309,9 +317,11 @@ LibraryLoader::LibraryLoader(std::string path)
     : _path(std::move(path)) {}
 
 LibraryLoader::~LibraryLoader() {
+    void* ownedHandle = nullptr;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         if (_handle) {
+            if (_ownsHandle) ownedHandle = _handle;
 #if defined(_WIN32)
             FreeLibrary(static_cast<HMODULE>(_handle));
 #else
@@ -321,7 +331,7 @@ LibraryLoader::~LibraryLoader() {
         }
     }
     if (_ownsOccupancy) {
-        releaseLibraryPath(_occupancyKey);
+        releaseLibraryOccupancy(_occupancyKey, ownedHandle);
     }
 }
 
@@ -379,6 +389,13 @@ std::shared_ptr<LibraryLoader> LibraryLoader::load(
         return nullptr;
     }
 #endif
+    // Distinct canonical paths (for example, hard links) can still name the
+    // same native mapping, whose callback and script state are shared.
+    if (!reserveLibraryHandle(loader->_handle)) {
+        if (error) *error = "The dynamic library is already active in this process: " + occupancyKey;
+        return nullptr;
+    }
+    loader->_ownsHandle = true;
     return loader;
 }
 

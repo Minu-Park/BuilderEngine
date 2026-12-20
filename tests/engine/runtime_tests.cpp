@@ -991,6 +991,38 @@ void fixtureLifecycle() {
     }
 }
 
+void sameLibraryOutputIsolation() {
+#if defined(__APPLE__) || defined(__linux__)
+    if (!fixturesUsable("sameLibraryOutputIsolation")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    const fs::path alias = pathFromUtf8(lib + ".hardlink");
+    fs::create_hard_link(pathFromUtf8(lib), alias);
+    const auto aliasPath = utf8Path(alias);
+    Runtime second;
+    int firstOutputs = 0;
+    int secondOutputs = 0;
+    second.setOutputConsumer([&](RuntimeOutput&&) { ++secondOutputs; });
+    {
+        Runtime first;
+        first.setOutputConsumer([&](RuntimeOutput&&) { ++firstOutputs; });
+        CHECK(loadOk(first, lib, "process_frame"));
+        std::string error;
+        CHECK(!second.loadLibrary(aliasPath, {}, "process_frame", {}, &error));
+        CHECK(error.find("already active") != std::string::npos);
+        CHECK(first.initialize());
+        CHECK(firstOutputs == 1);
+        CHECK(secondOutputs == 0);
+        first.release();
+        CHECK(!second.loadLibrary(aliasPath, {}, "process_frame", {}, &error));
+    }
+    CHECK(loadOk(second, aliasPath, "process_frame"));
+    CHECK(second.initialize());
+    CHECK(secondOutputs == 1);
+    second.release();
+    fs::remove(alias);
+#endif
+}
+
 void transactionalLoadAndCompatibility() {
     if (!fixturesUsable("transactionalLoadAndCompatibility")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2161,6 +2193,7 @@ int main() {
     runtimeValueTypes();
     fixtureLifecycle();
     compatibilityPredicate();
+    sameLibraryOutputIsolation();
     transactionalLoadAndCompatibility();
     failedInvocationsPublishNothing();
     throwingOwnedOutputConsumerRejectsInvocation();
