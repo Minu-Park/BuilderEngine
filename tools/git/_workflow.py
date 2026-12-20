@@ -771,14 +771,24 @@ def verify_tools_at_base(base: str, paths: tuple[str, ...]) -> None:
             raise Refused("tool differs from current main; run it from an up-to-date trusted checkout")
 
 
+def pull_at_live_refs(number: int) -> dict:
+    """Check the API branch identities, binding the target SHA to origin."""
+    pr = pull(number, ready=True)
+    base = sha(remote_tip(MAIN), "live main")
+    if remote_tip(pr["head"]["ref"]) != pr["head"]["sha"]:
+        raise Refused("PR and origin disagree about the current head")
+    advertised = pr["base"]["sha"]
+    if advertised != base:
+        ancestor(advertised, base, "the PR API base is not a known ancestor of live main")
+    return {**pr, "base": {**pr["base"], "sha": base}}
+
+
 def eligibility(number: int, expected: str | None = None) -> MergePlan:
     verify_origin()
-    pr = pull(number, ready=True)
+    pr = pull_at_live_refs(number)
     head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
     if expected is not None and sha(expected, "expected head") != head:
         raise Refused("PR HEAD does not match --expect-head")
-    if remote_tip(MAIN) != base or remote_tip(branch) != head:
-        raise Refused("PR and origin disagree about the current base or head")
     common, tree = prospective_squash(base, head)
     verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/merge_pr.py"))
     check_commit_policy(common, head)
@@ -793,7 +803,7 @@ def eligibility(number: int, expected: str | None = None) -> MergePlan:
     check_dependencies(number, body, base)
     review = validation_review(pr)
     run = exact_ci(pr, tree=tree)
-    confirmed = pull(number, ready=True)
+    confirmed = pull_at_live_refs(number)
     if (pr_binding(confirmed) != pr_binding(pr) or confirmed.get("body") != pr.get("body") or
             confirmed.get("user") != pr.get("user") or remote_tip(MAIN) != base or remote_tip(branch) != head):
         raise Refused("PR bindings or prerequisite declarations changed while verifying merge evidence")
@@ -808,16 +818,14 @@ def preview_validation(number: int, expected_head: str) -> tuple[dict, Validatio
     (a) the latest official automatic CI run succeeded on that head, and
     (b) the latest qualifying review on that head approves it."""
     verify_origin()
-    pr = pull(number, ready=True)
+    pr = pull_at_live_refs(number)
     head, base, branch = pr["head"]["sha"], pr["base"]["sha"], pr["head"]["ref"]
     if sha(expected_head, "expected head") != head:
         raise Refused("PR HEAD does not match --expect-head")
-    if remote_tip(MAIN) != base or remote_tip(branch) != head:
-        raise Refused("PR and origin disagree about the current base or head")
     _, tree = prospective_squash(base, head)
     review = validation_review(pr)
     run = exact_ci(pr, tree=tree)
-    confirmed = pull(number, ready=True)
+    confirmed = pull_at_live_refs(number)
     if pr_binding(confirmed) != pr_binding(pr) or remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR head or base changed during validation preview")
     return pr, review, run

@@ -40,4 +40,6 @@ Current-head vetoes (native changes-requested, or a reviewer's latest textual `í
 
 Changes to the trusted CI or merge policy (`.github/workflows`, `.github/scripts`, `tools/git`), ownership files, and version/tag/release metadata are delegator-only: the merge tool refuses them and the coordinator reviews and merges them separately. The workflow definition for a `pull_request` run comes from the candidate head, so this delegator gate is what prevents a candidate from authorizing its own policy weakening.
 
+The trusted merge, status and validation-preview commands compute the candidate against the live remote `main` SHA. The PR API may still advertise an older SHA for the same target branch; that snapshot must be a locally verifiable ancestor of live `main`. The remote PR head must match the API exactly, and both refs are checked again before acting. Existing requirements still reject a moved ref, conflict, or change to the previously validated combined tree.
+
 After a successful plan, the PR's commit status shows pending, then its validation result and tested base, linking to the official run. It appears in the PR's Conversation merge-status box, not as a native run in its Checks tab, and is display-only: status contexts are never merge evidence. Rejected or stale plans do not publish a status.
