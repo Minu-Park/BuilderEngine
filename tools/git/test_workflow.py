@@ -42,7 +42,7 @@ def pr_state(*, head=HEAD, base=BASE, draft=False, state="open", repo=REPO):
 
 def review(state="APPROVED", *, reviewer="reviewer", head=HEAD, ident=1, association="COLLABORATOR"):
     return {"state": state, "commit_id": head, "id": ident, "submitted_at": "2026-12-17T20:00:00Z",
-            "user": {"login": reviewer}, "author_association": association}
+            "user": {"login": reviewer, "id": 413}, "node_id": f"review-{reviewer}-{ident}", "author_association": association}
 
 
 def run(*, ident=20, attempt=1, status="completed", conclusion="success",
@@ -99,6 +99,7 @@ class Fake:
         self.message = "Scoped change"
         self.cleanup = True
         self.review_node = {}
+        self.native_review_overrides = {}
 
     def command(self, *args, input_text=None):
         self.calls.append(args)
@@ -111,8 +112,19 @@ class Fake:
             assert method == "POST"
             request = json.loads(input_text)
             assert request["query"].lstrip().startswith("query(")
-            assert request["variables"] == {"id": self.review_node["id"]}
-            return json.dumps({"data": {"node": self.review_node}})
+            node_id = request["variables"]["id"]
+            if node_id == self.review_node.get("id"):
+                node = self.review_node
+            else:
+                row = next(item for item in self.review_rows if item.get("node_id") == node_id)
+                node = {"id": node_id, "state": row["state"], "authorAssociation": row["author_association"],
+                        "author": {"login": row["user"]["login"], "databaseId": row["user"]["id"]},
+                        "commit": {"oid": row["commit_id"]},
+                        "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
+                        "body": row.get("body"), "submittedAt": row["submitted_at"],
+                        "lastEditedAt": None, "includesCreatedEdit": False, "isMinimized": False,
+                        **self.native_review_overrides}
+            return json.dumps({"data": {"node": node}})
         path = next(x for x in args if x.startswith(f"repos/{REPO}/"))[len(f"repos/{REPO}/"):]
         return json.dumps(self.api(method, path, args, json.loads(input_text) if input_text else None))
 
@@ -408,7 +420,7 @@ class ToolTest(unittest.TestCase):
         result = self.cli(validate_pr, str(PR), "--expect-head", HEAD)
         self.assertIn("Ready:", result)
         self.assertIn("admission=independent", result)
-        self.assertIn("review_record=\n", result + "\n")
+        self.assertIn("review_record=review-reviewer-1", result)
         self.assertEqual(self.fake.writes, [])
         self.fake.review_rows = [review(head=OTHER)]
         self.assertIn("independent", self.cli(validate_pr, str(PR), "--expect-head", HEAD, success=False))
@@ -514,7 +526,18 @@ class ToolTest(unittest.TestCase):
         self.assertIn("admission=independent", result)
         self.assertIn("Would squash", self.merge_dry())
         self.assertFalse(self.fake.writes)
-        self.assertFalse(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+        self.assertTrue(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+
+    def test_independent_native_review_needs_matching_visible_unedited_node(self):
+        for failure in ({"isMinimized": True}, {"lastEditedAt": "2026-12-17T20:00:01Z"},
+                        {"includesCreatedEdit": True}, {"author": {"login": "reviewer", "databaseId": 414}},
+                        {"commit": {"oid": OTHER}}, {"state": "DISMISSED"}, {"body": "edited"}):
+            with self.subTest(failure=failure):
+                self.fake.native_review_overrides = failure
+                self.assertIn("unedited, visible, exact-head review", self.merge_dry(success=False))
+        self.fake.native_review_overrides = {}
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
 
     def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
         common = (str(PR), "--expect-head", HEAD)

@@ -352,7 +352,7 @@ COMMENT_CHANGE_REQUEST = {"수정 요청", "판정: 수정 요청", "판정: 수
 def review_body_decision(body: str) -> str | None:
     if not isinstance(body, str):
         raise Refused("invalid review body")
-    first = next((row for row in body.removeprefix("\ufeff").splitlines() if row.strip()), "")
+    first = next((row for row in body.removeprefix("\ufeff").split("\n") if row.strip()), "")
     if first.rstrip() in COMMENT_APPROVAL:
         return "APPROVED"
     if first.rstrip() in COMMENT_CHANGE_REQUEST:
@@ -360,11 +360,11 @@ def review_body_decision(body: str) -> str | None:
     return None
 
 
-def review_decision(reviews: list[dict], head: str, author: str) -> str:
+def review_decision(reviews: list[dict], head: str, author: str) -> list[dict]:
     """Use current GitHub records; mirror their submitted order, not an immutable edit history."""
     if not author:
         raise Refused("cannot identify the PR author")
-    native, textual = {}, {}
+    native, textual, positive_rows = {}, {}, {}
     authorized = {}
 
     def record(track, reviewer, order, state):
@@ -396,6 +396,8 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
             if reviewer == author:
                 continue
         record(native, reviewer, order, state)
+        if state == "APPROVED" and native.get(reviewer) == (order, state):
+            positive_rows[reviewer] = item
 
     def blockers(*tracks):
         return sorted({reviewer for track in tracks for reviewer, (_, state) in track.items()
@@ -412,7 +414,7 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
     approvals = granted(native)
     if not approvals:
         raise IndependentApprovalMissing("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
-    return ", ".join(sorted(approvals))
+    return [positive_rows[reviewer] for reviewer in sorted(approvals)]
 
 
 @dataclass(frozen=True)
@@ -430,7 +432,7 @@ def clean_owner_comment(body: str) -> bool:
     return isinstance(body, str) and review_body_decision(body) == "APPROVED"
 
 
-OWNER_REVIEW_QUERY = """query($id: ID!) {
+REVIEW_NODE_QUERY = """query($id: ID!) {
   node(id: $id) { ... on PullRequestReview {
     id state authorAssociation author { login ... on User { databaseId } }
     commit { oid } pullRequest { number repository { nameWithOwner } }
@@ -439,35 +441,37 @@ OWNER_REVIEW_QUERY = """query($id: ID!) {
 }"""
 
 
-def verify_owner_review_node(item: dict, pr: dict) -> str:
+def verify_review_node(item: dict, pr: dict) -> str:
     # REST submitted_at does not change on edit. Independently check this
     # same GitHub review node has never been edited or hidden.
     node_id = item.get("node_id")
     if not isinstance(node_id, str) or not REVIEW_NODE_ID.fullmatch(node_id):
-        raise Refused("owner approval requires a verifiable GitHub review node")
-    payload = {"query": OWNER_REVIEW_QUERY, "variables": {"id": node_id}}
+        raise Refused("approval requires a verifiable GitHub review node")
+    account = object_value(item.get("user"), "review account")
+    actor_id = positive_id(account.get("id"), "reviewer account ID")
+    payload = {"query": REVIEW_NODE_QUERY, "variables": {"id": node_id}}
     try:
         response = object_value(json.loads(command("gh", "api", "--hostname", "github.com", "-X", "POST",
                                                   "graphql", "--input", "-", input_text=json.dumps(payload))),
                                 "GitHub owner review response")
     except json.JSONDecodeError as exc:
-        raise Refused("owner approval review provenance is unavailable") from exc
+        raise Refused("approval review provenance is unavailable") from exc
     if response.get("errors"):
-        raise Refused("owner approval review provenance is unavailable")
+        raise Refused("approval review provenance is unavailable")
     node = object_value(object_value(response.get("data"), "owner review data").get("node"), "owner review node")
     author = object_value(node.get("author"), "owner review author")
     pull_request = object_value(node.get("pullRequest"), "owner review PR")
     repository = object_value(pull_request.get("repository"), "owner review repository")
     commit = object_value(node.get("commit"), "owner review commit")
-    if (node.get("id") != node_id or node.get("state") != "COMMENTED" or
-            node.get("authorAssociation") != "OWNER" or login(author) != OWNER_LOGIN or
-            author.get("databaseId") != OWNER_ID or pull_request.get("number") != pr["number"] or
+    if (node.get("id") != node_id or node.get("state") != item.get("state") or
+            node.get("authorAssociation") != item.get("author_association") or login(author) != login(account) or
+            author.get("databaseId") != actor_id or pull_request.get("number") != pr["number"] or
             str(repository.get("nameWithOwner", "")).casefold() != REPO.casefold() or
             commit.get("oid") != pr["head"]["sha"] or node.get("body") != item.get("body") or
             node.get("submittedAt") != item.get("submitted_at") or
             "lastEditedAt" not in node or node["lastEditedAt"] is not None or
             node.get("includesCreatedEdit") is not False or node.get("isMinimized") is not False):
-        raise Refused("owner approval requires the same unedited, visible, exact-head owner review")
+        raise Refused("approval requires the same unedited, visible, exact-head review")
     return node_id
 
 
@@ -487,7 +491,7 @@ def owner_validation_review(rows: list[dict], pr: dict) -> ValidationReview:
     if not isinstance(body, str):
         raise Refused("invalid PR body")
     check_dependencies(pr["number"], body, pr["base"]["sha"])
-    return ValidationReview("owner-approved", OWNER_LOGIN, verify_owner_review_node(latest, pr))
+    return ValidationReview("owner-approved", OWNER_LOGIN, verify_review_node(latest, pr))
 
 
 def validation_review(pr: dict) -> ValidationReview:
@@ -503,14 +507,17 @@ def validation_review(pr: dict) -> ValidationReview:
                 any(row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN for row in rows)):
             raise
     if independent:
-        return ValidationReview("independent", independent)
-    result = owner_validation_review(rows, pr)
+        evidence = [verify_review_node(row, pr) for row in independent]
+        result = ValidationReview("independent", ", ".join(login(row["user"]) for row in independent),
+                                  ", ".join(evidence))
+    else:
+        result = owner_validation_review(rows, pr)
     # The node check catches edits to the selected body; reread the exact
     # head review list to detect a newer veto or withdrawal during verification.
     confirmed = pages(f"pulls/{number}/reviews", query=("per_page=100",))
     if ([row for row in confirmed if row.get("commit_id") == head] !=
             [row for row in rows if row.get("commit_id") == head]):
-        raise Refused("GitHub review records changed during owner approval verification")
+        raise Refused("GitHub review records changed during approval verification")
     return result
 
 
