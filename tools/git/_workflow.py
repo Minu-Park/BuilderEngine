@@ -360,11 +360,12 @@ def review_body_decision(body: str) -> str | None:
     return None
 
 
-def review_decision(reviews: list[dict], head: str, author: str) -> list[dict]:
+def review_decision(reviews: list[dict], pr: dict) -> list[dict]:
     """Use current GitHub records; mirror their submitted order, not an immutable edit history."""
+    head, author = pr["head"]["sha"], login(pr.get("user"))
     if not author:
         raise Refused("cannot identify the PR author")
-    native, textual, positive_rows = {}, {}, {}
+    native, textual, positive_rows, veto_rows, clearances = {}, {}, {}, {}, {}
     authorized = {}
 
     def record(track, reviewer, order, state):
@@ -388,16 +389,36 @@ def review_decision(reviews: list[dict], head: str, author: str) -> list[dict]:
             continue
         order = review_order(item, "submitted_at")
         if state == "COMMENTED":
-            # Text decisions cannot clear a native change request.
-            record(textual, reviewer, order, disposition)
+            if disposition == "APPROVED":
+                if item["author_association"] != "OWNER" or not is_repo_owner(item.get("user")):
+                    continue
+                if reviewer not in clearances or order > clearances[reviewer][0]:
+                    clearances[reviewer] = (order, item)
+            else:
+                record(textual, reviewer, order, disposition)
+                veto_rows[reviewer] = textual[reviewer][0]
             continue
         if state == "APPROVED":
-            record(textual, reviewer, order, "APPROVED")
             if reviewer == author:
                 continue
+            if reviewer not in clearances or order > clearances[reviewer][0]:
+                clearances[reviewer] = (order, item)
         record(native, reviewer, order, state)
         if state == "APPROVED" and native.get(reviewer) == (order, state):
             positive_rows[reviewer] = item
+
+    for reviewer, order in veto_rows.items():
+        clearance = clearances.get(reviewer)
+        if clearance and clearance[0] > order:
+            candidate = clearance[1]
+            # A native approval that was subsequently dismissed cannot
+            # reconcile a textual veto either.
+            if candidate["state"] == "APPROVED" and native.get(reviewer) != (clearance[0], "APPROVED"):
+                continue
+            if (latest_native := native.get(reviewer)) and latest_native[0] > clearance[0] and latest_native[1] == "DISMISSED":
+                continue
+            verify_review_node(candidate, pr)
+            record(textual, reviewer, clearance[0], "APPROVED")
 
     def blockers(*tracks):
         return sorted({reviewer for track in tracks for reviewer, (_, state) in track.items()
@@ -501,7 +522,7 @@ def validation_review(pr: dict) -> ValidationReview:
     rows = pages(f"pulls/{number}/reviews", query=("per_page=100",))
     independent = None
     try:
-        independent = review_decision(rows, head, login(pr.get("user")))
+        independent = review_decision(rows, pr)
     except IndependentApprovalMissing:
         if (not is_repo_owner(pr.get("user")) and not
                 any(row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN for row in rows)):

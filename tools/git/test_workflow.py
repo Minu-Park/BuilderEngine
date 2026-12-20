@@ -348,22 +348,27 @@ class ToolTest(unittest.TestCase):
         self.assertIn("independent", self.merge_dry(success=False))
 
 
-    def test_clean_explicit_comment_clears_only_own_textual_veto(self):
-        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
-        clean = {**review("COMMENTED", reviewer="a", ident=2),
-                 "body": "판정: 승인\n리뷰: Maintainer\n지적 사항:\n- 없음"}
+    def test_only_qualified_positive_can_clear_its_own_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "수정 요청"}
+        textual = {**review("COMMENTED", reviewer="a", ident=2), "body": "승인"}
         b = review(reviewer="b", ident=3)
-        self.fake.review_rows = [clean, b, old]
-        self.assertIn("reviewed by b", self.merge_dry())
-        self.fake.review_rows = [old, clean, {**b, "state": "COMMENTED", "body": "판정: 승인"}]
-        self.assertIn("independent", self.merge_dry(success=False))
-        native_red = review("CHANGES_REQUESTED", reviewer="a")
-        self.fake.review_rows = [native_red, clean, b]
+        self.fake.review_rows = [old, textual, b]
         self.assertIn("changes requested by a", self.merge_dry(success=False))
-        self.fake.review_rows = [old, clean, b, {**old, "user": {"login": "c"}, "id": 4}]
-        self.assertIn("changes requested by c", self.merge_dry(success=False))
-
-
+        self.fake.pr["user"] = {"login": "a"}
+        self.fake.review_rows = [old, {**textual, "state": "APPROVED"}, b]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.pr["user"] = {"login": "pr-author"}
+        owner = self.owner_setup()
+        prior = {**owner, "id": 17, "node_id": "older-review", "body": "수정 요청",
+                 "submitted_at": "2026-12-17T19:59:58Z"}
+        self.fake.review_rows = [prior, owner, b]
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_node["isMinimized"] = True
+        self.assertIn("unedited, visible, exact-head", self.merge_dry(success=False))
+        self.fake.review_node["isMinimized"] = False
+        self.fake.review_rows.insert(0, old)
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
 
     def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
         old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
