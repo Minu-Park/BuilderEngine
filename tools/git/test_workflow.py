@@ -81,6 +81,7 @@ class Fake:
         self.ancestor_error = False
         self.common_base = BASE
         self.prospective_tree = TREE
+        self.main_tree = "f" * 40
         self.validation_policy_changes = ""
         self.merge_conflict = False
         self.absent_ancestor_pairs = set()
@@ -126,6 +127,8 @@ class Fake:
         if operation == "status":
             return self.status
         if operation == "rev-parse":
+            if args[0] == f"{BASE}^{{tree}}":
+                return self.main_tree + "\n"
             return (TREE if args[0].endswith("^{tree}") else self.checkout_head) + "\n"
         if operation == "ls-remote":
             (flag, remote, ref) = args
@@ -270,6 +273,39 @@ class ToolTest(unittest.TestCase):
             ("push", ("--no-follow-tags", "--recurse-submodules=no", "origin",
                       f"{HEAD}:refs/heads/{BRANCH}")),
         ])
+
+    def test_push_uses_live_main_when_pr_base_snapshot_is_stale_then_refreshes(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER, base=OTHER)
+        api = self.fake.api
+
+        def refresh(method, path, args, fields):
+            if path == f"pulls/{PR}" and self.fake.pr_get_count == 1:
+                self.fake.pr["base"]["sha"] = BASE
+            return api(method, path, args, fields)
+
+        with patch.object(self.fake, "api", side_effect=refresh):
+            self.assertIn(HEAD, self.cli(push, str(PR), "--expect-head", HEAD))
+        self.assertEqual(self.fake.remote[BRANCH], HEAD)
+
+    def test_push_refuses_live_main_change_even_when_pr_snapshot_stays_stable(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER)
+        api = self.fake.api
+
+        def advance(method, path, args, fields):
+            if path == f"pulls/{PR}" and self.fake.pr_get_count == 1:
+                self.fake.remote["main"] = OTHER
+            return api(method, path, args, fields)
+
+        with patch.object(self.fake, "api", side_effect=advance):
+            self.assertIn("main advanced", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_when_candidate_tree_matches_live_main(self):
+        self.fake.main_tree = TREE
+        self.assertIn("no changes", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
 
     def test_pr_does_not_publish_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
