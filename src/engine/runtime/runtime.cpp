@@ -634,9 +634,12 @@ bool Runtime::loadLibrary(
         bool found = false;
         for (std::size_t j = 0; j < oldSpecs.size(); ++j) {
             if (oldSpecs[j].name == specs[i].name && j < _paramValues.size()) {
-                newValues[i] = _paramValues[j];
-                found = true;
-                break;
+                const auto value = _paramValues[j];
+                if (value >= specs[i].minValue && value <= specs[i].maxValue) {
+                    newValues[i] = value;
+                    found = true;
+                    break;
+                }
             }
         }
         if (!found) {

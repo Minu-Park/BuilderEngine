@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -87,6 +88,7 @@ const char* kFixtureSource = R"FIXTURE(
 #include "builder/script/runtime.hpp"
 
 #include <atomic>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <stdexcept>
@@ -1878,6 +1880,57 @@ void generatedPublishOnlyCompleted() {
     cleanupDir(dir);
 }
 
+void generatedReloadPreservesOnlyValidParameters() {
+    const std::string body = R"SCRIPT(
+auto image = get().image().clone();
+image.mutableAt(0, 0) = static_cast<unsigned char>(level);
+image.mutableAt(0, 1) = static_cast<unsigned char>(other);
+show(image);
+)SCRIPT";
+    const std::string before = "int level = 1; // @interactive-range(0, 10)\n"
+                               "int other = 1; // @interactive-range(0, 10)\n" + body;
+    const std::string after = "int level = 2; // @interactive-range(0, 4)\n"
+                              "int other = 2; // @interactive-range(0, 4)\n" + body;
+    fs::path oldDir, newDir;
+    const auto oldLibrary = buildGenerated("runtime-before-reload", before, &oldDir);
+    const auto newLibrary = buildGenerated("runtime-after-reload", after, &newDir);
+    if (oldLibrary && newLibrary) {
+        Runtime runtime;
+        CHECK(loadOk(runtime, *oldLibrary, kProcessSymbolName, specsOf(before)));
+        CHECK(runtime.initialize());
+        runtime.setParameter(0, 8);
+        runtime.setParameter(1, 3);
+        CHECK(loadOk(runtime, *newLibrary, kProcessSymbolName, specsOf(after)));
+        CHECK(runtime.initialize());
+        CHECK(runtime.getParameter(0) == 2);
+        CHECK(runtime.getParameter(1) == 3);
+        std::array<unsigned char, 2> samples{};
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            const auto* image = frame.image ? &*frame.image
+                : !frame.images.empty() ? &frame.images.front().image : nullptr;
+            if (image && image->isValid()) {
+                std::copy_n(image->data(), samples.size(), samples.begin());
+            }
+        };
+        const unsigned char original[] = {1U, 1U};
+        RuntimeInput input;
+        input.imageData = original;
+        input.width = 2;
+        input.height = 1;
+        input.channels = 1;
+        input.stride = 2;
+        input.pixelFormat = 1;
+        input.bitsPerPixel = 8;
+        CHECK(runtime.process(input, callbacks));
+        CHECK(samples[0] == 2);
+        CHECK(samples[1] == 3);
+        runtime.release();
+    }
+    if (!oldDir.empty()) cleanupDir(oldDir);
+    if (!newDir.empty()) cleanupDir(newDir);
+}
+
 const char* kEchoScript = R"SCRIPT(
 #include <stdexcept>
 int mode = 0; // @interactive-range(0, 3)
@@ -2121,6 +2174,7 @@ int main() {
     unicodePathAndDependency();
     generatedPublishOnlyCompleted();
     generatedEchoInputs();
+    generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
     generatedLifecycleSurvivesException();
 

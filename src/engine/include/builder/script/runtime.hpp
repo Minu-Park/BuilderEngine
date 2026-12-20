@@ -618,7 +618,9 @@ public:
      * callbacks. The library is accepted only when its exported version and
      * build identity are compatible with this runtime's compiled-in
      * `builder::kVersion` / `builder::kBuildIdentity` (see `isCompatible`);
-     * a rejected load leaves the previous library untouched.
+     * a rejected load leaves the previous library untouched. On success, a same-name
+     * parameter retains its previous value only if it fits the new range; otherwise
+     * the replacement definition's default is used.
      * @param path Shared-library path (UTF-8).
      * @param dependencyDirectories Runtime dependency directories.
      * @param processSymbol Exported per-frame function name.
