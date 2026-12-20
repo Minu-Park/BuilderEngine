@@ -663,6 +663,28 @@ class ToolTest(unittest.TestCase):
         ):
             self.assertFalse(flow.clean_owner_comment(rejected))
 
+    def test_followup_review_history_receipt_is_structured(self):
+        prefix = "판정: 승인\n\n지적 사항:\n- 없음\n\nRef:\n"
+        receipt = "- 이전 항목 처리: 직전 승인 리뷰(`fe76f348`) 이후 남은 지적 없음."
+        depth = "- 깊이 등급: (B) 후속 push 리뷰(`fe76f348..a4f2077a` 비교 및 PR 전체 diff 재확인)."
+        verification = "- 직접 빌드·테스트 미실행(코드 변경 없는 `main` 머지 커밋)."
+        accepted = "\n".join((prefix + receipt, depth, verification))
+        self.assertTrue(flow.clean_owner_comment(accepted))
+        for rejection in (
+            accepted.replace("남은 지적 없음", "남은 지적 있음"),
+            accepted.replace("fe76f348", "unknown", 1),
+            accepted.replace(receipt, receipt + " 다만 수정 필요."),
+            accepted.replace(receipt, receipt + " [P2] 열린 문제"),
+            accepted.replace(receipt, "<!-- " + receipt + " -->"),
+            accepted + "\n판정: 수정 필요",
+            accepted.replace("지적 사항:\n- 없음", "지적 사항:\n- 다시 검토 필요"),
+        ):
+            self.assertFalse(flow.clean_owner_comment(rejection))
+        row = self.owner_setup()
+        row["body"] = accepted
+        self.fake.review_node["body"] = accepted
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+
     def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
         args = (str(PR), "--expect-head", HEAD)
         for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",
