@@ -680,6 +680,8 @@ class ToolTest(unittest.TestCase):
             body.replace("`QPointer<ScriptEditorModel> alive`", "<span hidden>evidence</span>"),
             body.replace("`qScopeGuard`", "<!-- hidden -->"),
             body.replace("`qScopeGuard`", "[P2] unresolved"),
+            body.replace("`qScopeGuard`", "[scope](https://example.org/scope)"),
+            body.replace("`qScopeGuard`", "<https://example.org/scope>"),
             body + "\n- 제안: unresolved",
             body.replace("- 깊이 등급: (A) pr-opened 전체 리뷰.",
                          "- 깊이 등급: (A) pr-opened 전체 리뷰. `미완성"),

@@ -484,15 +484,24 @@ def clean_owner_comment(body: str) -> bool:
         re.I,
     )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
-    # Only recognize line-local single-backtick spans. An unbalanced,
-    # escaped, or multi-backtick delimiter anywhere could cross a line or
-    # alter token boundaries, so it disables this narrow markup exception.
+    # The markup exception is confined to a deliberately small Markdown
+    # subset: plain text and paired, line-local single-backtick code spans.
+    # If a review uses links, autolinks, or other angle syntax, leave its
+    # original text to the ordinary markup guard instead of guessing.
     tick = chr(96)
-    simple_code_spans = all(
-        row.count(tick) % 2 == 0 and tick * 2 not in row
-        and (chr(92) + tick) not in row for row in lines
-    )
     template_literal = re.compile(r"QPointer<[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*>(?: [A-Za-z_]\w*)?")
+
+    def supported_code_spans(row: str) -> bool:
+        if ("[" in row or "]" in row or tick * 2 in row or
+                (chr(92) + tick) in row or row.count(tick) % 2):
+            return False
+        return all(
+            ("<" not in part and ">" not in part)
+            or (index % 2 == 1 and template_literal.fullmatch(part) is not None)
+            for index, part in enumerate(row.split(tick))
+        )
+
+    simple_code_spans = all(supported_code_spans(row) for row in lines)
     for raw in lines:
         visible = raw.rstrip()
         if not visible.strip():
