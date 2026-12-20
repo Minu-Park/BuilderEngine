@@ -991,6 +991,65 @@ void fixtureLifecycle() {
     }
 }
 
+void sameLibraryOutputIsolation() {
+#if defined(__APPLE__) || defined(__linux__)
+    if (!fixturesUsable("sameLibraryOutputIsolation")) return;
+    const std::string& lib = fixtureBuild().libPath;
+    const fs::path alias = pathFromUtf8(lib + ".hardlink");
+    fs::create_hard_link(pathFromUtf8(lib), alias);
+    const auto aliasPath = utf8Path(alias);
+    Runtime second;
+    int firstOutputs = 0;
+    int secondOutputs = 0;
+    second.setOutputConsumer([&](RuntimeOutput&&) { ++secondOutputs; });
+    {
+        Runtime first;
+        first.setOutputConsumer([&](RuntimeOutput&&) { ++firstOutputs; });
+        CHECK(loadOk(first, lib, "process_frame"));
+        std::string error;
+        CHECK(!second.loadLibrary(aliasPath, {}, "process_frame", {}, &error));
+        CHECK(error.find("already active") != std::string::npos);
+        CHECK(first.initialize());
+        CHECK(firstOutputs == 1);
+        CHECK(secondOutputs == 0);
+        first.release();
+        CHECK(!second.loadLibrary(aliasPath, {}, "process_frame", {}, &error));
+    }
+    CHECK(loadOk(second, aliasPath, "process_frame"));
+    CHECK(second.initialize());
+    CHECK(secondOutputs == 1);
+    second.release();
+    fs::remove(alias);
+#endif
+}
+
+void independentLibrariesLoadDuringConcurrentUnloads() {
+    if (!fixturesUsable("independentLibrariesLoadDuringConcurrentUnloads")) return;
+    const FixtureBuild& build = fixtureBuild();
+    std::atomic<bool> start{false};
+    auto repeatedlyLoad = [&](const std::string& library, const char* symbol, bool& success) {
+        while (!start.load()) std::this_thread::yield();
+        for (int iteration = 0; iteration < 50; ++iteration) {
+            Runtime runtime;
+            if (!runtime.loadLibrary(library, {}, symbol, {}, nullptr)) {
+                success = false;
+                return;
+            }
+            runtime.release();
+        }
+    };
+    bool normal = true;
+    bool compatible = true;
+    std::thread first(repeatedlyLoad, std::cref(build.libPath), "process_frame", std::ref(normal));
+    std::thread second(repeatedlyLoad, std::cref(build.compatibleIdentityPath),
+                       "process_valid_output", std::ref(compatible));
+    start.store(true);
+    first.join();
+    second.join();
+    CHECK(normal);
+    CHECK(compatible);
+}
+
 void transactionalLoadAndCompatibility() {
     if (!fixturesUsable("transactionalLoadAndCompatibility")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2161,6 +2220,8 @@ int main() {
     runtimeValueTypes();
     fixtureLifecycle();
     compatibilityPredicate();
+    sameLibraryOutputIsolation();
+    independentLibrariesLoadDuringConcurrentUnloads();
     transactionalLoadAndCompatibility();
     failedInvocationsPublishNothing();
     throwingOwnedOutputConsumerRejectsInvocation();
