@@ -42,7 +42,7 @@ def pr_state(*, head=HEAD, base=BASE, draft=False, state="open", repo=REPO):
 
 def review(state="APPROVED", *, reviewer="reviewer", head=HEAD, ident=1, association="COLLABORATOR"):
     return {"state": state, "commit_id": head, "id": ident, "submitted_at": "2026-12-17T20:00:00Z",
-            "user": {"login": reviewer}, "author_association": association}
+            "user": {"login": reviewer, "id": 413}, "node_id": f"review-{reviewer}-{ident}", "author_association": association}
 
 
 def run(*, ident=20, attempt=1, status="completed", conclusion="success",
@@ -81,6 +81,7 @@ class Fake:
         self.ancestor_error = False
         self.common_base = BASE
         self.prospective_tree = TREE
+        self.main_tree = "f" * 40
         self.validation_policy_changes = ""
         self.merge_conflict = False
         self.absent_ancestor_pairs = set()
@@ -99,6 +100,9 @@ class Fake:
         self.message = "Scoped change"
         self.cleanup = True
         self.review_node = {}
+        self.native_review_overrides = {}
+        self.review_nodes_hidden = set()
+        self.review_api_error = False
 
     def command(self, *args, input_text=None):
         self.calls.append(args)
@@ -111,8 +115,23 @@ class Fake:
             assert method == "POST"
             request = json.loads(input_text)
             assert request["query"].lstrip().startswith("query(")
-            assert request["variables"] == {"id": self.review_node["id"]}
-            return json.dumps({"data": {"node": self.review_node}})
+            node_id = request["variables"]["id"]
+            if self.review_api_error:
+                return json.dumps({"errors": [{"message": "unavailable"}]})
+            if node_id in self.review_nodes_hidden:
+                return json.dumps({"data": {"node": None}})
+            if node_id == self.review_node.get("id"):
+                node = self.review_node
+            else:
+                row = next(item for item in self.review_rows if item.get("node_id") == node_id)
+                node = {"id": node_id, "state": row["state"], "authorAssociation": row["author_association"],
+                        "author": {"login": row["user"]["login"], "databaseId": row["user"]["id"]},
+                        "commit": {"oid": row["commit_id"]},
+                        "pullRequest": {"number": PR, "repository": {"nameWithOwner": REPO}},
+                        "body": row.get("body"), "submittedAt": row["submitted_at"],
+                        "lastEditedAt": None, "includesCreatedEdit": False, "isMinimized": False,
+                        **self.native_review_overrides}
+            return json.dumps({"data": {"node": node}})
         path = next(x for x in args if x.startswith(f"repos/{REPO}/"))[len(f"repos/{REPO}/"):]
         return json.dumps(self.api(method, path, args, json.loads(input_text) if input_text else None))
 
@@ -126,6 +145,8 @@ class Fake:
         if operation == "status":
             return self.status
         if operation == "rev-parse":
+            if args[0] == f"{BASE}^{{tree}}":
+                return self.main_tree + "\n"
             return (TREE if args[0].endswith("^{tree}") else self.checkout_head) + "\n"
         if operation == "ls-remote":
             (flag, remote, ref) = args
@@ -271,6 +292,39 @@ class ToolTest(unittest.TestCase):
                       f"{HEAD}:refs/heads/{BRANCH}")),
         ])
 
+    def test_push_uses_live_main_when_pr_base_snapshot_is_stale_then_refreshes(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER, base=OTHER)
+        api = self.fake.api
+
+        def refresh(method, path, args, fields):
+            if path == f"pulls/{PR}" and self.fake.pr_get_count == 1:
+                self.fake.pr["base"]["sha"] = BASE
+            return api(method, path, args, fields)
+
+        with patch.object(self.fake, "api", side_effect=refresh):
+            self.assertIn(HEAD, self.cli(push, str(PR), "--expect-head", HEAD))
+        self.assertEqual(self.fake.remote[BRANCH], HEAD)
+
+    def test_push_refuses_live_main_change_even_when_pr_snapshot_stays_stable(self):
+        self.fake.remote[BRANCH] = OTHER
+        self.fake.pr = pr_state(head=OTHER)
+        api = self.fake.api
+
+        def advance(method, path, args, fields):
+            if path == f"pulls/{PR}" and self.fake.pr_get_count == 1:
+                self.fake.remote["main"] = OTHER
+            return api(method, path, args, fields)
+
+        with patch.object(self.fake, "api", side_effect=advance):
+            self.assertIn("main advanced", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_push_refuses_when_candidate_tree_matches_live_main(self):
+        self.fake.main_tree = TREE
+        self.assertIn("no changes", self.cli(push, str(PR), success=False))
+        self.assertEqual(self.fake.writes, [])
+
     def test_pr_does_not_publish_duplicate(self):
         with tempfile.TemporaryDirectory() as temp:
             body = Path(temp) / "pr-body.md"
@@ -317,52 +371,46 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows[1]["state"] = "DISMISSED"
         self.assertIn("reviewed by another", self.merge_dry())
 
-    def test_approval_with_blocking_finding_cannot_merge(self):
-        self.fake.review_rows[0]["body"] = "판정: 승인\n- [P2] Behavior regresses\nRef\n- [P3] evidence"
-        self.assertIn("changes requested", self.merge_dry(success=False))
-        self.fake.review_rows[0]["body"] = "판정: 승인\nRef\n- [P3] evidence"
+    def test_formal_native_state_not_commentary_controls(self):
+        row = self.fake.review_rows[0]
+        row["body"] = "수정 요청\n- [P2] quoted example"
         self.assertIn("Would squash", self.merge_dry())
+        row["state"] = "CHANGES_REQUESTED"
+        row["body"] = "승인"
+        self.assertIn("changes requested", self.merge_dry(success=False))
+
 
     def test_trusted_native_red_comment_blocks_without_granting_approval(self):
-        note = review("COMMENTED", ident=3, reviewer="checker")
-        note["body"] = "판정: 수정 필요"
+        note = {**review("COMMENTED", ident=3, reviewer="checker"), "body": "수정 요청\n승인"}
         self.fake.review_rows = [review(), note]
         self.assertIn("changes requested by checker", self.merge_dry(success=False))
-        note["body"] = "판정: 승인\n2. Severity: [P1] Unsupported dependency"
-        self.assertIn("changes requested by checker", self.merge_dry(success=False))
-        note["body"] = "판정: 승인\nRef\n2. Severity: [P1] Existing evidence"
+        note["body"] = "판정: 승인\n수정 요청\n- [P1] quoted text"
+        self.assertIn("Would squash", self.merge_dry())
         self.fake.review_rows = [note]
         self.assertIn("independent", self.merge_dry(success=False))
 
-    def test_clean_explicit_comment_clears_only_own_textual_veto(self):
-        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
-        clean = {**review("COMMENTED", reviewer="a", ident=2),
-                 "body": "리뷰: Maintainer\n판정: 승인\n지적 사항:\n- 없음"}
-        b = review(reviewer="b", ident=3)
-        self.fake.review_rows = [clean, b, old]
-        self.assertIn("reviewed by b", self.merge_dry())
-        self.fake.review_rows = [old, clean, {**b, "state": "COMMENTED", "body": "판정: 승인"}]
-        self.assertIn("independent", self.merge_dry(success=False))
-        native_red = review("CHANGES_REQUESTED", reviewer="a")
-        self.fake.review_rows = [native_red, clean, b]
-        self.assertIn("changes requested by a", self.merge_dry(success=False))
-        self.fake.review_rows = [old, clean, b, {**old, "user": {"login": "c"}, "id": 4}]
-        self.assertIn("changes requested by c", self.merge_dry(success=False))
 
-    def test_contradictory_native_approval_veto_is_textual_but_cannot_grant(self):
-        original = review(reviewer="a")
-        contradictory = {**review(reviewer="a", ident=2),
-                         "body": "판정: 승인\n- [P2] Unresolved behavior"}
-        reconciled = {**review("COMMENTED", reviewer="a", ident=3), "body": "판정: 승인"}
-        other = review(reviewer="b", ident=4)
-        self.fake.review_rows = [original, contradictory, other]
+    def test_only_qualified_positive_can_clear_its_own_textual_veto(self):
+        old = {**review("COMMENTED", reviewer="a"), "body": "수정 요청"}
+        textual = {**review("COMMENTED", reviewer="a", ident=2), "body": "승인"}
+        b = review(reviewer="b", ident=3)
+        self.fake.review_rows = [old, textual, b]
         self.assertIn("changes requested by a", self.merge_dry(success=False))
-        self.fake.review_rows.append(reconciled)
+        self.fake.pr["user"] = {"login": "a"}
+        self.fake.review_rows = [old, {**textual, "state": "APPROVED"}, b]
+        self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.fake.pr["user"] = {"login": "pr-author"}
+        owner = self.owner_setup()
+        prior = {**owner, "id": 17, "node_id": "older-review", "body": "수정 요청",
+                 "submitted_at": "2026-12-17T19:59:58Z"}
+        self.fake.review_rows = [prior, owner, b]
         self.assertIn("reviewed by b", self.merge_dry())
-        self.fake.review_rows.remove(other)
-        self.assertIn("independent", self.merge_dry(success=False))
-        self.fake.review_rows = [review("CHANGES_REQUESTED", reviewer="a"), contradictory, reconciled, other]
+        self.fake.review_node["isMinimized"] = True
+        self.assertIn("unedited, visible, exact-head", self.merge_dry(success=False))
+        self.fake.review_node["isMinimized"] = False
+        self.fake.review_rows.insert(0, old)
         self.assertIn("changes requested by a", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
 
     def test_stale_implicit_or_forged_comment_cannot_clear_textual_veto(self):
         old = {**review("COMMENTED", reviewer="a"), "body": "판정: 수정 필요"}
@@ -381,20 +429,7 @@ class ToolTest(unittest.TestCase):
                 self.fake.review_rows = [old, b, invalid]
                 self.assertIn("changes requested by a", self.merge_dry(success=False))
 
-    def test_suggestion_tags_are_not_p3_findings(self):
-        old = {**review("COMMENTED", reviewer="a"), "body": "판정: 변경 요청"}
-        b = review(reviewer="b", ident=5)
-        for note in ("[P3·제안]", "[P3/suggestion]"):
-            for state in ("APPROVED", "COMMENTED"):
-                updated = {**review(state, reviewer="a", ident=2), "body": f"판정: 승인\n- {note} Wording"}
-                self.fake.review_rows = [old, updated, b]
-                self.assertIn("Would squash", self.merge_dry())
-        for body in ("판정: 승인\n- [P3] Actual cleanup finding",
-                     "판정: 수정 필요\n- [P3/suggestion] Wording",
-                     "판정: 승인\n- [P3·제안] Wording\n- [P2] Actual finding"):
-            with self.subTest(body=body):
-                self.fake.review_rows = [{**review("COMMENTED", reviewer="a"), "body": body}, b]
-                self.assertIn("changes requested by a", self.merge_dry(success=False))
+
 
     def test_old_green_or_wrong_run_never_substitute(self):
         self.fake.runs = [run(), run(ident=21, status="in_progress", conclusion=None)]
@@ -432,7 +467,7 @@ class ToolTest(unittest.TestCase):
         result = self.cli(validate_pr, str(PR), "--expect-head", HEAD)
         self.assertIn("Ready:", result)
         self.assertIn("admission=independent", result)
-        self.assertIn("review_record=\n", result + "\n")
+        self.assertIn("review_record=review-reviewer-1", result)
         self.assertEqual(self.fake.writes, [])
         self.fake.review_rows = [review(head=OTHER)]
         self.assertIn("independent", self.cli(validate_pr, str(PR), "--expect-head", HEAD, success=False))
@@ -483,12 +518,12 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(self.fake.writes[0][2]["sha"], HEAD)
 
     def test_owner_route_rejects_current_findings_edits_and_revocation(self):
-        for case in ("current-p3", "hidden", "edited", "dismissed", "latest-reopened",
+        for case in ("negative-title", "hidden", "edited", "dismissed", "latest-reopened",
                      "stale-review", "wrong-node-body", "missing-node-fields"):
             with self.subTest(case=case):
                 row = self.owner_merge_setup()
-                if case == "current-p3":
-                    row["body"] = self.fake.review_node["body"] = "판정: 승인\n지적 사항:\n- [P3·제안] Change this."
+                if case == "negative-title":
+                    row["body"] = self.fake.review_node["body"] = "수정 요청\n지적 사항:\n- [P3·제안] Change this."
                 elif case == "hidden":
                     self.fake.review_node["isMinimized"] = True
                 elif case == "edited":
@@ -538,7 +573,33 @@ class ToolTest(unittest.TestCase):
         self.assertIn("admission=independent", result)
         self.assertIn("Would squash", self.merge_dry())
         self.assertFalse(self.fake.writes)
-        self.assertFalse(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+        self.assertTrue(any(call[6:7] == ("graphql",) for call in self.fake.calls))
+
+    def test_independent_native_review_needs_matching_visible_unedited_node(self):
+        for failure in ({"isMinimized": True}, {"lastEditedAt": "2026-12-17T20:00:01Z"},
+                        {"includesCreatedEdit": True}, {"author": {"login": "reviewer", "databaseId": 414}},
+                        {"commit": {"oid": OTHER}}, {"state": "DISMISSED"}, {"body": "edited"}):
+            with self.subTest(failure=failure):
+                self.fake.native_review_overrides = failure
+                self.assertIn("unedited, visible, exact-head review", self.merge_dry(success=False))
+        self.fake.native_review_overrides = {}
+        self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+
+    def test_unavailable_individual_approval_does_not_erase_proven_peer(self):
+        unknown = review(reviewer="a", ident=3)
+        proven = review(reviewer="b", ident=4)
+        self.fake.review_nodes_hidden.add(unknown["node_id"])
+        self.fake.review_rows = [unknown, proven]
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows = [unknown]
+        self.assertIn("approval review node is not available", self.merge_dry(success=False))
+        self.fake.review_rows = [unknown, proven, review("CHANGES_REQUESTED", reviewer="c", ident=5)]
+        self.assertIn("changes requested by c", self.merge_dry(success=False))
+        self.fake.review_rows = [unknown, proven]
+        self.fake.review_api_error = True
+        self.assertIn("approval review provenance is unavailable", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
 
     def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
         common = (str(PR), "--expect-head", HEAD)
@@ -575,57 +636,55 @@ class ToolTest(unittest.TestCase):
                 elif failure == "dismissed":
                     row["state"] = "DISMISSED"
                 elif failure == "later-comment":
-                    self.fake.review_rows.append({**row, "id": 3, "body": "Not approved yet.",
+                    self.fake.review_rows.append({**row, "id": 3, "body": "수정 요청",
                                                   "submitted_at": "2026-12-17T20:00:59Z"})
                 self.cli(validate_pr, *args, success=False)
         self.assertFalse(self.fake.writes)
 
 
-    def test_owner_check_ref_cannot_conceal_current_findings(self):
-        verdict = "판정: 승인\n"
-        empty = "지적 사항:\n- 없음\n"
-        historical = "- 이전 지적 처리: `123abcd`의 `[P3·제안]` 해결됨 — 테스트 추가\n"
-        ref = "Ref:\n" + historical
-        bodies = {
-            "approval alone omits explicit empty findings": "",
-            "empty heading omits explicit outcome": "지적 사항:",
-            "ref without findings": ref,
-            "ref without empty declaration": "지적 사항:\n" + ref,
-            "current advisory before ref": empty + "- [P3·제안] Fix this now\n" + ref,
-            "current finding inside findings": "지적 사항:\n- Fix invalid output\n" + ref,
-            "current advisory after ref": empty + ref + "- [P3·제안] Fix this now",
-            "current tagged prose after ref": empty + ref + "- New [P1] crash",
-            "unresolved historical tag": empty + ref.replace("해결됨", "미해결"),
-            "extra advisory same line": empty + ref.rstrip() + " [P3] Not fixed",
-            "untagged actionable bullet": empty + ref + "- The cache drops the last item. Fix it.",
-            "untagged indented continuation": empty + ref + "  This is still broken; add a fix.",
-            "untagged standalone continuation": empty + ref + "Current data loss requires a fix.",
-            "untagged after valid metadata": empty + ref + "- 검토 범위: `tests/example.cpp`\n"
-            "Please fix the unreleased lock.",
-            "unlabelled HTML context": "<div>\n" + empty + ref + "</div>",
-            "hidden HTML context": '<span style="display:none">\n' + empty + ref + "</span>",
-            "second verdict": empty + ref + "판정: 승인",
-            "second ref": empty + ref + "Ref:\n" + historical,
-            "second findings section": empty + ref + "## Findings:\n- New broken output",
-            "list findings section": empty + ref + "- Findings: new issue",
-            "fenced section": empty + "```text\n" + ref + "```",
-            "hidden reference": empty + "<!--\n" + ref + "-->",
-            "hidden empty finding": "지적 사항:\n<!--\n- 없음\n-->\n" + ref,
-            "quoted reference": empty + "> Ref:\n" + historical,
-            "indented reference": empty + "    Ref:\n" + historical,
-            "malformed reference": empty + "Ref: still needs work\n" + historical,
-        }
-        for case, body in bodies.items():
-            with self.subTest(case=case):
-                self.assertFalse(flow.clean_owner_comment(verdict + body))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + "Findings: none\n## Ref\n- Previously resolved: [P2] add test coverage"))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + empty + "Ref\n- 이전 [P3·제안] 해결 확인: 테스트 추가.\n"
-            "- 깊이 등급 (B) 후속 리뷰: `1234abc..5678def` 확인.\n"
-            "- 별도 스킬·probe·직접 빌드/테스트 미실행(수동 CI 미트리거)."))
-        self.assertTrue(flow.clean_owner_comment(
-            verdict + "지적 사항: 없음\nRef:\n- 검토 범위: `tests/example.cpp`"))
+
+
+    def test_first_control_line_has_six_exact_spellings(self):
+        for verdict in ("승인", "판정: 승인"):
+            self.assertEqual(flow.review_body_decision("\ufeff\n  \n" + verdict + "  \n수정 요청"), "APPROVED")
+        for verdict in ("수정 요청", "판정: 수정 요청", "판정: 수정 필요", "판정: 변경 요청"):
+            self.assertEqual(flow.review_body_decision(verdict + "\n승인"), "CHANGES_REQUESTED")
+        for invalid in (" 승인", "**승인**", "판정 : 승인", "판정:승인", "Summary\n승인"):
+            self.assertIsNone(flow.review_body_decision(invalid))
+
+    def test_solo_review_accepts_standalone_verdict_and_unlabeled_evidence(self):
+        row = self.owner_setup()
+        for body in ("승인", "판정: 승인", "\n승인\nReview coverage confirmed.",
+                     "승인\nFindings: none\n## Summary\n미해결 지적 없음.",
+                     "승인\nRef:\n새로운 테스트 결과를 대조했습니다."):
+            with self.subTest(body=body):
+                row["body"] = self.fake.review_node["body"] = body
+                self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        for body in ("수정 요청", "Notes\n승인", "> 승인", "```\n승인\n```", "    승인"):
+            with self.subTest(body=body):
+                row["body"] = self.fake.review_node["body"] = body
+                with self.assertRaises(flow.Refused):
+                    flow.validation_review(self.fake.pr)
+
+    def test_neutral_followup_preserves_verdict_but_negative_control_blocks(self):
+        original = self.owner_setup()
+        later = {**original, "id": 3, "body": "There are no unresolved findings.",
+                 "submitted_at": "2026-12-17T20:00:59Z"}
+        self.fake.review_rows.append(later)
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        red = {**original, "id": 17, "body": "수정 요청",
+               "submitted_at": "2026-12-17T19:59:58Z"}
+        original["body"] = self.fake.review_node["body"] = "승인"
+        self.fake.review_rows.insert(0, red)
+        for body in ("Findings:\n- Test misses a case.", "Ref:\n수정 요청", "승인\n수정 요청"):
+            original["body"] = self.fake.review_node["body"] = "승인"
+            later["body"] = body
+            if body.startswith("승인"):
+                later["body"] = "Summary\n" + body
+            self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        later["body"] = "수정 요청\n승인"
+        with self.assertRaisesRegex(flow.Refused, "changes requested"):
+            flow.validation_review(self.fake.pr)
 
     def test_native_owner_review_accepts_first_review_evidence(self):
         body = (
@@ -655,78 +714,8 @@ class ToolTest(unittest.TestCase):
         self.fake.review_node["lastEditedAt"] = "2026-01-01T00:00:00Z"
         with self.assertRaisesRegex(flow.Refused, "unedited"):
             flow.validation_review(self.fake.pr)
-        for rejected in (
-            body.replace("지적 사항:\n- 없음", "지적 사항:\n- 확인 필요"),
-            body.replace("Ref:", "Ref: unresolved"),
-            body + "\n- [P2] current finding",
-            body + "\nAdditional work required.",
-        ):
-            self.assertFalse(flow.clean_owner_comment(rejected))
-
-    def test_native_owner_review_accepts_lifecycle_reference_code(self):
-        body = (
-            "판정: 승인\n\n지적 사항:\n- 없음\n\nRef:\n"
-            "- 깊이 등급: (A) pr-opened 전체 리뷰.\n"
-            "- 수명·재진입 점검: `QPointer<ScriptEditorModel> alive` + "
-            "`qScopeGuard`로 재진입과 문서 수명 확인.\n"
-            "- 직접 빌드·테스트 미실행(diff 및 코드 검토)."
-        )
-        row = self.owner_setup()
-        row["body"] = body
-        self.fake.review_node["body"] = body
-        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
-        for rejected in (
-            body.replace("`QPointer<ScriptEditorModel> alive`", "QPointer<ScriptEditorModel> alive"),
-            body.replace("`QPointer<ScriptEditorModel> alive`", "<span hidden>evidence</span>"),
-            body.replace("`qScopeGuard`", "<!-- hidden -->"),
-            body.replace("`qScopeGuard`", "[P2] unresolved"),
-            body.replace("`qScopeGuard`", "[scope](https://example.org/scope)"),
-            body.replace("`qScopeGuard`", "<https://example.org/scope>"),
-            body + "\n- 제안: unresolved",
-            body.replace("- 깊이 등급: (A) pr-opened 전체 리뷰.",
-                         "- 깊이 등급: (A) pr-opened 전체 리뷰. `미완성"),
-            body.replace(" + `qScopeGuard`로", " + `qScopeGuard로"),
-            body.replace(" + `qScopeGuard`로", " + ``qScopeGuard``로"),
-        ):
-            self.assertFalse(flow.clean_owner_comment(rejected))
-
-    def test_followup_review_history_receipt_is_structured(self):
-        prefix = "판정: 승인\n\n지적 사항:\n- 없음\n\nRef:\n"
-        receipt = "- 이전 항목 처리: 직전 승인 리뷰(`fe76f348`) 이후 남은 지적 없음."
-        depth = "- 깊이 등급: (B) 후속 push 리뷰(`fe76f348..a4f2077a` 비교 및 PR 전체 diff 재확인)."
-        verification = "- 직접 빌드·테스트 미실행(코드 변경 없는 `main` 머지 커밋)."
-        accepted = "\n".join((prefix + receipt, depth, verification))
-        self.assertTrue(flow.clean_owner_comment(accepted))
-        for rejection in (
-            accepted.replace("남은 지적 없음", "남은 지적 있음"),
-            accepted.replace("fe76f348", "unknown", 1),
-            accepted.replace(receipt, receipt + " 다만 수정 필요."),
-            accepted.replace(receipt, receipt + " [P2] 열린 문제"),
-            accepted.replace(receipt, "<!-- " + receipt + " -->"),
-            accepted + "\n판정: 수정 필요",
-            accepted.replace("지적 사항:\n- 없음", "지적 사항:\n- 다시 검토 필요"),
-        ):
-            self.assertFalse(flow.clean_owner_comment(rejection))
-        row = self.owner_setup()
-        row["body"] = accepted
-        self.fake.review_node["body"] = accepted
-        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
-
-    def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
-        args = (str(PR), "--expect-head", HEAD)
-        for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",
-                     "- P3·제안 refine", "지적 사항:\n- this requires fixing", "Suggestions: polish",
-                     "판정: 승인", "판정: 수정 필요"):
-            with self.subTest(line=line):
-                row = self.owner_setup()
-                row["body"] = "판정: 승인\n" + line
-                self.fake.review_node["body"] = row["body"]
-                self.cli(validate_pr, *args, success=False)
-        self.owner_setup()
-        self.fake.review_rows.append(review("CHANGES_REQUESTED", ident=4))
-        self.assertIn("changes requested", self.cli(validate_pr, *args, success=False))
-        self.assertFalse(self.fake.writes)
-
+        self.assertTrue(flow.clean_owner_comment(body + "\n수정 요청\n- [P2] Notes"))
+        self.assertFalse(flow.clean_owner_comment("Summary\n" + body))
 
     def test_ci_proof_base_must_be_in_head(self):
         common = (str(PR), "--expect-head", HEAD)
@@ -765,6 +754,38 @@ class ToolTest(unittest.TestCase):
         self.assertIn(f"tested_base={OTHER}", output)
         self.assertIn(f"current_main={BASE}", output)
         self.assertNotIn(f"tested_base={BASE}", output)
+        self.assertFalse(self.fake.writes)
+
+    def test_stale_api_base_binds_to_live_main_without_waiving_tree_proof(self):
+        self.fake.remote["main"] = OTHER
+        with self.subTest("status and merge use live ref"):
+            output = self.cli(pr_status, str(PR), "--json")
+            self.assertEqual(json.loads(output)["base"], OTHER)
+            self.assertIn("Would squash", self.merge_dry())
+            output = self.cli(validate_pr, str(PR), "--expect-head", HEAD)
+            self.assertIn(f"current_main={OTHER}", output)
+            self.assertIn(f"tested_base={BASE}", output)
+        self.fake.prospective_tree = "f" * 40
+        self.assertIn("changes the CI-tested inputs", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.add((BASE, OTHER))
+        self.assertIn("not a known ancestor of live main", self.merge_dry(success=False))
+        self.fake.absent_ancestor_pairs.clear()
+        self.fake.remote[BRANCH] = BASE
+        self.assertIn("disagree about the current head", self.merge_dry(success=False))
+        self.assertFalse(self.fake.writes)
+
+    def test_live_target_moving_during_preflight_still_blocks(self):
+        original = flow.remote_tip
+        sightings = 0
+        def moving(branch, **kwargs):
+            nonlocal sightings
+            if branch == "main":
+                sightings += 1
+                if sightings > 1:
+                    return OTHER
+            return original(branch, **kwargs)
+        with patch.object(flow, "remote_tip", side_effect=moving):
+            self.assertIn("bindings", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
     def test_rerun_of_same_head_is_accepted_and_newer_run_supersedes(self):
