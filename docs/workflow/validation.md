@@ -36,7 +36,20 @@ The merge gate is [`tools/git/merge_pr.py`](../../tools/git/merge_pr.py). It mer
 
 An advance of main alone does not invalidate successful exact-head CI. Its proven base must be an ancestor of both the PR head and current main. The merge tool computes the prospective squash tree and reuses the evidence only if the result is byte-identical to the tested head tree and the validation policy has not changed. Changes converging on the same file contents may qualify; a different combined tree, conflict, or changed validation policy requires fresh validation. Today's workflow tests a PR head, so integrate the new inputs before validating them.
 
-Current-head vetoes (native changes-requested, or a reviewer's latest textual `판정: 변경 요청`/`판정: 수정 필요` not reconciled by their own later clean approval) block both routes. Approval alone does not authorize a merge.
+**Native decision cutover (inactive by default).** When trusted main enables
+`NATIVE_REVIEW_ONLY`, only GitHub's native `APPROVED` and `CHANGES_REQUESTED`
+states from a distinct, authorized reviewer count for the exact head. A
+dismissal revokes that reviewer's earlier decision; review bodies and
+`COMMENTED` reviews are explanatory only. Only a subsequent native decision
+from the same reviewer can supersede their live decision. The exact-head
+CI and landed-tree requirements above are unchanged. Before enabling the
+mode in a separate protected change, verify a distinct eligible reviewer
+has write access and has successfully submitted a native review on a real
+PR owned by another account. Finish or obtain new native reviews for any
+open PRs relying on owner-approved comments. Do not enable the mode in a
+single-writer repository without another verified reviewer.
+
+In compatibility mode, current-head vetoes (native changes-requested, or a reviewer's latest textual `판정: 변경 요청`/`판정: 수정 필요` not reconciled by their own later clean approval) block both routes. Approval alone does not authorize a merge.
 
 Changes to the trusted CI or merge policy (`.github/workflows`, `.github/scripts`, `tools/git`), ownership files, and version/tag/release metadata are delegator-only: the merge tool refuses them and the coordinator reviews and merges them separately. The workflow definition for a `pull_request` run comes from the candidate head, so this delegator gate is what prevents a candidate from authorizing its own policy weakening.
 

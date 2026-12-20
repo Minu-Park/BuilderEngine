@@ -317,6 +317,33 @@ class ToolTest(unittest.TestCase):
         self.fake.review_rows[1]["state"] = "DISMISSED"
         self.assertIn("reviewed by another", self.merge_dry())
 
+    def test_native_only_review_cutover_ignores_text_and_keeps_native_veto(self):
+        self.assertFalse(flow.NATIVE_REVIEW_ONLY)
+        self.fake.pr["user"]["id"] = 100
+        def native(state, reviewer, account_id, ident, *, head=HEAD):
+            return {**review(state, reviewer=reviewer, ident=ident, head=head),
+                    "user": {"login": reviewer, "id": account_id}}
+        approval = native("APPROVED", "reviewer", 200, 1)
+        commentary = {**native("COMMENTED", "reviewer", 200, 4), "body": "판정: 수정 필요"}
+        requested = native("CHANGES_REQUESTED", "checker", 300, 2)
+        self_approval = native("APPROVED", "pr-author", 100, 6)
+        old_approval = native("APPROVED", "reviewer", 200, 7, head=OTHER)
+        def can_write(login, *, account_id):
+            return (login, account_id) in {("reviewer", 200), ("checker", 300)}
+        with patch.object(flow, "NATIVE_REVIEW_ONLY", True), patch.object(flow, "can_write", side_effect=can_write):
+            self.fake.review_rows = [commentary, self_approval, old_approval]
+            with self.assertRaises(flow.IndependentApprovalMissing):
+                flow.validation_review(self.fake.pr)
+            self.fake.review_rows = [approval, commentary]
+            self.assertEqual(flow.validation_review(self.fake.pr).reviewers, "reviewer")
+            self.fake.review_rows += [requested]
+            with self.assertRaisesRegex(flow.Refused, "changes requested by checker"):
+                flow.validation_review(self.fake.pr)
+            self.fake.review_rows += [native("APPROVED", "checker", 300, 8)]
+            self.assertEqual(flow.validation_review(self.fake.pr).reviewers, "checker, reviewer")
+            self.fake.review_rows += [native("DISMISSED", "reviewer", 200, 9)]
+            self.assertEqual(flow.validation_review(self.fake.pr).reviewers, "checker")
+
     def test_approval_with_blocking_finding_cannot_merge(self):
         self.fake.review_rows[0]["body"] = "판정: 승인\n- [P2] Behavior regresses\nRef\n- [P3] evidence"
         self.assertIn("changes requested", self.merge_dry(success=False))

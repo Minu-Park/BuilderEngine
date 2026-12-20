@@ -17,6 +17,9 @@ REPO = "Minu-Park/BuilderEngine"
 MAIN = "main"
 WORKFLOW = ".github/workflows/validation.yml"
 CHECK = "BE Validation"
+# Activate only in a separate protected main change after a distinct
+# authorized reviewer can submit a real native decision on an exact head.
+NATIVE_REVIEW_ONLY = False
 REVIEW_NODE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 OWNER_LOGIN = "minu-park"
 OWNER_ID = 139185865
@@ -331,9 +334,11 @@ def review_order(item: dict, time_key: str) -> tuple[datetime, int]:
     return checked_timestamp(item.get(time_key), time_key), positive_id(item.get("id"), "GitHub evidence record ID")
 
 
-def can_write(actor: str) -> bool:
+def can_write(actor: str, *, account_id: int | None = None) -> bool:
     permission = object_value(api(f"collaborators/{quote(actor, safe='')}/permission"), "actor permission")
-    if login(permission.get("user")) != actor:
+    account = permission.get("user")
+    if (login(account) != actor or
+            (account_id is not None and account.get("id") != account_id)):
         raise Refused("cannot verify the GitHub actor's permission")
     return permission.get("permission") in WRITE_ACCESS or permission.get("role_name") in WRITE_ACCESS
 
@@ -436,6 +441,42 @@ def review_decision(reviews: list[dict], head: str, author: str) -> str:
     if not approvals:
         raise IndependentApprovalMissing("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
     return ", ".join(sorted(approvals))
+
+
+def native_review_decision(reviews: list[dict], head: str, author: dict) -> str:
+    """Consume native GitHub state, not verdict text or ordinary comments."""
+    author_login = login(author)
+    if not author_login:
+        raise Refused("cannot identify the PR author")
+    author_id = positive_id(author.get("id"), "PR author account ID")
+    authorized: dict[int, bool] = {}
+    decisions: dict[int, tuple] = {}
+    for row in reviews:
+        state = row.get("state")
+        if (row.get("commit_id") != head or state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+                or row.get("author_association") not in TRUSTED_ASSOCIATIONS):
+            continue
+        account = row.get("user")
+        reviewer = login(account)
+        if not reviewer:
+            continue
+        reviewer_id = positive_id(account.get("id"), "reviewer account ID")
+        if reviewer_id == author_id or reviewer == author_login:
+            continue
+        if reviewer_id not in authorized:
+            authorized[reviewer_id] = can_write(reviewer, account_id=reviewer_id)
+        if not authorized[reviewer_id]:
+            continue
+        order = review_order(row, "submitted_at")
+        if reviewer_id not in decisions or order > decisions[reviewer_id][0]:
+            decisions[reviewer_id] = (order, state, reviewer)
+
+    if blocked := sorted(reviewer for _, state, reviewer in decisions.values() if state == "CHANGES_REQUESTED"):
+        raise Refused(f"current-head changes requested by {', '.join(blocked)}")
+    approvals = sorted(reviewer for _, state, reviewer in decisions.values() if state == "APPROVED")
+    if not approvals:
+        raise IndependentApprovalMissing("need an independent OWNER, MEMBER or COLLABORATOR GitHub approval on the exact current head")
+    return ", ".join(approvals)
 
 
 @dataclass(frozen=True)
@@ -615,6 +656,9 @@ def validation_review(pr: dict) -> ValidationReview:
     verified clean owner approval. Substantive vetoes always propagate."""
     number, head = pr["number"], pr["head"]["sha"]
     rows = pages(f"pulls/{number}/reviews", query=("per_page=100",))
+    if NATIVE_REVIEW_ONLY:
+        reviewer = native_review_decision(rows, head, pr.get("user"))
+        return ValidationReview("independent", reviewer)
     independent = None
     try:
         independent = review_decision(rows, head, login(pr.get("user")))
