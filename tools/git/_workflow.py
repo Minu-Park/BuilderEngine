@@ -462,12 +462,16 @@ REVIEW_NODE_QUERY = """query($id: ID!) {
 }"""
 
 
+class UnverifiedReviewNode(Refused):
+    """The authoritative response excluded or disagreed on this one review."""
+
+
 def verify_review_node(item: dict, pr: dict) -> str:
     # REST submitted_at does not change on edit. Independently check this
     # same GitHub review node has never been edited or hidden.
     node_id = item.get("node_id")
     if not isinstance(node_id, str) or not REVIEW_NODE_ID.fullmatch(node_id):
-        raise Refused("approval requires a verifiable GitHub review node")
+        raise UnverifiedReviewNode("approval requires a verifiable GitHub review node")
     account = object_value(item.get("user"), "review account")
     actor_id = positive_id(account.get("id"), "reviewer account ID")
     payload = {"query": REVIEW_NODE_QUERY, "variables": {"id": node_id}}
@@ -479,7 +483,10 @@ def verify_review_node(item: dict, pr: dict) -> str:
         raise Refused("approval review provenance is unavailable") from exc
     if response.get("errors"):
         raise Refused("approval review provenance is unavailable")
-    node = object_value(object_value(response.get("data"), "owner review data").get("node"), "owner review node")
+    data = object_value(response.get("data"), "review data")
+    if "node" in data and data["node"] is None:
+        raise UnverifiedReviewNode("approval review node is not available")
+    node = object_value(data.get("node"), "review node")
     author = object_value(node.get("author"), "owner review author")
     pull_request = object_value(node.get("pullRequest"), "owner review PR")
     repository = object_value(pull_request.get("repository"), "owner review repository")
@@ -492,7 +499,7 @@ def verify_review_node(item: dict, pr: dict) -> str:
             node.get("submittedAt") != item.get("submitted_at") or
             "lastEditedAt" not in node or node["lastEditedAt"] is not None or
             node.get("includesCreatedEdit") is not False or node.get("isMinimized") is not False):
-        raise Refused("approval requires the same unedited, visible, exact-head review")
+        raise UnverifiedReviewNode("approval requires the same unedited, visible, exact-head review")
     return node_id
 
 
@@ -527,10 +534,17 @@ def validation_review(pr: dict) -> ValidationReview:
         if (not is_repo_owner(pr.get("user")) and not
                 any(row.get("commit_id") == head and login(row.get("user")) == OWNER_LOGIN for row in rows)):
             raise
-    if independent:
-        evidence = [verify_review_node(row, pr) for row in independent]
-        result = ValidationReview("independent", ", ".join(login(row["user"]) for row in independent),
-                                  ", ".join(evidence))
+    verified, unavailable = [], []
+    for row in independent or ():
+        try:
+            verified.append((login(row["user"]), verify_review_node(row, pr)))
+        except UnverifiedReviewNode as exc:
+            unavailable.append(exc)
+    if verified:
+        result = ValidationReview("independent", ", ".join(name for name, _ in verified),
+                                  ", ".join(node for _, node in verified))
+    elif unavailable:
+        raise unavailable[0]
     else:
         result = owner_validation_review(rows, pr)
     # The node check catches edits to the selected body; reread the exact

@@ -101,6 +101,8 @@ class Fake:
         self.cleanup = True
         self.review_node = {}
         self.native_review_overrides = {}
+        self.review_nodes_hidden = set()
+        self.review_api_error = False
 
     def command(self, *args, input_text=None):
         self.calls.append(args)
@@ -114,6 +116,10 @@ class Fake:
             request = json.loads(input_text)
             assert request["query"].lstrip().startswith("query(")
             node_id = request["variables"]["id"]
+            if self.review_api_error:
+                return json.dumps({"errors": [{"message": "unavailable"}]})
+            if node_id in self.review_nodes_hidden:
+                return json.dumps({"data": {"node": None}})
             if node_id == self.review_node.get("id"):
                 node = self.review_node
             else:
@@ -578,6 +584,21 @@ class ToolTest(unittest.TestCase):
                 self.assertIn("unedited, visible, exact-head review", self.merge_dry(success=False))
         self.fake.native_review_overrides = {}
         self.assertIn("Would squash", self.merge_dry())
+        self.assertFalse(self.fake.writes)
+
+    def test_unavailable_individual_approval_does_not_erase_proven_peer(self):
+        unknown = review(reviewer="a", ident=3)
+        proven = review(reviewer="b", ident=4)
+        self.fake.review_nodes_hidden.add(unknown["node_id"])
+        self.fake.review_rows = [unknown, proven]
+        self.assertIn("reviewed by b", self.merge_dry())
+        self.fake.review_rows = [unknown]
+        self.assertIn("approval review node is not available", self.merge_dry(success=False))
+        self.fake.review_rows = [unknown, proven, review("CHANGES_REQUESTED", reviewer="c", ident=5)]
+        self.assertIn("changes requested by c", self.merge_dry(success=False))
+        self.fake.review_rows = [unknown, proven]
+        self.fake.review_api_error = True
+        self.assertIn("approval review provenance is unavailable", self.merge_dry(success=False))
         self.assertFalse(self.fake.writes)
 
     def test_owner_check_refuses_fake_identity_stale_review_or_unmerged_dependency(self):
