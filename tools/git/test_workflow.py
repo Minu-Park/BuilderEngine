@@ -344,6 +344,23 @@ class ToolTest(unittest.TestCase):
             self.fake.review_rows += [native("DISMISSED", "reviewer", 200, 9)]
             self.assertEqual(flow.validation_review(self.fake.pr).reviewers, "checker")
 
+    def test_native_only_entrypoints_share_merge_gate(self):
+        self.fake.pr["user"]["id"] = 100
+        approved = {**review(), "user": {"login": "reviewer", "id": 200}}
+        veto = {**review("CHANGES_REQUESTED", ident=2, reviewer="checker"),
+                "user": {"login": "checker", "id": 300}}
+        args = (str(PR), "--expect-head", HEAD)
+        with patch.object(flow, "NATIVE_REVIEW_ONLY", True), patch.object(flow, "can_write", return_value=True):
+            for row, expected in ((approved, "reviewed by reviewer"),
+                                  (veto, "changes requested by checker")):
+                self.fake.review_rows = [approved, row]
+                success = row is approved
+                with self.subTest(state=row["state"]):
+                    self.assertIn(expected, self.merge_dry(success=success))
+                    self.assertIn(expected, self.cli(pr_status, *args, success=success))
+                    self.assertIn(expected, self.cli(validate_pr, *args, success=success))
+        self.assertEqual(self.fake.writes, [])
+
     def test_approval_with_blocking_finding_cannot_merge(self):
         self.fake.review_rows[0]["body"] = "판정: 승인\n- [P2] Behavior regresses\nRef\n- [P3] evidence"
         self.assertIn("changes requested", self.merge_dry(success=False))

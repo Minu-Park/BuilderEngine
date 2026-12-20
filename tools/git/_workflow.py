@@ -858,6 +858,7 @@ def preview_validation(number: int, expected_head: str) -> tuple[dict, Validatio
         raise Refused("PR HEAD does not match --expect-head")
     if remote_tip(MAIN) != base or remote_tip(branch) != head:
         raise Refused("PR and origin disagree about the current base or head")
+    verify_tools_at_base(base, ("tools/git/_workflow.py", "tools/git/validate_pr.py"))
     _, tree = prospective_squash(base, head)
     review = validation_review(pr)
     run = exact_ci(pr, tree=tree)
