@@ -469,10 +469,16 @@ def clean_owner_comment(body: str) -> bool:
         rf"|Previously resolved:.*?{severity}(?=\s|[.!。]|$))",
         re.I,
     )
+    # A prior-review receipt is evidence, not another findings section.
+    # Keep this sentence closed: arbitrary history prose can carry a real veto.
+    prior_clearance = re.compile(
+        r"[-+*] +이전 항목 처리: +(?:직전|이전) 승인 리뷰"
+        r"\(`[0-9a-f]{7,40}`\) 이후 남은 지적 없음[.。]?",
+        re.I,
+    )
     reference_metadata = re.compile(
         r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
         r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
-        r"|깊이 등급: +\([A-Z]\) pr-opened 전체 리뷰(?: +\([^\n]+\))?\.?"
         r"|직접 빌드·테스트 미실행(?:\([^\n]+\))?\.?"
         r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
         re.I,
@@ -500,7 +506,7 @@ def clean_owner_comment(body: str) -> bool:
             if tags:
                 if len(tags) != 1 or not historical_finding.match(visible):
                     return False
-            elif not reference_metadata.fullmatch(visible):
+            elif not (reference_metadata.fullmatch(visible) or prior_clearance.fullmatch(visible)):
                 return False
         elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
