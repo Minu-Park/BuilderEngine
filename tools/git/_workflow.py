@@ -386,6 +386,9 @@ def structured_findings(body: str) -> bool:
         if section := FINDINGS_HEADING.fullmatch(line):
             active = True
             line = section.group(1) or ""
+        elif re.match(r"^#{1,6}\s+", line):
+            active = False
+            continue
         if active and line and not EMPTY_FINDINGS.fullmatch(line):
             return True
     return False
@@ -408,7 +411,8 @@ OPEN_WORK = re.compile(
 )
 
 def explicit_open_work(line: str) -> bool:
-    neutral = re.sub(r"\bno unresolved (?:findings|issues|items)\b", "", line, flags=re.I)
+    neutral = re.sub(r"\bno unresolved (?:findings|issues|items)\b|미해결 (?:지적|문제|항목)(?:이|은)? (?:없음|없습니다)",
+                     "", line, flags=re.I)
     return bool(OPEN_WORK.search(neutral))
 
 
@@ -417,7 +421,8 @@ def review_body_decision(body: str) -> str | None:
         raise Refused("invalid review body")
     if structured_findings(body):
         return "CHANGES_REQUESTED"
-    verdict_seen = in_reference = False
+    positives = 0
+    in_reference = False
     for line in body.lstrip("\ufeff").splitlines():
         line = line.strip().replace("*", "").replace("_", "")
         if re.fullmatch(r"(?:#+\s*)?Ref\s*:?", line, re.I):
@@ -428,8 +433,10 @@ def review_body_decision(body: str) -> str | None:
         if (explicit_open_work(line) or (REVIEW_FINDING.match(line) and
                 not (in_reference and HISTORICAL_FINDING.match(line))) or (standalone and standalone != "승인") or (verdict and verdict.group(1) != "승인")):
             return "CHANGES_REQUESTED"
-        verdict_seen |= bool(verdict or (standalone == "승인" and not in_reference and clean_owner_comment(body)))
-    return "APPROVED" if verdict_seen else None
+        positives += bool(verdict or standalone == "승인")
+        if in_reference and (verdict or standalone):
+            positives += 1  # Ref is never a decision.
+    return "APPROVED" if positives == 1 else None
 
 
 def review_decision(reviews: list[dict], head: str, author: str) -> str:
@@ -580,7 +587,7 @@ def clean_owner_comment(body: str) -> bool:
         elif REVIEW_FINDING.match(line) or OWNER_FINDING.search(line) or OWNER_ADVISORY.match(line):
             return False
         elif section:
-            if in_findings or visible.startswith((" ", "\t")):
+            if in_findings or empty or visible.startswith((" ", "\t")):
                 return False
             in_findings = True
             if section.group(1):
@@ -588,6 +595,9 @@ def clean_owner_comment(body: str) -> bool:
                 if not empty:
                     return False
         elif in_findings:
+            if empty and re.match(r"^#{1,6}\s+", line):
+                in_findings = False
+                continue
             if not EMPTY_FINDINGS.fullmatch(line):
                 return False
             empty = True

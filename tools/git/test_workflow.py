@@ -631,6 +631,7 @@ class ToolTest(unittest.TestCase):
     def test_solo_review_accepts_standalone_verdict_and_unlabeled_evidence(self):
         row = self.owner_setup()
         for body in ("승인", "판정: 승인", "Review coverage confirmed.\n승인",
+                     "승인\nFindings: none\n## Summary\n미해결 지적 없음.",
                      "승인\nRef:\n새로운 테스트 결과를 대조했습니다."):
             with self.subTest(body=body):
                 row["body"] = self.fake.review_node["body"] = body
@@ -651,6 +652,10 @@ class ToolTest(unittest.TestCase):
                "submitted_at": "2026-12-17T19:59:58Z"}
         original["body"] = self.fake.review_node["body"] = "승인"
         self.fake.review_rows.insert(0, red)
+        original["body"] = self.fake.review_node["body"] = "판정: 승인\n판정: 승인"
+        with self.assertRaisesRegex(flow.Refused, "changes requested"):
+            flow.validation_review(self.fake.pr)
+        original["body"] = self.fake.review_node["body"] = "승인"
         self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
         for body in ("수정 요청", "Findings:\n- Test misses a case.", "Ref:\n- [P2] Current finding"):
             later["body"] = body
