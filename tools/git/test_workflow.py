@@ -627,6 +627,42 @@ class ToolTest(unittest.TestCase):
         self.assertTrue(flow.clean_owner_comment(
             verdict + "지적 사항: 없음\nRef:\n- 검토 범위: `tests/example.cpp`"))
 
+    def test_native_owner_review_accepts_first_review_evidence(self):
+        body = (
+            "판정: 승인\n\n"
+            "**✅ 리뷰 결과 (fe76f348, pr-opened)**\n"
+            "리뷰: Reviewer (Grok Bot)\n\n"
+            "지적 사항:\n- 없음\n\n"
+            "Ref:\n"
+            "- 깊이 등급: (A) pr-opened 전체 리뷰 (`runtime.hpp`, `runtime.cpp` "
+            "`Runtime::loadLibrary`/`releaseCurrentLibrary`/`getParameter`/`setParameter`, "
+            "`parameter_parser.cpp`, `tests/engine/runtime_tests.cpp` 전체 관련 경로 대조).\n"
+            "- 스킬/probe: 별도 interrogate/blast-radius/probe 미실행"
+            "(동시성·수명·ABI 변경 없음, 코드상 반례 의심 없음).\n"
+            "- 직접 빌드·테스트 미실행(PR 본문의 macOS `BuilderEngineRuntimeTests` 1/1 통과 기록과 코드·테스트 로직 대조로 판단)."
+        )
+        self.assertTrue(flow.clean_owner_comment(body))
+        row = self.owner_setup()
+        row["body"] = body
+        self.fake.review_node["body"] = body
+        self.assertEqual(flow.validation_review(self.fake.pr).mode, "owner-approved")
+        for field, invalid in (("commit_id", "0" * 40), ("author_association", "MEMBER")):
+            original = row[field]
+            row[field] = invalid
+            with self.assertRaises(flow.Refused):
+                flow.validation_review(self.fake.pr)
+            row[field] = original
+        self.fake.review_node["lastEditedAt"] = "2026-01-01T00:00:00Z"
+        with self.assertRaisesRegex(flow.Refused, "unedited"):
+            flow.validation_review(self.fake.pr)
+        for rejected in (
+            body.replace("지적 사항:\n- 없음", "지적 사항:\n- 확인 필요"),
+            body.replace("Ref:", "Ref: unresolved"),
+            body + "\n- [P2] current finding",
+            body + "\nAdditional work required.",
+        ):
+            self.assertFalse(flow.clean_owner_comment(rejected))
+
     def test_owner_check_rejects_advisories_and_other_trusted_vetoes(self):
         args = (str(PR), "--expect-head", HEAD)
         for line in ("- [P3·제안] tighten this", "- [P3/suggestion] clarify", "Ref\n- [P3] zero findings",

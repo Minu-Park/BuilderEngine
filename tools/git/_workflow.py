@@ -472,6 +472,8 @@ def clean_owner_comment(body: str) -> bool:
     reference_metadata = re.compile(
         r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
         r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
+        r"|깊이 등급: +\([A-Z]\) pr-opened 전체 리뷰(?: +\([^\n]+\))?\.?"
+        r"|직접 빌드·테스트 미실행(?:\([^\n]+\))?\.?"
         r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
         re.I,
     )
