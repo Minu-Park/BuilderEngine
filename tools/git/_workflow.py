@@ -477,19 +477,46 @@ def clean_owner_comment(body: str) -> bool:
         re.I,
     )
     reference_metadata = re.compile(
-        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|스킬/probe|"
+        r"[-+*] +(?:(?:깊이 등급(?: \([A-Z]\) 후속 리뷰)?|검토 범위|수명·재진입 점검|스킬/probe|"
         r"review depth|reviewed scope|coverage|verification|skill/probe): +\S.*"
         r"|직접 빌드·테스트 미실행(?:\([^\n]+\))?\.?"
         r"|별도 스킬·probe·직접 빌드/테스트 미실행(?:\(.+\))?\.?)",
         re.I,
     )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
+    # The markup exception is confined to a deliberately small Markdown
+    # subset: plain text and paired, line-local single-backtick code spans.
+    # If a review uses links, autolinks, or other angle syntax, leave its
+    # original text to the ordinary markup guard instead of guessing.
+    tick = chr(96)
+    template_literal = re.compile(r"QPointer<[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*>(?: [A-Za-z_]\w*)?")
+
+    def supported_code_spans(row: str) -> bool:
+        if ("[" in row or "]" in row or tick * 2 in row or
+                (chr(92) + tick) in row or row.count(tick) % 2):
+            return False
+        return all(
+            ("<" not in part and ">" not in part)
+            or (index % 2 == 1 and template_literal.fullmatch(part) is not None)
+            for index, part in enumerate(row.split(tick))
+        )
+
+    simple_code_spans = all(supported_code_spans(row) for row in lines)
     for raw in lines:
         visible = raw.rstrip()
         if not visible.strip():
             continue
         line = visible.replace("*", "").replace("_", "").strip()
-        if hidden_markup.search(raw) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
+        # GitHub renders paired single-backtick C++ template tokens as
+        # literal code, not as HTML. Limit this to approved Ref metadata.
+        markup_input = raw
+        if simple_code_spans and in_reference and reference_metadata.fullmatch(visible):
+            parts = raw.split(tick)
+            for index in range(1, len(parts), 2):
+                if template_literal.fullmatch(parts[index]):
+                    parts[index] = parts[index].replace("<", "").replace(">", "")
+            markup_input = tick.join(parts)
+        if hidden_markup.search(markup_input) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
         if reference.fullmatch(visible):
             if in_reference or verdicts != 1 or not (in_findings and empty):
