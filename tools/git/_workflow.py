@@ -484,6 +484,15 @@ def clean_owner_comment(body: str) -> bool:
         re.I,
     )
     hidden_markup = re.compile(r"<!--|-->|<\?|</?[A-Za-z][A-Za-z0-9-]*(?=[\s/>])")
+    # Only recognize line-local single-backtick spans. An unbalanced,
+    # escaped, or multi-backtick delimiter anywhere could cross a line or
+    # alter token boundaries, so it disables this narrow markup exception.
+    tick = chr(96)
+    simple_code_spans = all(
+        row.count(tick) % 2 == 0 and tick * 2 not in row
+        and (chr(92) + tick) not in row for row in lines
+    )
+    template_literal = re.compile(r"QPointer<[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*>(?: [A-Za-z_]\w*)?")
     for raw in lines:
         visible = raw.rstrip()
         if not visible.strip():
@@ -492,12 +501,12 @@ def clean_owner_comment(body: str) -> bool:
         # GitHub renders paired single-backtick C++ template tokens as
         # literal code, not as HTML. Limit this to approved Ref metadata.
         markup_input = raw
-        if in_reference and reference_metadata.fullmatch(visible):
-            markup_input = re.sub(
-                r"(?<![`\\])`QPointer<[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*>(?: [A-Za-z_]\w*)?`(?!`)",
-                lambda m: m[0].replace("<", "").replace(">", ""),
-                raw,
-            )
+        if simple_code_spans and in_reference and reference_metadata.fullmatch(visible):
+            parts = raw.split(tick)
+            for index in range(1, len(parts), 2):
+                if template_literal.fullmatch(parts[index]):
+                    parts[index] = parts[index].replace("<", "").replace(">", "")
+            markup_input = tick.join(parts)
         if hidden_markup.search(markup_input) or re.match(r"^(?:>\s*)*(?:`{3,}|~{3,})", line):
             return False
         if reference.fullmatch(visible):
