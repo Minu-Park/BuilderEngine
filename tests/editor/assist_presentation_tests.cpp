@@ -6,6 +6,7 @@
 #include "CodeDocumentBridge.h"
 #include "CodePalette.h"
 #include "DesignSystem.h"
+#include "theme/DesignSystemTheme.h"
 #include "LanguageClient.h"
 
 #include "builder/engine/language.hpp"
@@ -218,7 +219,7 @@ private slots:
         QCOMPARE(local.popupCurrentIndex(), 0);
 
         // Row presentation: '@' names are bold, marker names use the marker
-        // accent, the annotation is muted at 0.85 size, width clamps 180..280.
+        // accent, the annotation is muted at FONT_COMPACT, width clamps 200..340.
         (void)local.view->grabWindow(); // force ListView delegate polish
         QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("@init")) != nullptr, 5000);
         QObject* symbol = findSymbolText(local.popup, QStringLiteral("@init"));
@@ -233,9 +234,9 @@ private slots:
         }
         QVERIFY(annotation != nullptr);
         QCOMPARE(annotation->property("color").value<QColor>(), local.palette->completionAnnotation());
-        QCOMPARE(annotation->property("font").value<QFont>().pixelSize(), 11);
+        QCOMPARE(annotation->property("font").value<QFont>().pixelSize(), 10);
         const double popupWidth = local.popup->property("width").toDouble();
-        QVERIFY(popupWidth >= 180.0 && popupWidth <= 280.0);
+        QVERIFY(popupWidth >= 200.0 && popupWidth <= 340.0);
 
         local.key(Qt::Key_Down);
         QCOMPARE(local.popupCurrentIndex(), 1);
@@ -649,6 +650,157 @@ private slots:
         QTest::mouseMove(local.view, local.windowPointForPosition(otherPos + 1));
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible() && local.tooltipPlainText().contains(QStringLiteral("other")),
                                  10000);
+    }
+
+    // Playground design parity: the hover tooltip and signature help use
+    // the surface fill, CONTROL_RADIUS and UI font (not the gray workspace
+    // surface / mono face), the tooltip height tightly hugs its text, and
+    // the completion popup stays inside a short editor even at the bottom
+    // line. A very long template annotation elides on the right while the
+    // symbol name stays fully visible and never overlaps the annotation.
+    void assistSurfacesMatchPlaygroundDesignAndClampInShortEditor() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        const double controlRadius =
+            Playground::UI::DesignSystemTheme::instance().metric("CONTROL_RADIUS");
+
+        // Hover tooltip through the built-in help path.
+        const QString getter = QStringLiteral("auto f = get();\n");
+        local.bridge->loadText(getter);
+        QCoreApplication::processEvents();
+        local.setCursor(getter.indexOf(QStringLiteral("get")) + 1);
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
+        QCOMPARE(local.tooltip->property("color").value<QColor>(), local.palette->surface());
+        QCOMPARE(local.tooltip->property("radius").toDouble(), controlRadius);
+        QVERIFY(local.tooltip->property("clip").toBool());
+        const QList<QObject*> tooltipTexts =
+            findByObjectName(local.tooltip, QStringLiteral("hoverTooltipText"));
+        QCOMPARE(tooltipTexts.size(), 1);
+        QObject* tooltipText = tooltipTexts.first();
+        const QFont tooltipFont = tooltipText->property("font").value<QFont>();
+        QVERIFY2(tooltipFont.family().contains(QStringLiteral("Inter"), Qt::CaseInsensitive),
+                 qPrintable(QStringLiteral("tooltip font family=%1").arg(tooltipFont.family())));
+        QCOMPARE(tooltipFont.pixelSize(), 12);
+        const double tooltipHeight = local.tooltip->property("height").toDouble();
+        const double tooltipTextHeight = tooltipText->property("contentHeight").toDouble();
+        QVERIFY2(tooltipHeight >= tooltipTextHeight + 12 - 0.5
+                     && tooltipHeight <= tooltipTextHeight + 12 + 2.5,
+                 qPrintable(QStringLiteral("tooltip height=%1 textHeight=%2")
+                                .arg(tooltipHeight)
+                                .arg(tooltipTextHeight)));
+        const double tooltipY = local.tooltip->property("y").toDouble();
+        const double rootHeight = local.root->property("height").toDouble();
+        QVERIFY(tooltipY >= 0 && tooltipY + tooltipHeight <= rootHeight + 0.5);
+
+        // Signature help shares the tooltip surface.
+        QCOMPARE(local.signature->property("color").value<QColor>(), local.palette->surface());
+        QCOMPARE(local.signature->property("radius").toDouble(), controlRadius);
+        QVERIFY(local.signature->property("clip").toBool());
+
+        // Short editor, caret on the last line, long template annotation.
+        local.view->resize(700, 200);
+        QCoreApplication::processEvents();
+        QString manyLines;
+        for (int i = 0; i < 30; ++i) {
+            manyLines += QStringLiteral("int x%1 = %1;\n").arg(i);
+        }
+        local.bridge->loadText(manyLines);
+        QCoreApplication::processEvents();
+        local.setCursor(manyLines.size());
+        QCoreApplication::processEvents();
+        (void)local.view->grabWindow();
+
+        const QString longAnnotation =
+            QStringLiteral("<typename Elem, unsigned long Maxcode, codecvt_mode Mode>");
+        QVariantList items;
+        items.append(QVariantMap{{QStringLiteral("insertText"), QStringLiteral("codecvt_utf8")},
+                                 {QStringLiteral("annotation"), longAnnotation},
+                                 {QStringLiteral("kind"), QStringLiteral("Function")}});
+        items.append(QVariantMap{{QStringLiteral("insertText"), QStringLiteral("cout")},
+                                 {QStringLiteral("annotation"), QStringLiteral("ostream")},
+                                 {QStringLiteral("kind"), QStringLiteral("Variable")}});
+        for (int i = 2; i < 12; ++i) {
+            items.append(QVariantMap{
+                {QStringLiteral("insertText"), QStringLiteral("filler%1()").arg(i)},
+                {QStringLiteral("annotation"),
+                 QStringLiteral("filler annotation %1 with a fairly long description").arg(i)},
+                {QStringLiteral("kind"), QStringLiteral("Function")}});
+        }
+        local.root->setProperty("completionVisibleItems", items);
+        local.root->setProperty("completionCurrentIndex", 0);
+        QCoreApplication::processEvents();
+        QVERIFY(QMetaObject::invokeMethod(local.root, "showCompletionPopup"));
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
+        (void)local.view->grabWindow();
+        QCoreApplication::processEvents();
+
+        const double shortRootHeight = local.root->property("height").toDouble();
+        const double shortRootWidth = local.root->property("width").toDouble();
+        QVERIFY(shortRootHeight < 250);
+        QCOMPARE(local.popup->property("color").value<QColor>(), local.palette->surface());
+        QCOMPARE(local.popup->property("radius").toDouble(), controlRadius);
+        QVERIFY(local.popup->property("clip").toBool());
+        QCOMPARE(findByObjectName(local.popup, QStringLiteral("completionPopupScrollBar")).size(), 1);
+        const double popupX = local.popup->property("x").toDouble();
+        const double popupY = local.popup->property("y").toDouble();
+        const double popupWidth = local.popup->property("width").toDouble();
+        const double popupHeight = local.popup->property("height").toDouble();
+        QVERIFY2(popupY >= 0 && popupY + popupHeight <= shortRootHeight + 0.5,
+                 qPrintable(QStringLiteral("popup y=%1 height=%2 rootHeight=%3")
+                                .arg(popupY)
+                                .arg(popupHeight)
+                                .arg(shortRootHeight)));
+        QVERIFY(popupX >= 0 && popupX + popupWidth <= shortRootWidth - 16 + 0.5);
+        QVERIFY(popupWidth <= 340.0);
+        QVERIFY(popupHeight <= shortRootHeight - 8 + 0.5);
+
+        // The symbol keeps priority over the long annotation: fully
+        // visible, while the annotation elides and never overlaps it.
+        QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("codecvt_utf8")) != nullptr,
+                                 5000);
+        QObject* symbol = findSymbolText(local.popup, QStringLiteral("codecvt_utf8"));
+        QVERIFY(symbol != nullptr);
+        const double symbolX = symbol->property("x").toDouble();
+        const double symbolWidth = symbol->property("width").toDouble();
+        const double symbolImplicit = symbol->property("implicitWidth").toDouble();
+        QVERIFY2(symbolWidth >= symbolImplicit - 0.5,
+                 qPrintable(QStringLiteral("symbolWidth=%1 implicit=%2")
+                                .arg(symbolWidth)
+                                .arg(symbolImplicit)));
+        QObject* annotation = nullptr;
+        for (QObject* candidate : findByObjectName(local.popup, QStringLiteral("completionAnnotationText"))) {
+            if (candidate->property("text").toString() == longAnnotation) {
+                annotation = candidate;
+            }
+        }
+        QVERIFY(annotation != nullptr);
+        QVERIFY(annotation->property("visible").toBool());
+        const double annotationX = annotation->property("x").toDouble();
+        const double annotationWidth = annotation->property("width").toDouble();
+        const double annotationImplicit = annotation->property("implicitWidth").toDouble();
+        QVERIFY2(annotationWidth < annotationImplicit,
+                 qPrintable(QStringLiteral("annotationWidth=%1 implicit=%2")
+                                .arg(annotationWidth)
+                                .arg(annotationImplicit)));
+        QVERIFY(annotationWidth >= 24);
+        QVERIFY(annotationX >= symbolX + symbolWidth - 0.5);
+
+        // A short annotation fits in full beside its symbol.
+        QObject* coutSymbol = findSymbolText(local.popup, QStringLiteral("cout"));
+        QVERIFY(coutSymbol != nullptr);
+        QVERIFY(coutSymbol->property("width").toDouble()
+                >= coutSymbol->property("implicitWidth").toDouble() - 0.5);
+        QObject* coutAnnotation = nullptr;
+        for (QObject* candidate : findByObjectName(local.popup, QStringLiteral("completionAnnotationText"))) {
+            if (candidate->property("text").toString() == QStringLiteral("ostream")) {
+                coutAnnotation = candidate;
+            }
+        }
+        QVERIFY(coutAnnotation != nullptr);
+        QVERIFY(coutAnnotation->property("width").toDouble()
+                >= coutAnnotation->property("implicitWidth").toDouble() - 0.5);
+        QVERIFY(coutAnnotation->property("x").toDouble()
+                >= coutSymbol->property("x").toDouble() + coutSymbol->property("width").toDouble() - 0.5);
     }
 
     // Teardown with an open popup and with a pending completion request is

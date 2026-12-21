@@ -436,7 +436,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
 | `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
-| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
+| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
@@ -538,16 +538,31 @@ catalog, built-in help, commits and the pending Tab expansion, and re-emits
 the language client's result signals. QML routes keys and draws; it does not
 re-implement these rules. Positions cross the bridge in UTF-16 units.
 
-Completion popup: a local list below the cursor (cursor rectangle + 4 px,
-flipped above when it would overflow), width from the row contents clamped
-to 180..280 px, rows showing the insert text (bold for
-function/method/constructor kinds, `()` endings and `'@'` names; colored by
-kind from the completion palette roles, with emphasized calls and block
-markers in their dialect colors) and the right-aligned muted annotation at
-0.85 font size. Up/Down/PageUp/PageDown navigate (first row selected on
-every new result set), Enter/Return/Tab commit, Esc hides, Backtab hides and
-then outdents, a mouse click commits the hovered row, and losing focus hides
-it. Ordinary keystrokes are classified after the `TextEdit` applies them:
+Completion popup: a local list on the shared `surface`/`border` fill with
+the `CONTROL_RADIUS` corner and a `Ui.VerticalScrollBar`, positioned below
+the cursor (cursor rectangle + 4 px) or above it when the space below
+cannot hold the natural height and the space above is larger, with its
+height clamped to the available side and always inside the code editor
+viewport (never over the host status bar); resizing the editor while it is
+open repositions it. Width follows the row contents clamped to 200..340 px
+(and to the viewport minus the scrollbar gutter), with the annotation
+contribution capped so one long template signature cannot widen the popup
+unboundedly. Rows are at least `CONTROL_HEIGHT` tall and show the insert
+text (bold for function/method/constructor kinds, `()` endings and `'@'`
+names; colored by kind from the completion palette roles, with emphasized
+calls and block markers in their dialect colors) at `FONT_BODY` and the
+right-aligned muted annotation at `FONT_COMPACT`. The symbol always has
+layout priority: it keeps its full width (or at least 65% of the row's
+inner width for a very long symbol) and the annotation takes the remaining
+width and elides on the right, behind a constant right gutter reserved for
+the scrollbar, so a long annotation can never crush the symbol name out of
+view. The selected row is a rounded `selection` pill inset by
+`SPACE_TIGHT`, a merely hovered row gets the same pill in `itemHover`
+without stealing the keyboard selection, and unselected rows are
+transparent so the popup corners stay clean. Up/Down/PageUp/PageDown
+navigate (first row selected on every new result set),
+Enter/Return/Tab commit, Esc hides, Backtab hides and then outdents, a
+mouse click commits the clicked row, and losing focus hides it. Ordinary keystrokes are classified after the `TextEdit` applies them:
 `'('` requests argument completion, member access (`.`/`->` suffix) requests
 immediately (the client has no debounce, so the engine's immediate action is
 a direct request after a document-sync flush), other triggers request the
@@ -574,8 +589,10 @@ list only (`assistRowsExamined` counts those rows; zero with the popup
 closed, the constant catalog size per catalog keystroke, independent of
 document size).
 
-Signature help: a viewport-width label at the viewport's left edge directly
-above the cursor line. It shows only while inside parentheses with a cached
+Signature help: a viewport-width label on the shared `surface` fill with
+the shared border and `CONTROL_RADIUS` corner, at the viewport's left edge
+directly above the cursor line, its text inset by `SPACE_ROW`/`SPACE_TIGHT`
+and its height hugging the wrapped text. It shows only while inside parentheses with a cached
 label that `signatureMatches` the `functionNameBeforeCaret`, with the active
 parameter bold from `splitSignature` (`activeParameter` commas at depth 1).
 Typing `'('` clears the cache and requests, `','` inside parentheses
@@ -586,8 +603,13 @@ hide the label: the legacy editor kept the completer popup and the signature
 label independent (below vs above the cursor line), and so does this
 presentation.
 
-Hover: a local tooltip surface (60 s maximum, hidden on typing, caret moves
-and focus loss). Cursor hover fires after 500 ms of caret idle (and never
+Hover: a local tooltip surface matching the shared Playground tooltip
+design (`surface` fill, shared border width, `CONTROL_RADIUS` corner, UI
+font at `FONT_BODY`, `SPACE_ROW`/`LAYOUT_COMPACT_INSET` padding; inline
+``code`` spans still render monospace) whose height tightly hugs the
+wrapped text and which flips above the anchor and clamps inside the code
+editor viewport when it would overflow (60 s maximum, hidden on typing,
+caret moves and focus loss). Cursor hover fires after 500 ms of caret idle (and never
 while the completion popup is open): a diagnostic at the caret first
 (`Error: <message>` in the error-underline color), then the signature comma
 boundary, then built-in help from `script::helpHtml` for the word token
