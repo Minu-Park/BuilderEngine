@@ -723,14 +723,25 @@ FocusScope {
                     ListView {
                         id: consoleView
                         objectName: "ProcessingConsoleLog"
+                        // Inset the viewport itself SPACE_TIGHT from the
+                        // header separator above and the card's bottom edge
+                        // below, on top of the Flickable content margins:
+                        // clipped scrolled lines and the scrollbar thumb can
+                        // then never touch the separator or the card's 8 DIP
+                        // bottom rounded corners.
                         anchors.fill: parent
-                        topMargin: Ui.Theme.metrics["SPACE_ROW"]
-                        bottomMargin: Ui.Theme.metrics["SPACE_ROW"]
+                        anchors.topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+                        anchors.bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+                        topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+                        bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
                         spacing: Ui.Theme.metrics["LAYOUT_TEXT_SPACING"]
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds
                         model: root.model ? root.model.console : null
-                        Controls.ScrollBar.vertical: Ui.VerticalScrollBar {}
+                        Controls.ScrollBar.vertical: Ui.VerticalScrollBar {
+                            id: consoleScrollBar
+                            objectName: "ProcessingConsoleScrollBar"
+                        }
                         onCountChanged: positionViewAtEnd()
 
                         delegate: Item {
@@ -750,10 +761,14 @@ FocusScope {
                                 id: consoleRowText
                                 objectName: "consoleRowText"
                                 x: Ui.Theme.metrics["SPACE_CONTENT"]
-                                width: Math.max(0, parent.width - 2 * Ui.Theme.metrics["SPACE_CONTENT"]
-                                    - (consoleView.Controls.ScrollBar.vertical
-                                       && consoleView.Controls.ScrollBar.vertical.visible
-                                       ? Ui.Theme.metrics["SPACE_ROW"] : 0))
+                                // Constant right gutter reserved up front:
+                                // SPACE_CONTENT on the right beyond the
+                                // scrollbar's track width, whether the bar
+                                // is shown or hidden, so adding overflowing
+                                // lines never rewraps this text.
+                                width: Math.max(0, parent.width
+                                    - 2 * Ui.Theme.metrics["SPACE_CONTENT"]
+                                    - consoleScrollBar.implicitWidth)
                                 text: consoleRow.text
                                 color: root.consoleColor(consoleRow.style)
                                 font.family: Ui.Theme.fonts.FONT_MONO

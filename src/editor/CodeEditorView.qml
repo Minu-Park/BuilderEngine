@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import Builder.Editor
 import Playground.UI 1.0 as Ui
 
@@ -25,6 +26,15 @@ FocusScope {
     property alias completionPopup: completionPopup
     property alias signatureHelp: signatureHelp
     property alias hoverTooltip: hoverTooltip
+    property alias verticalScrollBar: editorScrollBar
+    // Constant right gutter reserved for the vertical scrollbar whether it
+    // is shown or hidden: SPACE_CONTENT (12 DIP = the 10 DIP scrollbar
+    // track plus 2 DIP of breathing space from the text). Reserving it up
+    // front means entering overflow never rewraps text or shifts layout.
+    // CodeDocumentBridge.viewportWidth already subtracts edit.rightPadding,
+    // so the gutter's wrapped continuation lines, the decorations' rows
+    // and the TextEdit wrap width stay synchronized with this gutter.
+    readonly property real scrollBarGutter: Ui.Theme.metrics["SPACE_CONTENT"]
     // Exposed read-only presentation handles for theme-authority tests.
     property alias background: backgroundRect
     readonly property var theme: Ui.Theme
@@ -747,6 +757,11 @@ FocusScope {
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
 
+        Controls.ScrollBar.vertical: Ui.VerticalScrollBar {
+            id: editorScrollBar
+            objectName: "codeEditorVerticalScrollBar"
+        }
+
         onContentYChanged: if (completionPopup.visible) root.positionCompletionPopup()
 
         function ensureVisible(r) {
@@ -760,6 +775,7 @@ FocusScope {
             id: edit
             width: flick.width
             leftPadding: Ui.Theme.metrics.SPACE_ROW
+            rightPadding: root.scrollBarGutter
             textMargin: 0
             focus: true
             activeFocusOnPress: true
