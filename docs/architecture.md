@@ -420,7 +420,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
-| `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs, the surface frame radius token with the content inset clearing the rounded corners (rendered corner pixels, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
+| `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs in the integrated header row with the right-aligned execution toolbar (no overlap at the 380 DIP minimum width, half-pill flush on the full-width header rule), the surface frame radius token with the outer `SPACE_CONTENT` inset and the flush inner border clearing the rounded corners (rendered corner pixels on both pages and with the console open, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
 | `BuilderEngineScriptEditorViewTestsHidpi` | The same binary's frame-corner slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): the frame's outer corner pixels stay on the sentinel backdrop at the doubled pixel size |
 | `BuilderEngineMountTests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
 | `BuilderEngineMountTestsHidpi` | The same binary's HiDPI slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): `grabFramebuffer` is non-empty at the doubled pixel size and logical geometry is unchanged. The slot skips at DPR < 2 in the plain entry |
@@ -708,17 +708,22 @@ save status changes, not on every keystroke.
 embedded `CodeEditorView`: it binds a host-assigned `model` (creating its own
 by default) and sets the model's `bridge` to the embedded editor's bridge, so
 editor-first Tab handling inside the code surface is unchanged while the
-toolbar stays keyboard-reachable outside it. The icon-only execution toolbar
-(build gated on `canBuild`, the load/unload state toggle naming the
-next command, limits at the far right) sits directly above one rounded
-surface frame holding the left-aligned page tabs, the 1 px `border` rule
-below them and the page stack — there is no usage banner and no second
-inset frame. The load button uses paired glyphs with hover preview. Only the
-model confirms a load or unload, so a refused request keeps its previous state.
-The frame radius is `CONTROL_RADIUS`, matching the native
-`QFrame#ProcessingEditorSurface` radius, and its content inset clears the
-inner corner arc so children never paint over the corners or the border. The code
-page carries the file toolbar (document combo with the `*` modified marker,
+toolbar stays keyboard-reachable outside it. One rounded surface frame,
+inset by `SPACE_CONTENT` inside the view, holds an integrated header row:
+the left-aligned page tabs and, at the right end of the same row, the
+icon-only execution toolbar (build gated on `canBuild`, the load/unload
+state toggle naming the next command, limits at the far right). The
+header's 1 px `border` rule spans the full inner width at the bottom of
+the row, so the selected tab's 3 px half-pill sits flush on it as with
+native `QTabBar` — there is no usage banner, no separate toolbar row and
+no second inset frame. The load button uses paired glyphs with hover
+preview. Only the model confirms a load or unload, so a refused request
+keeps its previous state. The frame radius is `CONTROL_RADIUS`, matching
+the native `QFrame#ProcessingEditorSurface` radius; its inner layout sits
+flush inside the 1 px border, the header is taller than the corner radius
+and the code page keeps the file-bar margins and rule below it, so
+children never paint over the corners or the border. The code page carries
+the file toolbar (document combo with the `*` modified marker,
 new/delete/open/save), the editor, a 22 DIP status bar (caret Ln/Col from the
 text caret, `C++`, `saveStatus`, and the clangd state from the bridge's
 read-only `languageState`, empty without a client), and below them a vertical
@@ -760,8 +765,8 @@ contract, all verified by `BuilderEngineMountTests` offscreen:
   therefore forwards Tab/Backtab to the QQuick window while the code
   surface is the active focus item (a 15-line `event()` override in both
   `BuilderEngineMountTests` and the example). Outside the code surface the widget's
-  traversal runs: Tab walks the QML controls (load toggle, limits,
-  page tabs, document combo, new/load/save, splitter) and ends
+  traversal runs: Tab walks the QML controls (page tabs, load toggle,
+  limits, document combo, new/load/save, splitter) and ends
   at the editor. From inside, Tab/Backtab stay indent/outdent by owner
   decision (editor-first), so keyboard focus does not leave the
   `QQuickWidget` with Tab once the editor is focused - a mouse click or

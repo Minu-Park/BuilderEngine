@@ -173,69 +173,20 @@ FocusScope {
 
     ColumnLayout {
         anchors.fill: parent
+        anchors.margins: Ui.Theme.metrics["SPACE_CONTENT"]
         spacing: Ui.Theme.metrics["SPACE_TIGHT"]
 
-        // --- Execution toolbar: icons only, text in tooltips/names ---------
-        RowLayout {
-            objectName: "ProcessingToolBar"
-            Layout.fillWidth: true
-            Layout.leftMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-            Layout.rightMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-            Layout.topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-            spacing: Ui.Theme.metrics["SPACE_ROW"]
-
-            Item {
-                Layout.fillWidth: true
-            }
-
-            Ui.GlyphButton {
-                id: buildButton
-                objectName: "ProcessingCompileButton"
-                glyph: "wrench"
-                tooltip: qsTr("Build in Script Editor")
-                enabled: root.model ? root.model.canBuild : false
-                onClicked: {
-                    if (root.model)
-                        root.model.build()
-                }
-            }
-
-            Ui.GlyphButton {
-                id: loadToggleButton
-                objectName: "ProcessingEnableToggle"
-                checkable: true
-                uncheckedGlyph: "plug-disconnected"
-                checkedGlyph: "plug-connected"
-                checked: root.model ? root.model.loaded : false
-                // A click requests a change. The model may decline or complete later.
-                onToggled: checked = Qt.binding(() => root.model ? root.model.loaded : false)
-                tooltip: root.model && root.model.loaded ? qsTr("Unload script") : qsTr("Load script")
-                onClicked: {
-                    if (root.model)
-                        root.model.requestLoadToggle()
-                }
-            }
-
-            Ui.GlyphButton {
-                id: limitsButton
-                objectName: "ProcessingExecutionLimits"
-                glyph: "setting"
-                tooltip: qsTr("Script execution limits")
-                onClicked: {
-                    if (root.model)
-                        root.model.requestLimits()
-                }
-            }
-        }
-
-        // --- One surface frame: page tabs, rule, then the page stack -------
+        // --- One surface frame: integrated header (page tabs left, execution
+        // icons right, flush bottom border), then the page stack -----------
         // Native parity (Playground 60_processing.qss
         // QFrame#ProcessingEditorSurface): an 8px radius frame whose layout
-        // is flush inside its border. CONTROL_RADIUS is the 8px token;
+        // is flush inside its border (1 DIP inset, matching the native
+        // panels), so every horizontal separator runs edge-to-edge touching
+        // the frame borders. CONTROL_RADIUS is the 8px token;
         // TREE_FRAME_RADIUS (10) and BUBBLE_RADIUS (9) are other surfaces.
-        // The content inset clears the inner corner arc at the 45-degree
-        // point (ceil to whole DIP, at least the border width), so no child
-        // paints over the corners or the border itself at any radius.
+        // The header is taller than the corner radius and the code page's
+        // margins keep every opaque child clear of the inner corner arcs,
+        // so no child paints over the corners at any radius.
         Rectangle {
             id: editorFrame
             objectName: "ProcessingEditorSurface"
@@ -248,31 +199,101 @@ FocusScope {
 
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: Math.max(editorFrame.border.width,
-                                         Math.ceil(editorFrame.radius
-                                                   - (editorFrame.radius - editorFrame.border.width) / Math.SQRT2))
+                anchors.margins: editorFrame.border.width
                 spacing: 0
 
-                Ui.TabBar {
-                    id: viewTabs
-                    objectName: "ProcessingViewTabs"
-                    Layout.alignment: Qt.AlignLeft
-                    model: [
-                        { "label": qsTr("Code Editor"), "value": "code" },
-                        { "label": qsTr("Interactive Parameters"), "value": "parameters" }
-                    ]
-                    textRole: "label"
-                    valueRole: "value"
-                    currentValue: root.currentPage
-                    Accessible.name: qsTr("Script views")
-                    onActivated: (value) => { root.currentPage = value }
-                }
-
-                Ui.Separator {
-                    objectName: "ProcessingViewSeparator"
+                // Integrated header bar: the flush bottom border spans the
+                // full inner width, the page tabs sit on it (their 3px
+                // half-pill overlaps the 1px rule, as native QTabBar), and
+                // the execution icons align at the right end. At 32 DIP the
+                // header is taller than the 8 DIP corner radius, so the pill
+                // starts well below the top corner arcs.
+                Item {
                     Layout.fillWidth: true
-                    lineRole: "border"
-                    orientation: Qt.Horizontal
+                    Layout.preferredHeight: Math.max(28, Ui.Theme.metrics["CONTROL_HEIGHT"] + 2 * Ui.Theme.metrics["SPACE_TIGHT"])
+
+                    Ui.Separator {
+                        objectName: "ProcessingViewSeparator"
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        z: 0
+                        lineRole: "border"
+                        orientation: Qt.Horizontal
+                    }
+
+                    RowLayout {
+                        anchors.fill: parent
+                        spacing: Ui.Theme.metrics["SPACE_ROW"]
+                        z: 1
+
+                        Ui.TabBar {
+                            id: viewTabs
+                            objectName: "ProcessingViewTabs"
+                            Layout.fillHeight: true
+                            Layout.alignment: Qt.AlignLeft
+                            model: [
+                                { "label": qsTr("Code Editor"), "value": "code" },
+                                { "label": qsTr("Interactive Parameters"), "value": "parameters" }
+                            ]
+                            textRole: "label"
+                            valueRole: "value"
+                            currentValue: root.currentPage
+                            Accessible.name: qsTr("Script views")
+                            onActivated: (value) => { root.currentPage = value }
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+
+                        // Execution toolbar: icons only, text in tooltips/names.
+                        RowLayout {
+                            objectName: "ProcessingToolBar"
+                            Layout.alignment: Qt.AlignVCenter
+                            Layout.rightMargin: Ui.Theme.metrics["LAYOUT_COMPACT_INSET"]
+                            spacing: Ui.Theme.metrics["SPACE_TIGHT"]
+
+                            Ui.GlyphButton {
+                                id: buildButton
+                                objectName: "ProcessingCompileButton"
+                                glyph: "wrench"
+                                tooltip: qsTr("Build in Script Editor")
+                                enabled: root.model ? root.model.canBuild : false
+                                onClicked: {
+                                    if (root.model)
+                                        root.model.build()
+                                }
+                            }
+
+                            Ui.GlyphButton {
+                                id: loadToggleButton
+                                objectName: "ProcessingEnableToggle"
+                                checkable: true
+                                uncheckedGlyph: "plug-disconnected"
+                                checkedGlyph: "plug-connected"
+                                checked: root.model ? root.model.loaded : false
+                                // A click requests a change. The model may decline or complete later.
+                                onToggled: checked = Qt.binding(() => root.model ? root.model.loaded : false)
+                                tooltip: root.model && root.model.loaded ? qsTr("Unload script") : qsTr("Load script")
+                                onClicked: {
+                                    if (root.model)
+                                        root.model.requestLoadToggle()
+                                }
+                            }
+
+                            Ui.GlyphButton {
+                                id: limitsButton
+                                objectName: "ProcessingExecutionLimits"
+                                glyph: "setting"
+                                tooltip: qsTr("Script execution limits")
+                                onClicked: {
+                                    if (root.model)
+                                        root.model.requestLimits()
+                                }
+                            }
+                        }
+                    }
                 }
 
                 StackLayout {
@@ -294,6 +315,10 @@ FocusScope {
                             RowLayout {
                                 objectName: "ProcessingTabBar"
                                 Layout.fillWidth: true
+                                Layout.leftMargin: Ui.Theme.metrics["SPACE_CONTENT"]
+                                Layout.rightMargin: Ui.Theme.metrics["LAYOUT_COMPACT_INSET"]
+                                Layout.topMargin: Ui.Theme.metrics["LAYOUT_CARD_INSET_Y"]
+                                Layout.bottomMargin: Ui.Theme.metrics["LAYOUT_CARD_INSET_Y"]
                                 spacing: Ui.Theme.metrics["SPACE_TIGHT"]
 
                                 Ui.ComboBox {
@@ -372,6 +397,13 @@ FocusScope {
                                 }
                             }
 
+                            Ui.Separator {
+                                objectName: "ProcessingTabBarSeparator"
+                                Layout.fillWidth: true
+                                lineRole: "border"
+                                orientation: Qt.Horizontal
+                            }
+
                             Ui.SplitView {
                                 id: editorSplit
                                 objectName: "ProcessingEditorSplitter"
@@ -406,7 +438,9 @@ FocusScope {
                                             // 22 DIP: the FIELD_CONTENT_HEIGHT token.
                                             Layout.preferredHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
                                             Layout.maximumHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
-                                            color: Ui.Theme.colors.surface
+                                            // Transparent: editorFrame already paints the surface, so the
+                                            // status bar never paints over its bottom rounded corners.
+                                            color: "transparent"
 
                                             ColumnLayout {
                                                 anchors.fill: parent
@@ -467,6 +501,8 @@ FocusScope {
                                         id: consoleView
                                         objectName: "ProcessingConsoleLog"
                                         anchors.fill: parent
+                                        topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+                                        bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
                                         clip: true
                                         model: root.model ? root.model.console : null
                                         onCountChanged: positionViewAtEnd()
@@ -543,7 +579,7 @@ FocusScope {
                                 Layout.alignment: Qt.AlignTop
                                 columns: 3
                                 columnSpacing: Ui.Theme.metrics["SPACE_ROW"]
-                                rowSpacing: Ui.Theme.metrics["SPACE_TIGHT"]
+                                rowSpacing: Ui.Theme.metrics["SPACE_ROW"]
 
                                 Repeater {
                                     id: parameterRepeater

@@ -349,6 +349,69 @@ private slots:
         // Explicitly left-aligned inside the one surface frame.
         QCOMPARE(tabs->x(), qreal(0));
         QVERIFY(tabs->width() < frame->width());
+        // Integrated header: the execution toolbar sits at the right end of
+        // the page-tab row, after the tabs, in build/load/limits order.
+        QQuickItem* toolbar = findItem(v.root, "ProcessingToolBar");
+        QQuickItem* separator = findItem(v.root, "ProcessingViewSeparator");
+        QQuickItem* build = findItem(v.root, "ProcessingCompileButton");
+        QQuickItem* toggle = findItem(v.root, "ProcessingEnableToggle");
+        QQuickItem* limits = findItem(v.root, "ProcessingExecutionLimits");
+        QVERIFY(toolbar && separator && build && toggle && limits);
+        QVERIFY(toggle->mapToScene(QPointF(0, 0)).x()
+                > tabs->mapToScene(QPointF(tabs->width(), 0)).x());
+        QVERIFY(build->x() < toggle->x() && toggle->x() < limits->x());
+        {
+            const QPointF separatorInFrame = separator->mapToItem(frame, QPointF(0, 0));
+            QObject* theme = v.root->property("theme").value<QObject*>();
+            QVERIFY(theme);
+            const qreal borderWidth = theme->property("metrics").toMap()
+                .value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QCOMPARE(separatorInFrame.x(), borderWidth);
+            QCOMPARE(separator->width(), frame->width() - 2 * borderWidth);
+            const QPointF tabsInFrame = tabs->mapToItem(frame, QPointF(0, 0));
+            QCOMPARE(separatorInFrame.y() + separator->height(),
+                     tabsInFrame.y() + tabs->height());
+            // The selected tab's half-pill sits flush on the separator.
+            QList<QQuickItem*> indicators;
+            collectVisualByObjectName(tabs, QStringLiteral("tabIndicator"), indicators);
+            QVERIFY(!indicators.isEmpty());
+            bool pillFlush = false;
+            for (QQuickItem* indicator : indicators) {
+                const QPointF pillInFrame = indicator->mapToItem(frame, QPointF(0, 0));
+                if (indicator->property("visible").toBool()
+                    && qAbs(pillInFrame.y() + indicator->height()
+                            - (tabsInFrame.y() + tabs->height())) <= 1.0) {
+                    pillFlush = true;
+                }
+            }
+            QVERIFY2(pillFlush, "selected half-pill must sit flush on the header separator");
+        }
+        // At the 380 DIP minimum dock width the tabs and the right-aligned
+        // toolbar never overlap, and the toolbar hugs the right inset.
+        v.view->resize(380, 480);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        {
+            const qreal tabsRight = tabs->mapToScene(QPointF(tabs->width(), 0)).x();
+            const qreal toolbarLeft = toolbar->mapToScene(QPointF(0, 0)).x();
+            QVERIFY2(tabsRight <= toolbarLeft + 1.0,
+                     qPrintable(QStringLiteral("tabs right %1 overlaps toolbar left %2 at 380px")
+                                    .arg(tabsRight).arg(toolbarLeft)));
+            const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
+            const qreal toolbarRightInFrame =
+                toolbar->mapToScene(QPointF(toolbar->width(), 0)).x() - frameOrigin.x();
+            QObject* theme = v.root->property("theme").value<QObject*>();
+            QVERIFY(theme);
+            const double compactInset = theme->property("metrics").toMap()
+                .value(QStringLiteral("LAYOUT_COMPACT_INSET")).toDouble();
+            const qreal borderWidth = theme->property("metrics").toMap()
+                .value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QVERIFY2(std::abs(toolbarRightInFrame
+                              - (frame->width() - borderWidth - compactInset)) <= 2.0,
+                     qPrintable(QStringLiteral("toolbar right inset off: %1").arg(toolbarRightInFrame)));
+        }
+        v.view->resize(900, 640);
+        QCoreApplication::processEvents();
         QCOMPARE(tabs->property("currentValue").toString(), QStringLiteral("code"));
         QCOMPARE(pages->property("currentIndex").toInt(), 0);
         QVERIFY(codePage->property("visible").toBool());
@@ -384,26 +447,85 @@ private slots:
         QCOMPARE(radiusToken, 8.0);
         QCOMPARE(frame->property("radius").toDouble(), radiusToken);
 
-        // The content inset clears the inner corner arc at its 45-degree
-        // point, at least the border width (4 DIP at the factory tokens).
-        const double expectedInset = std::max(
-            borderToken, std::ceil(radiusToken - (radiusToken - borderToken) / std::sqrt(2.0)));
+        // Outer inset: the frame floats SPACE_CONTENT inside the view on
+        // every side; inner inset: the frame layout sits flush inside its
+        // 1 DIP border, so every separator runs edge-to-edge. The 32 DIP
+        // header and the code page margins keep opaque children clear of
+        // the 8 DIP corner arcs (verified by the sentinel pixels below).
+        const double contentToken = metrics.value(QStringLiteral("SPACE_CONTENT")).toDouble();
+        const double tightToken = metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble();
+        const double controlHeightToken =
+            metrics.value(QStringLiteral("CONTROL_HEIGHT")).toDouble();
+        const double compactInsetToken =
+            metrics.value(QStringLiteral("LAYOUT_COMPACT_INSET")).toDouble();
+        const double cardInsetYToken =
+            metrics.value(QStringLiteral("LAYOUT_CARD_INSET_Y")).toDouble();
+        const double expectedInnerInset = borderToken;
+        const double headerHeight = std::max(28.0, controlHeightToken + 2 * tightToken);
+        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
+        QVERIFY(rootItem);
+        const QPointF frameInRoot = frame->mapToItem(rootItem, QPointF(0, 0));
+        QCOMPARE(frameInRoot.x(), contentToken);
+        QCOMPARE(frameInRoot.y(), contentToken);
+        QCOMPARE(frame->width(), rootItem->width() - 2 * contentToken);
+        QCOMPARE(frame->height(), rootItem->height() - 2 * contentToken);
+
         const QPointF tabsInFrame = tabs->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(tabsInFrame.x(), expectedInset);
-        QCOMPARE(tabsInFrame.y(), expectedInset);
+        QCOMPARE(tabsInFrame.x(), expectedInnerInset);
+        QCOMPARE(tabsInFrame.y(), expectedInnerInset);
+        QCOMPARE(tabs->height(), headerHeight);
+
+        QQuickItem* headerSeparator = findItem(v.root, "ProcessingViewSeparator");
+        QQuickItem* tabBar = findItem(v.root, "ProcessingTabBar");
+        QQuickItem* tabBarSeparator = findItem(v.root, "ProcessingTabBarSeparator");
+        QQuickItem* toolbar = findItem(v.root, "ProcessingToolBar");
+        QQuickItem* parameterGrid = findItem(v.root, "ProcessingInteractiveGridLayout");
+        QVERIFY(headerSeparator && tabBar && tabBarSeparator && toolbar && parameterGrid);
+        const QPointF headerSeparatorInFrame = headerSeparator->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(headerSeparatorInFrame.x(), expectedInnerInset);
+        QCOMPARE(headerSeparator->width(), frame->width() - 2 * expectedInnerInset);
+        QCOMPARE(headerSeparatorInFrame.y() + headerSeparator->height(),
+                 tabsInFrame.y() + tabs->height());
+        const QPointF toolbarInFrame = toolbar->mapToItem(frame, QPointF(0, 0));
+        QVERIFY(toolbarInFrame.y() >= expectedInnerInset);
+        QVERIFY(toolbarInFrame.y() + toolbar->height()
+                <= expectedInnerInset + headerHeight);
+
+        // Code page file bar: tab-strip margins, then a full-width rule
+        // separating it from the editor split.
+        const QPointF tabBarInFrame = tabBar->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(tabBarInFrame.x(), expectedInnerInset + contentToken);
+        QCOMPARE(tabBarInFrame.y(), expectedInnerInset + headerHeight + cardInsetYToken);
+        QCOMPARE(tabBarInFrame.x() + tabBar->width(),
+                 frame->width() - expectedInnerInset - compactInsetToken);
+        const QPointF tabBarSeparatorInFrame =
+            tabBarSeparator->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(tabBarSeparatorInFrame.x(), expectedInnerInset);
+        QCOMPARE(tabBarSeparator->width(), frame->width() - 2 * expectedInnerInset);
+        QCOMPARE(tabBarSeparatorInFrame.y(),
+                 tabBarInFrame.y() + tabBar->height() + cardInsetYToken);
+
+        // The parameter grid rows space by SPACE_ROW.
+        QCOMPARE(parameterGrid->property("rowSpacing").toDouble(),
+                 metrics.value(QStringLiteral("SPACE_ROW")).toDouble());
+        // The status bar paints nothing itself: the frame owns the surface,
+        // so its bottom corners stay clean at any scale.
+        QCOMPARE(statusBar->property("color").value<QColor>().alpha(), 0);
+
         const QPointF editorInFrame = v.codeEditor->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(editorInFrame.x(), expectedInset);
-        QVERIFY(editorInFrame.y() > expectedInset); // below tabs, rule and file row
-        QCOMPARE(editorInFrame.x() + v.codeEditor->width(), frame->width() - expectedInset);
+        QCOMPARE(editorInFrame.x(), expectedInnerInset);
+        QVERIFY(editorInFrame.y() > expectedInnerInset + headerHeight);
+        QCOMPARE(editorInFrame.x() + v.codeEditor->width(),
+                 frame->width() - expectedInnerInset);
         const QPointF statusInFrame = statusBar->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(statusInFrame.x(), expectedInset);
+        QCOMPARE(statusInFrame.x(), expectedInnerInset);
         // The page stack fills the inset content area; the status bar sits
         // one SplitView handle above its bottom edge.
         const QPointF pagesInFrame = pages->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(pagesInFrame.x(), expectedInset);
-        QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() <= frame->height() - expectedInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() > frame->height() - expectedInset - 20);
+        QCOMPARE(pagesInFrame.x(), expectedInnerInset);
+        QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInnerInset);
+        QVERIFY(statusInFrame.y() + statusBar->height() <= frame->height() - expectedInnerInset);
+        QVERIFY(statusInFrame.y() + statusBar->height() > frame->height() - expectedInnerInset - 20);
 
         // Sentinel backdrop: recolour only the view background rectangle, so
         // any child painting over a frame corner shows against the backdrop
@@ -411,8 +533,6 @@ private slots:
         // scale-aware, so the same checks run at 1x and at 2x (the hidpi
         // ctest entry sets QT_SCALE_FACTOR=2 before QApplication).
         QQuickItem* backdrop = nullptr;
-        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
-        QVERIFY(rootItem);
         for (QQuickItem* child : rootItem->childItems()) {
             if (QLatin1String(child->metaObject()->className()) == QLatin1String("QQuickRectangle")
                 && child->width() == rootItem->width() && child->height() == rootItem->height()) {
@@ -430,43 +550,83 @@ private slots:
                 && std::abs(color.green() - sentinel.green()) < 32
                 && std::abs(color.blue() - sentinel.blue()) < 32;
         };
-        bool cornersClean = false;
-        bool contentPainted = false;
         bool grabbed = false;
-        for (int attempt = 0; attempt < 50 && !(cornersClean && contentPainted); ++attempt) {
-            QTest::qWait(50);
-            const QImage image = v.view->grabWindow();
-            if (image.isNull() || v.view->width() <= 0) {
-                continue;
+        // Polls grabs until the frame's four outer corner pixels are all on
+        // the sentinel backdrop (outside the rounded frame). When asked,
+        // also reports whether the code surface painted inside the frame.
+        const auto cornersCleanNow = [&](bool sampleCodeContent, bool* contentPaintedOut) {
+            bool cornersClean = false;
+            if (contentPaintedOut) {
+                *contentPaintedOut = false;
             }
-            grabbed = true;
-            const double scale = double(image.width()) / double(v.view->width());
-            const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
-            const int fx = qRound(frameOrigin.x() * scale);
-            const int fy = qRound(frameOrigin.y() * scale);
-            const int fw = qRound(frame->width() * scale);
-            const int fh = qRound(frame->height() * scale);
-            if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
-                || fy + fh > image.height()) {
-                continue;
+            for (int attempt = 0; attempt < 50; ++attempt) {
+                QTest::qWait(50);
+                const QImage image = v.view->grabWindow();
+                if (image.isNull() || v.view->width() <= 0) {
+                    continue;
+                }
+                grabbed = true;
+                const double scale = double(image.width()) / double(v.view->width());
+                const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
+                const int fx = qRound(frameOrigin.x() * scale);
+                const int fy = qRound(frameOrigin.y() * scale);
+                const int fw = qRound(frame->width() * scale);
+                const int fh = qRound(frame->height() * scale);
+                if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
+                    || fy + fh > image.height()) {
+                    continue;
+                }
+                cornersClean = nearSentinel(image.pixelColor(fx, fy))
+                    && nearSentinel(image.pixelColor(fx + fw - 1, fy))
+                    && nearSentinel(image.pixelColor(fx, fy + fh - 1))
+                    && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1));
+                bool contentPainted = false;
+                if (sampleCodeContent) {
+                    const QPointF contentPoint = v.codeEditor->mapToScene(
+                        QPointF(v.codeEditor->width() - 5, v.codeEditor->height() - 5));
+                    const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
+                    const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
+                    contentPainted = !nearSentinel(image.pixelColor(cx, cy));
+                    if (contentPaintedOut) {
+                        *contentPaintedOut = contentPainted;
+                    }
+                }
+                if (cornersClean && (!sampleCodeContent || contentPainted)) {
+                    break;
+                }
             }
-            cornersClean = nearSentinel(image.pixelColor(fx, fy))
-                && nearSentinel(image.pixelColor(fx + fw - 1, fy))
-                && nearSentinel(image.pixelColor(fx, fy + fh - 1))
-                && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1));
-            const QPointF contentPoint = v.codeEditor->mapToScene(
-                QPointF(v.codeEditor->width() - 5, v.codeEditor->height() - 5));
-            const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
-            const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
-            contentPainted = !nearSentinel(image.pixelColor(cx, cy));
-        }
+            return cornersClean;
+        };
+
+        bool contentPainted = false;
+        const bool codeCornersClean = cornersCleanNow(true, &contentPainted);
         if (!grabbed) {
             // Same policy as renderScreenshot(): an empty offscreen readback
             // skips only the pixel checks; the layout asserts above still ran.
             QSKIP("offscreen grabWindow returned no image");
         }
         QVERIFY2(contentPainted, "code surface never painted over the sentinel backdrop");
-        QVERIFY2(cornersClean, "child content paints over a frame corner");
+        QVERIFY2(codeCornersClean, "child content paints over a frame corner on the code page");
+
+        // The same four corners stay clean on the parameters page ...
+        v.activateTab(QStringLiteral("parameters"));
+        QTest::qWait(100);
+        QVERIFY2(cornersCleanNow(false, nullptr),
+                 "child content paints over a frame corner on the parameters page");
+
+        // ... and with the console expanded below the editor.
+        v.activateTab(QStringLiteral("code"));
+        v.root->setProperty("splitFraction", 0.7);
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
+        QVERIFY(consolePane);
+        QVERIFY2(consolePane->height() > 0, "console must be expanded for the corner check");
+        bool consoleContentPainted = false;
+        const bool consoleCornersClean = cornersCleanNow(true, &consoleContentPainted);
+        QVERIFY2(consoleContentPainted, "code surface never painted with the console open");
+        QVERIFY2(consoleCornersClean, "child content paints over a frame corner with the console open");
+        v.root->setProperty("splitFraction", 1.0);
     }
 
     void statusBarCaretSaveAndClangd() {
