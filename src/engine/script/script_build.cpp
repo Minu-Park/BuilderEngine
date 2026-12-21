@@ -200,6 +200,10 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
     result.document = request.document;
     try {
         result.environment = configurationId(environment);
+        if (cancel.isCancelled()) {
+            result.status = contracts::BuildStatus::Cancelled;
+            return result;
+        }
 
         const auto unavailable = [&result, &request](const std::string& reason) {
             result.status = contracts::BuildStatus::ToolchainUnavailable;

@@ -1053,6 +1053,28 @@ void buildScriptWarningOnly() {
     fs::remove_all(dir);
 }
 
+void buildScriptCancelledBeforePreparingScratch() {
+    const fs::path dir = unicodeTempDir("script-build-pre-cancel");
+    const fs::path scratch = dir / "unused scratch";
+    // Cancellation before entry must win even if there is no compiler.
+    const ScriptEnvironment environment;
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{48};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 5};
+    request.source = "show(get());";
+    request.scratchDir = utf8Path(scratch);
+
+    engine::CancelToken token;
+    token.cancel();
+    const contracts::BuildResult result = buildScript(environment, request, token);
+    CHECK(result.status == contracts::BuildStatus::Cancelled);
+    checkBuildEcho(result, request, environment);
+    CHECK(result.artifactPathUtf8.empty());
+    CHECK(result.diagnostics.empty());
+    CHECK(!fs::exists(scratch));
+    fs::remove_all(dir);
+}
+
 void buildScriptCancelled() {
     const ScriptEnvironment environment = detectedBuildEnvironment();
     if (!buildEnvironmentUsable(environment, "cancelled")) {
@@ -1204,6 +1226,7 @@ int main() {
     buildScriptPreservesLeadingConditionalIncludes();
     buildScriptFailedMapping();
     buildScriptWarningOnly();
+    buildScriptCancelledBeforePreparingScratch();
     buildScriptCancelled();
     buildScriptTimedOut();
     buildScriptToolchainUnavailable();
