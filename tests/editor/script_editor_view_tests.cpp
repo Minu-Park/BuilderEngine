@@ -148,6 +148,41 @@ struct ViewHandle {
     }
 };
 
+// Polls grabs until the target card's four outer corner pixels are all on
+// the sentinel backdrop (outside the rounded card). Scale-aware, so the
+// same check runs at 1x and at 2x (the hidpi ctest entry).
+bool cornersStaySentinel(QQuickView* view, QQuickItem* target, const QColor& sentinel) {
+    const auto nearSentinel = [&sentinel](const QColor& color) {
+        return color.isValid() && std::abs(color.red() - sentinel.red()) < 32
+            && std::abs(color.green() - sentinel.green()) < 32
+            && std::abs(color.blue() - sentinel.blue()) < 32;
+    };
+    for (int attempt = 0; attempt < 50; ++attempt) {
+        QTest::qWait(50);
+        const QImage image = view->grabWindow();
+        if (image.isNull() || view->width() <= 0) {
+            continue;
+        }
+        const double scale = double(image.width()) / double(view->width());
+        const QPointF origin = target->mapToScene(QPointF(0, 0));
+        const int fx = qRound(origin.x() * scale);
+        const int fy = qRound(origin.y() * scale);
+        const int fw = qRound(target->width() * scale);
+        const int fh = qRound(target->height() * scale);
+        if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
+            || fy + fh > image.height()) {
+            continue;
+        }
+        if (nearSentinel(image.pixelColor(fx, fy))
+            && nearSentinel(image.pixelColor(fx + fw - 1, fy))
+            && nearSentinel(image.pixelColor(fx, fy + fh - 1))
+            && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 QQuickItem* parameterControl(ViewHandle& v, const QString& parameterName, const char* objectName) {
     QQuickItem* page = findItem(v.root, "ProcessingParameterPage");
     if (!page) {
@@ -349,6 +384,69 @@ private slots:
         // Explicitly left-aligned inside the one surface frame.
         QCOMPARE(tabs->x(), qreal(0));
         QVERIFY(tabs->width() < frame->width());
+        // Integrated header: the execution toolbar sits at the right end of
+        // the page-tab row, after the tabs, in build/load/limits order.
+        QQuickItem* toolbar = findItem(v.root, "ProcessingToolBar");
+        QQuickItem* separator = findItem(v.root, "ProcessingViewSeparator");
+        QQuickItem* build = findItem(v.root, "ProcessingCompileButton");
+        QQuickItem* toggle = findItem(v.root, "ProcessingEnableToggle");
+        QQuickItem* limits = findItem(v.root, "ProcessingExecutionLimits");
+        QVERIFY(toolbar && separator && build && toggle && limits);
+        QVERIFY(toggle->mapToScene(QPointF(0, 0)).x()
+                > tabs->mapToScene(QPointF(tabs->width(), 0)).x());
+        QVERIFY(build->x() < toggle->x() && toggle->x() < limits->x());
+        {
+            const QPointF separatorInFrame = separator->mapToItem(frame, QPointF(0, 0));
+            QObject* theme = v.root->property("theme").value<QObject*>();
+            QVERIFY(theme);
+            const qreal borderWidth = theme->property("metrics").toMap()
+                .value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QCOMPARE(separatorInFrame.x(), borderWidth);
+            QCOMPARE(separator->width(), frame->width() - 2 * borderWidth);
+            const QPointF tabsInFrame = tabs->mapToItem(frame, QPointF(0, 0));
+            QCOMPARE(separatorInFrame.y() + separator->height(),
+                     tabsInFrame.y() + tabs->height());
+            // The selected tab's half-pill sits flush on the separator.
+            QList<QQuickItem*> indicators;
+            collectVisualByObjectName(tabs, QStringLiteral("tabIndicator"), indicators);
+            QVERIFY(!indicators.isEmpty());
+            bool pillFlush = false;
+            for (QQuickItem* indicator : indicators) {
+                const QPointF pillInFrame = indicator->mapToItem(frame, QPointF(0, 0));
+                if (indicator->property("visible").toBool()
+                    && qAbs(pillInFrame.y() + indicator->height()
+                            - (tabsInFrame.y() + tabs->height())) <= 1.0) {
+                    pillFlush = true;
+                }
+            }
+            QVERIFY2(pillFlush, "selected half-pill must sit flush on the header separator");
+        }
+        // At the 380 DIP minimum dock width the tabs and the right-aligned
+        // toolbar never overlap, and the toolbar hugs the right inset.
+        v.view->resize(380, 480);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        {
+            const qreal tabsRight = tabs->mapToScene(QPointF(tabs->width(), 0)).x();
+            const qreal toolbarLeft = toolbar->mapToScene(QPointF(0, 0)).x();
+            QVERIFY2(tabsRight <= toolbarLeft + 1.0,
+                     qPrintable(QStringLiteral("tabs right %1 overlaps toolbar left %2 at 380px")
+                                    .arg(tabsRight).arg(toolbarLeft)));
+            const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
+            const qreal toolbarRightInFrame =
+                toolbar->mapToScene(QPointF(toolbar->width(), 0)).x() - frameOrigin.x();
+            QObject* theme = v.root->property("theme").value<QObject*>();
+            QVERIFY(theme);
+            const double compactInset = theme->property("metrics").toMap()
+                .value(QStringLiteral("LAYOUT_COMPACT_INSET")).toDouble();
+            const qreal borderWidth = theme->property("metrics").toMap()
+                .value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QVERIFY2(std::abs(toolbarRightInFrame
+                              - (frame->width() - borderWidth - compactInset)) <= 2.0,
+                     qPrintable(QStringLiteral("toolbar right inset off: %1").arg(toolbarRightInFrame)));
+        }
+        v.view->resize(900, 640);
+        QCoreApplication::processEvents();
         QCOMPARE(tabs->property("currentValue").toString(), QStringLiteral("code"));
         QCOMPARE(pages->property("currentIndex").toInt(), 0);
         QVERIFY(codePage->property("visible").toBool());
@@ -384,26 +482,86 @@ private slots:
         QCOMPARE(radiusToken, 8.0);
         QCOMPARE(frame->property("radius").toDouble(), radiusToken);
 
-        // The content inset clears the inner corner arc at its 45-degree
-        // point, at least the border width (4 DIP at the factory tokens).
-        const double expectedInset = std::max(
-            borderToken, std::ceil(radiusToken - (radiusToken - borderToken) / std::sqrt(2.0)));
+        // Outer inset: the frame floats SPACE_CONTENT inside the view on
+        // every side; inner inset: the frame layout sits flush inside its
+        // 1 DIP border, so every separator runs edge-to-edge. The 32 DIP
+        // header and the code page margins keep opaque children clear of
+        // the 8 DIP corner arcs (verified by the sentinel pixels below).
+        const double contentToken = metrics.value(QStringLiteral("SPACE_CONTENT")).toDouble();
+        const double tightToken = metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble();
+        const double controlHeightToken =
+            metrics.value(QStringLiteral("CONTROL_HEIGHT")).toDouble();
+        const double compactInsetToken =
+            metrics.value(QStringLiteral("LAYOUT_COMPACT_INSET")).toDouble();
+        const double cardInsetYToken =
+            metrics.value(QStringLiteral("LAYOUT_CARD_INSET_Y")).toDouble();
+        const double expectedInnerInset = borderToken;
+        const double headerHeight = std::max(28.0, controlHeightToken + 2 * tightToken);
+        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
+        QVERIFY(rootItem);
+        const QPointF frameInRoot = frame->mapToItem(rootItem, QPointF(0, 0));
+        QCOMPARE(frameInRoot.x(), contentToken);
+        QCOMPARE(frameInRoot.y(), contentToken);
+        QCOMPARE(frame->width(), rootItem->width() - 2 * contentToken);
+        QCOMPARE(frame->height(), rootItem->height() - 2 * contentToken);
+
         const QPointF tabsInFrame = tabs->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(tabsInFrame.x(), expectedInset);
-        QCOMPARE(tabsInFrame.y(), expectedInset);
+        QCOMPARE(tabsInFrame.x(), expectedInnerInset);
+        QCOMPARE(tabsInFrame.y(), expectedInnerInset);
+        QCOMPARE(tabs->height(), headerHeight);
+
+        QQuickItem* headerSeparator = findItem(v.root, "ProcessingViewSeparator");
+        QQuickItem* tabBar = findItem(v.root, "ProcessingTabBar");
+        QQuickItem* tabBarSeparator = findItem(v.root, "ProcessingTabBarSeparator");
+        QQuickItem* toolbar = findItem(v.root, "ProcessingToolBar");
+        QQuickItem* parameterGrid = findItem(v.root, "ProcessingInteractiveGridLayout");
+        QVERIFY(headerSeparator && tabBar && tabBarSeparator && toolbar && parameterGrid);
+        const QPointF headerSeparatorInFrame = headerSeparator->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(headerSeparatorInFrame.x(), expectedInnerInset);
+        QCOMPARE(headerSeparator->width(), frame->width() - 2 * expectedInnerInset);
+        QCOMPARE(headerSeparatorInFrame.y() + headerSeparator->height(),
+                 tabsInFrame.y() + tabs->height());
+        const QPointF toolbarInFrame = toolbar->mapToItem(frame, QPointF(0, 0));
+        QVERIFY(toolbarInFrame.y() >= expectedInnerInset);
+        QVERIFY(toolbarInFrame.y() + toolbar->height()
+                <= expectedInnerInset + headerHeight);
+
+        // Code page file bar: tab-strip margins, then a full-width rule
+        // separating it from the editor split.
+        const QPointF tabBarInFrame = tabBar->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(tabBarInFrame.x(), expectedInnerInset + contentToken);
+        QCOMPARE(tabBarInFrame.y(), expectedInnerInset + headerHeight + cardInsetYToken);
+        QCOMPARE(tabBarInFrame.x() + tabBar->width(),
+                 frame->width() - expectedInnerInset - compactInsetToken);
+        const QPointF tabBarSeparatorInFrame =
+            tabBarSeparator->mapToItem(frame, QPointF(0, 0));
+        QCOMPARE(tabBarSeparatorInFrame.x(), expectedInnerInset);
+        QCOMPARE(tabBarSeparator->width(), frame->width() - 2 * expectedInnerInset);
+        QCOMPARE(tabBarSeparatorInFrame.y(),
+                 tabBarInFrame.y() + tabBar->height() + cardInsetYToken);
+
+        // The parameter grid rows space by SPACE_ROW.
+        QCOMPARE(parameterGrid->property("rowSpacing").toDouble(),
+                 metrics.value(QStringLiteral("SPACE_ROW")).toDouble());
+        // The status bar paints nothing itself: the frame owns the surface,
+        // so its bottom corners stay clean at any scale.
+        QCOMPARE(statusBar->property("color").value<QColor>().alpha(), 0);
+
         const QPointF editorInFrame = v.codeEditor->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(editorInFrame.x(), expectedInset);
-        QVERIFY(editorInFrame.y() > expectedInset); // below tabs, rule and file row
-        QCOMPARE(editorInFrame.x() + v.codeEditor->width(), frame->width() - expectedInset);
+        QCOMPARE(editorInFrame.x(), expectedInnerInset);
+        QVERIFY(editorInFrame.y() > expectedInnerInset + headerHeight);
+        QCOMPARE(editorInFrame.x() + v.codeEditor->width(),
+                 frame->width() - expectedInnerInset);
         const QPointF statusInFrame = statusBar->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(statusInFrame.x(), expectedInset);
-        // The page stack fills the inset content area; the status bar sits
-        // one SplitView handle above its bottom edge.
+        QCOMPARE(statusInFrame.x(), expectedInnerInset);
+        // The page stack fills the inset content area; with the console
+        // collapsed the outer splitter gives the frame the full inset
+        // height (no handle gap), so the status bar sits flush with the
+        // frame's bottom inner edge.
         const QPointF pagesInFrame = pages->mapToItem(frame, QPointF(0, 0));
-        QCOMPARE(pagesInFrame.x(), expectedInset);
-        QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() <= frame->height() - expectedInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() > frame->height() - expectedInset - 20);
+        QCOMPARE(pagesInFrame.x(), expectedInnerInset);
+        QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInnerInset);
+        QCOMPARE(statusInFrame.y() + statusBar->height(), frame->height() - expectedInnerInset);
 
         // Sentinel backdrop: recolour only the view background rectangle, so
         // any child painting over a frame corner shows against the backdrop
@@ -411,8 +569,6 @@ private slots:
         // scale-aware, so the same checks run at 1x and at 2x (the hidpi
         // ctest entry sets QT_SCALE_FACTOR=2 before QApplication).
         QQuickItem* backdrop = nullptr;
-        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
-        QVERIFY(rootItem);
         for (QQuickItem* child : rootItem->childItems()) {
             if (QLatin1String(child->metaObject()->className()) == QLatin1String("QQuickRectangle")
                 && child->width() == rootItem->width() && child->height() == rootItem->height()) {
@@ -430,43 +586,278 @@ private slots:
                 && std::abs(color.green() - sentinel.green()) < 32
                 && std::abs(color.blue() - sentinel.blue()) < 32;
         };
-        bool cornersClean = false;
-        bool contentPainted = false;
         bool grabbed = false;
-        for (int attempt = 0; attempt < 50 && !(cornersClean && contentPainted); ++attempt) {
-            QTest::qWait(50);
-            const QImage image = v.view->grabWindow();
-            if (image.isNull() || v.view->width() <= 0) {
-                continue;
+        // Polls grabs until the target card's four outer corner pixels are
+        // all on the sentinel backdrop (outside the rounded card). When
+        // asked, also reports whether the code surface painted inside.
+        const auto cornersCleanNow = [&](QQuickItem* target, bool sampleCodeContent,
+                                         bool* contentPaintedOut) {
+            bool cornersClean = false;
+            if (contentPaintedOut) {
+                *contentPaintedOut = false;
             }
-            grabbed = true;
-            const double scale = double(image.width()) / double(v.view->width());
-            const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
-            const int fx = qRound(frameOrigin.x() * scale);
-            const int fy = qRound(frameOrigin.y() * scale);
-            const int fw = qRound(frame->width() * scale);
-            const int fh = qRound(frame->height() * scale);
-            if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
-                || fy + fh > image.height()) {
-                continue;
+            for (int attempt = 0; attempt < 50; ++attempt) {
+                QTest::qWait(50);
+                const QImage image = v.view->grabWindow();
+                if (image.isNull() || v.view->width() <= 0) {
+                    continue;
+                }
+                grabbed = true;
+                const double scale = double(image.width()) / double(v.view->width());
+                const QPointF frameOrigin = target->mapToScene(QPointF(0, 0));
+                const int fx = qRound(frameOrigin.x() * scale);
+                const int fy = qRound(frameOrigin.y() * scale);
+                const int fw = qRound(target->width() * scale);
+                const int fh = qRound(target->height() * scale);
+                if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
+                    || fy + fh > image.height()) {
+                    continue;
+                }
+                cornersClean = nearSentinel(image.pixelColor(fx, fy))
+                    && nearSentinel(image.pixelColor(fx + fw - 1, fy))
+                    && nearSentinel(image.pixelColor(fx, fy + fh - 1))
+                    && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1));
+                bool contentPainted = false;
+                if (sampleCodeContent) {
+                    const QPointF contentPoint = v.codeEditor->mapToScene(
+                        QPointF(v.codeEditor->width() - 5, v.codeEditor->height() - 5));
+                    const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
+                    const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
+                    contentPainted = !nearSentinel(image.pixelColor(cx, cy));
+                    if (contentPaintedOut) {
+                        *contentPaintedOut = contentPainted;
+                    }
+                }
+                if (cornersClean && (!sampleCodeContent || contentPainted)) {
+                    break;
+                }
             }
-            cornersClean = nearSentinel(image.pixelColor(fx, fy))
-                && nearSentinel(image.pixelColor(fx + fw - 1, fy))
-                && nearSentinel(image.pixelColor(fx, fy + fh - 1))
-                && nearSentinel(image.pixelColor(fx + fw - 1, fy + fh - 1));
-            const QPointF contentPoint = v.codeEditor->mapToScene(
-                QPointF(v.codeEditor->width() - 5, v.codeEditor->height() - 5));
-            const int cx = qBound(0, int(contentPoint.x() * scale), image.width() - 1);
-            const int cy = qBound(0, int(contentPoint.y() * scale), image.height() - 1);
-            contentPainted = !nearSentinel(image.pixelColor(cx, cy));
-        }
+            return cornersClean;
+        };
+
+        bool contentPainted = false;
+        const bool codeCornersClean = cornersCleanNow(frame, true, &contentPainted);
         if (!grabbed) {
             // Same policy as renderScreenshot(): an empty offscreen readback
             // skips only the pixel checks; the layout asserts above still ran.
             QSKIP("offscreen grabWindow returned no image");
         }
         QVERIFY2(contentPainted, "code surface never painted over the sentinel backdrop");
-        QVERIFY2(cornersClean, "child content paints over a frame corner");
+        QVERIFY2(codeCornersClean, "child content paints over a frame corner on the code page");
+
+        // The same four corners stay clean on the parameters page ...
+        v.activateTab(QStringLiteral("parameters"));
+        QTest::qWait(100);
+        QVERIFY2(cornersCleanNow(frame, false, nullptr),
+                 "child content paints over a frame corner on the parameters page");
+
+        // ... and with the console expanded as its own card below the
+        // editor frame: both cards' four corners stay clean.
+        v.activateTab(QStringLiteral("code"));
+        v.root->setProperty("splitFraction", 0.7);
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
+        QVERIFY(consolePane);
+        QVERIFY2(consolePane->height() > 0, "console must be expanded for the corner check");
+        QCOMPARE(consolePane->x(), frame->x());
+        QCOMPARE(consolePane->width(), frame->width());
+        QCOMPARE(consolePane->y(), frame->y() + frame->height() + 9);
+        bool consoleContentPainted = false;
+        const bool consoleCornersClean = cornersCleanNow(frame, true, &consoleContentPainted);
+        QVERIFY2(consoleContentPainted, "code surface never painted with the console open");
+        QVERIFY2(consoleCornersClean, "child content paints over a frame corner with the console open");
+        QVERIFY2(cornersCleanNow(consolePane, false, nullptr),
+                 "child content paints over a console card corner with the console open");
+        v.root->setProperty("splitFraction", 1.0);
+    }
+
+    // Fixed scrollbar gutters: the code editor and the console reserve
+    // their right scrollbar gutter up front (TextEdit rightPadding for the
+    // editor, a constant text width inset for console rows), so entering
+    // overflow never rewraps or shifts content. With both scrollbars
+    // visible and scrolled to the bottom, neither clipped content nor a
+    // thumb touches the rounded card corners (sentinel backdrop).
+    void fixedScrollbarGuttersAndOverflowCorners() {
+        ViewHandle v;
+        QVERIFY2(v.load(), "ScriptEditorView failed to load");
+        v.root->setProperty("splitFraction", 0.7);
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+
+        QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
+        QQuickItem* consoleCard = findItem(v.root, "ProcessingConsoleContainer");
+        QQuickItem* consoleList = findItem(v.root, "ProcessingConsoleLog");
+        QQuickItem* consoleScrollBar = findItem(v.root, "ProcessingConsoleScrollBar");
+        QQuickItem* codeScrollBar = findItem(v.root, "codeEditorVerticalScrollBar");
+        QVERIFY(frame && consoleCard && consoleList && consoleScrollBar && codeScrollBar);
+        QCOMPARE(v.codeEditor->property("verticalScrollBar").value<QObject*>(),
+                 static_cast<QObject*>(codeScrollBar));
+
+        QObject* theme = v.root->property("theme").value<QObject*>();
+        QVERIFY(theme);
+        const QVariantMap metrics = theme->property("metrics").toMap();
+        const double contentToken = metrics.value(QStringLiteral("SPACE_CONTENT")).toDouble();
+        const double tightToken = metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble();
+        const double rowToken = metrics.value(QStringLiteral("SPACE_ROW")).toDouble();
+        QCOMPARE(contentToken, 12.0);
+        QCOMPARE(tightToken, 4.0);
+        QCOMPARE(rowToken, 8.0);
+
+        // The code editor reserves its gutter before any overflow: the
+        // reserved width is SPACE_CONTENT + SPACE_TIGHT (16 DIP = the
+        // 12 DIP scrollbar track plus a 4 DIP breathing gap), applied as
+        // the TextEdit rightPadding, and the bar starts hidden.
+        QCOMPARE(v.codeEditor->property("scrollBarGutter").toDouble(),
+                 contentToken + tightToken);
+        const double rightPaddingBefore = v.edit->property("rightPadding").toDouble();
+        QVERIFY2(rightPaddingBefore > 0, "code editor must reserve a right gutter");
+        QCOMPARE(rightPaddingBefore, contentToken + tightToken);
+        v.setSource("short\n");
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QTRY_VERIFY(!codeScrollBar->property("visible").toBool());
+        QVERIFY(codeScrollBar->property("size").toDouble() >= 1.0);
+        QCOMPARE(v.edit->property("rightPadding").toDouble(), rightPaddingBefore);
+
+        // The console viewport fills its pane flush (like the code
+        // editor's Flickable) and keeps its text inset through the
+        // Flickable content margins alone (SPACE_ROW top and bottom),
+        // so neither scrollbar gains an anchor inset and a single log
+        // line needs no scrollbar.
+        QCOMPARE(consoleList->property("topMargin").toDouble(), rowToken);
+        QCOMPARE(consoleList->property("bottomMargin").toDouble(), rowToken);
+        QCOMPARE(consoleList->y(), 0.0);
+        QVERIFY(consoleList->parentItem());
+        QCOMPARE(consoleList->parentItem()->height() - (consoleList->y() + consoleList->height()),
+                 0.0);
+        v.model->console()->append(std::vector<ScriptConsoleModel::Line>{
+            {QStringLiteral("first log line"), QStringLiteral("normal"), 0, ""}});
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QList<QQuickItem*> rows;
+        collectVisualByObjectName(consoleList, QStringLiteral("consoleRow"), rows);
+        QVERIFY(!rows.isEmpty());
+        QList<QQuickItem*> firstTexts;
+        collectVisualByObjectName(rows.first(), QStringLiteral("consoleRowText"), firstTexts);
+        QVERIFY(!firstTexts.isEmpty());
+        const qreal consoleTextWidthBefore = firstTexts.first()->width();
+        QVERIFY(consoleTextWidthBefore > 0);
+        QVERIFY(!consoleScrollBar->property("visible").toBool());
+
+        // Many overflowing lines: the scrollbar appears, the view goes to
+        // the bottom, and every visible row's text keeps the exact width
+        // reserved before overflow (constant gutter, no rewrap shift).
+        std::vector<ScriptConsoleModel::Line> overflow;
+        overflow.reserve(120);
+        for (int i = 0; i < 120; ++i) {
+            overflow.push_back({QStringLiteral("overflow log line %1 with enough words to wrap").arg(i),
+                                QStringLiteral("normal"), 0, ""});
+        }
+        v.model->console()->append(std::move(overflow));
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QTRY_VERIFY(consoleScrollBar->property("visible").toBool());
+        QVERIFY(consoleScrollBar->property("size").toDouble() < 1.0);
+        QVERIFY(QMetaObject::invokeMethod(consoleList, "positionViewAtEnd"));
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        rows.clear();
+        collectVisualByObjectName(consoleList, QStringLiteral("consoleRow"), rows);
+        QVERIFY(!rows.isEmpty());
+        bool sawText = false;
+        for (QQuickItem* row : rows) {
+            QList<QQuickItem*> texts;
+            collectVisualByObjectName(row, QStringLiteral("consoleRowText"), texts);
+            if (texts.isEmpty()) {
+                continue;
+            }
+            sawText = true;
+            QCOMPARE(texts.first()->width(), consoleTextWidthBefore);
+        }
+        QVERIFY(sawText);
+
+        // The code editor overflowing: the same constant rightPadding, the
+        // scrollbar shown, and the view scrolled to the bottom.
+        QString longSource;
+        for (int i = 0; i < 200; ++i) {
+            longSource += QStringLiteral("int value%1 = %1;\n").arg(i);
+        }
+        v.setSource(longSource.toStdString());
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QTRY_VERIFY(codeScrollBar->property("visible").toBool());
+        QVERIFY(codeScrollBar->property("size").toDouble() < 1.0);
+        QCOMPARE(v.edit->property("rightPadding").toDouble(), rightPaddingBefore);
+        const int caretEnd = v.viewText().size();
+        v.edit->setProperty("cursorPosition", caretEnd);
+        QCoreApplication::processEvents();
+        QTest::qWait(100);
+        QQuickItem* flick = v.codeEditor->property("flickable").value<QQuickItem*>();
+        QVERIFY(flick);
+        QTRY_VERIFY(flick->property("contentY").toDouble() > 0);
+
+        // Both vertical scrollbars share the exact same 4 DIP top/bottom
+        // padding and 4 DIP right padding from their pane edges (the
+        // Flickable content margins inset the text, not the bars): with
+        // both bars visible, their tracks start and end 4 DIP inside the
+        // code Flickable and the console ListView respectively, at the
+        // top and at the bottom, on a 12 DIP track (2 + 6 DIP thumb + 4).
+        QCOMPARE(codeScrollBar->property("implicitWidth").toDouble(), 12.0);
+        QCOMPARE(consoleScrollBar->property("implicitWidth").toDouble(), 12.0);
+        QCOMPARE(codeScrollBar->property("leftPadding").toDouble(), 2.0);
+        QCOMPARE(codeScrollBar->property("rightPadding").toDouble(), 4.0);
+        QCOMPARE(consoleScrollBar->property("rightPadding").toDouble(),
+                 codeScrollBar->property("rightPadding").toDouble());
+        QCOMPARE(codeScrollBar->property("topPadding").toDouble(), 4.0);
+        QCOMPARE(codeScrollBar->property("bottomPadding").toDouble(), 4.0);
+        QCOMPARE(consoleScrollBar->property("topPadding").toDouble(),
+                 codeScrollBar->property("topPadding").toDouble());
+        QCOMPARE(consoleScrollBar->property("bottomPadding").toDouble(),
+                 codeScrollBar->property("bottomPadding").toDouble());
+        const QPointF codeBarInPane = codeScrollBar->mapToItem(flick, QPointF(0, 0));
+        const QPointF consoleBarInPane =
+            consoleScrollBar->mapToItem(consoleList, QPointF(0, 0));
+        QCOMPARE(codeBarInPane.y() + codeScrollBar->property("topPadding").toDouble(), 4.0);
+        QCOMPARE(consoleBarInPane.y() + consoleScrollBar->property("topPadding").toDouble(),
+                 4.0);
+        QCOMPARE(flick->height() - (codeBarInPane.y() + codeScrollBar->height())
+                     + codeScrollBar->property("bottomPadding").toDouble(),
+                 4.0);
+        QCOMPARE(consoleList->height() - (consoleBarInPane.y() + consoleScrollBar->height())
+                     + consoleScrollBar->property("bottomPadding").toDouble(),
+                 4.0);
+        // Both bars sit flush with their pane's right edge, so the thumb
+        // keeps the same 4 DIP clearance from the right border as from
+        // the top and bottom edges.
+        QCOMPARE(codeBarInPane.x() + codeScrollBar->width(), flick->width());
+        QCOMPARE(consoleBarInPane.x() + consoleScrollBar->width(), consoleList->width());
+
+        // Sentinel backdrop: both cards' four outer corners stay on the
+        // backdrop with both scrollbars visible (the editor's at maximum
+        // scroll, the console's at the end) at this scale.
+        auto* rootItem = qobject_cast<QQuickItem*>(v.root);
+        QVERIFY(rootItem);
+        QQuickItem* backdrop = nullptr;
+        for (QQuickItem* child : rootItem->childItems()) {
+            if (QLatin1String(child->metaObject()->className()) == QLatin1String("QQuickRectangle")
+                && child->width() == rootItem->width() && child->height() == rootItem->height()) {
+                backdrop = child;
+                break;
+            }
+        }
+        QVERIFY2(backdrop, "view background rectangle not found");
+        const QColor sentinel(QStringLiteral("#ff00ff"));
+        backdrop->setProperty("color", sentinel);
+        QCoreApplication::processEvents();
+        const QImage probe = v.view->grabWindow();
+        if (probe.isNull()) {
+            QSKIP("offscreen grabWindow returned no image");
+        }
+        QVERIFY2(cornersStaySentinel(v.view.get(), consoleCard, sentinel),
+                 "console content or scrollbar paints over a card corner when overflowing");
+        QVERIFY2(cornersStaySentinel(v.view.get(), frame, sentinel),
+                 "code editor content or scrollbar paints over a frame corner when overflowing");
     }
 
     void statusBarCaretSaveAndClangd() {
@@ -585,9 +976,16 @@ private slots:
 
         QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
         QQuickItem* consoleList = findItem(v.root, "ProcessingConsoleLog");
-        QVERIFY(consolePane && consoleList);
+        QQuickItem* editorFrame = findItem(v.root, "ProcessingEditorSurface");
+        QQuickItem* outerSplitter = findItem(v.root, "ProcessingEditorSplitter");
+        QVERIFY(consolePane && consoleList && editorFrame && outerSplitter);
         QCOMPARE(v.root->property("consoleCollapsed").toBool(), true);
         QCOMPARE(consolePane->height(), qreal(0));
+        QVERIFY(!consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), true);
+        // Zero handle gap: the editor card fills the whole splitter height.
+        QCOMPARE(editorFrame->height(), outerSplitter->height());
+        QCOMPARE(editorFrame->width(), outerSplitter->width());
 
         BuildWatcher watcher;
         watcher.watch(v.model);
@@ -596,9 +994,47 @@ private slots:
         QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Failed);
         QCoreApplication::processEvents();
 
-        // Revealed on the first build at about 100 px.
+        // Revealed on the first build at about 132 px (32 DIP header plus
+        // about 100 DIP of log area).
         QTRY_VERIFY(!v.root->property("consoleCollapsed").toBool());
         QTRY_VERIFY(consolePane->height() > 70 && consolePane->height() < 150);
+        QVERIFY(consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), false);
+        // A separate rounded card below the editor frame, outside both pages.
+        QCOMPARE(consolePane->x(), editorFrame->x());
+        QCOMPARE(consolePane->width(), editorFrame->width());
+        QCOMPARE(consolePane->y(), editorFrame->y() + editorFrame->height() + 9);
+        QCOMPARE(consolePane->property("radius").toDouble(),
+                 editorFrame->property("radius").toDouble());
+        QCOMPARE(consolePane->property("color").value<QColor>(),
+                 editorFrame->property("color").value<QColor>());
+        // Console chrome: transparent header inheriting the card surface,
+        // title, rule, Clear and Close.
+        QQuickItem* consoleHeader = findItem(v.root, "ProcessingConsoleHeader");
+        QQuickItem* consoleTitle = findItem(v.root, "ProcessingConsoleTitle");
+        QQuickItem* consoleSeparator = findItem(v.root, "ProcessingConsoleHeaderSeparator");
+        QQuickItem* clearButton = findItem(v.root, "ProcessingConsoleClear");
+        QQuickItem* closeButton = findItem(v.root, "ProcessingConsoleClose");
+        QVERIFY(consoleHeader && consoleTitle && consoleSeparator && clearButton && closeButton);
+        QVERIFY(consoleHeader->isVisible() && clearButton->isVisible() && closeButton->isVisible());
+        QCOMPARE(consoleTitle->property("text").toString(), QStringLiteral("Console Logs"));
+        {
+            const QVariantMap metrics = v.root->property("theme").value<QObject*>()
+                ->property("metrics").toMap();
+            const double expectedHeader = std::max(28.0,
+                metrics.value(QStringLiteral("CONTROL_HEIGHT")).toDouble()
+                    + 2 * metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble());
+            QCOMPARE(consoleHeader->height(), expectedHeader);
+            QCOMPARE(consoleHeader->property("color").value<QColor>(),
+                     QColor(Qt::transparent));
+            const double borderWidth = metrics.value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QCOMPARE(consoleHeader->width(), consolePane->width() - 2 * borderWidth);
+            const QPointF separatorInCard = consoleSeparator->mapToItem(consolePane, QPointF(0, 0));
+            QCOMPARE(separatorInCard.x(), borderWidth);
+            QCOMPARE(separatorInCard.y(), borderWidth + expectedHeader);
+        }
+        QVERIFY(clearButton->property("enabled").toBool());
+        QCOMPARE(closeButton->property("shownGlyph").toString(), QStringLiteral("close"));
 
         QQuickItem* errorRow = nullptr;
         QQuickItem* errorText = nullptr;
@@ -636,6 +1072,13 @@ private slots:
                 QStringLiteral("SPACE_CONTENT")).toDouble();
         QCOMPARE(errorText->x(), padding);
         QCOMPARE(errorRow->height(), errorText->property("implicitHeight").toDouble());
+        // Long diagnostics wrap instead of eliding, in the caption face
+        // (Text.ElideNone is 3 in Qt's TextElideMode order).
+        QCOMPARE(errorText->property("elide").toInt(), 3);
+        QVERIFY(errorText->property("wrapMode").toInt() != 0);
+        QCOMPARE(errorText->property("font").value<QFont>().pixelSize(),
+                 v.root->property("theme").value<QObject*>()->property("fonts").toMap().value(
+                     QStringLiteral("FONT_CAPTION")).toInt());
 
         // Double-click reveals the referenced line and focuses the editor.
         v.edit->setProperty("cursorPosition", 0);
@@ -646,6 +1089,51 @@ private slots:
         QCoreApplication::processEvents();
         QTRY_COMPARE(v.edit->property("cursorPosition").toInt(), 9);
         QVERIFY(v.edit->hasActiveFocus());
+
+        // The separate console card survives a page switch unchanged, and a
+        // diagnostic double-click from Interactive Parameters returns to
+        // Code Editor before focusing the line.
+        const qreal consoleHeightBeforeSwitch = consolePane->height();
+        const int consoleCountBeforeSwitch = v.model->console()->count();
+        v.activateTab(QStringLiteral("parameters"));
+        QCoreApplication::processEvents();
+        QVERIFY(consolePane->isVisible());
+        QCOMPARE(consolePane->height(), consoleHeightBeforeSwitch);
+        QCOMPARE(v.model->console()->count(), consoleCountBeforeSwitch);
+        v.edit->setProperty("cursorPosition", 0);
+        QCoreApplication::processEvents();
+        const QPoint parameterScene = errorRow->mapToScene(
+            QPointF(errorRow->width() / 2.0, errorRow->height() / 2.0)).toPoint();
+        QTest::mouseDClick(v.view.get(), Qt::LeftButton, Qt::NoModifier, parameterScene);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.root->property("currentPage").toString(), QStringLiteral("code"));
+        QTRY_COMPARE(v.edit->property("cursorPosition").toInt(), 9);
+        QVERIFY(v.edit->hasActiveFocus());
+
+        // At the narrow dock width the long error line wraps onto extra
+        // lines instead of being elided away.
+        v.view->resize(380, 480);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(errorText->property("implicitHeight").toDouble() > 22);
+        v.view->resize(900, 640);
+        QCoreApplication::processEvents();
+
+        // Clear empties the console (and disables itself); Close collapses
+        // the card back to the zero-gap full-height editor card.
+        const int countBeforeClear = v.model->console()->count();
+        QVERIFY(countBeforeClear > 0);
+        clickItem(v.view.get(), clearButton);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->console()->count(), 0);
+        QVERIFY(!clearButton->property("enabled").toBool());
+
+        clickItem(v.view.get(), closeButton);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(v.root->property("consoleCollapsed").toBool());
+        QTRY_COMPARE(consolePane->height(), qreal(0));
+        QVERIFY(!consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), true);
+        QCOMPARE(editorFrame->height(), outerSplitter->height());
     }
 
     void parametersGrid() {
@@ -748,18 +1236,27 @@ private slots:
     }
 
     void themeChangeUpdatesViewAndSlider() {
-        // The script editor surface follows a live palette change.
+        // Both white cards follow a live surface change; the console header
+        // stays transparent and inherits the console card surface.
         ViewHandle v;
         QVERIFY2(v.load(), "ScriptEditorView failed to load");
         QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
-        QVERIFY(frame);
+        QQuickItem* consoleCard = findItem(v.root, "ProcessingConsoleContainer");
+        QQuickItem* consoleHeader = findItem(v.root, "ProcessingConsoleHeader");
+        QVERIFY(frame && consoleCard && consoleHeader);
         const QColor factorySurface = Playground::UI::themePalette().value(QStringLiteral("surface"));
         QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
         const QColor patchedSurface(QStringLiteral("#123456"));
         QVERIFY(Playground::UI::setThemePalette({{QStringLiteral("surface"), patchedSurface}}));
         QTRY_COMPARE(frame->property("color").value<QColor>(), patchedSurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), patchedSurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
         Playground::UI::resetThemePalette();
         QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
 
         // The parameter slider follows live track/fill/handle role changes.
         QQuickView sliderView;

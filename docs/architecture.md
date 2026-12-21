@@ -399,6 +399,26 @@ The code surface is a QML `TextEdit` that projects one native
   formats (left margin plus a negative first-line indent) are applied in the
   same edit block as the text patch. `CodeGutter` paints the line numbers and
   a `|` on each wrapped continuation row.
+- The code surface carries the shared `Ui.VerticalScrollBar` as the
+  Flickable's vertical scrollbar (`codeEditorVerticalScrollBar`, also exposed
+  as `verticalScrollBar`), and reserves a constant right gutter up front
+  (`scrollBarGutter`, `SPACE_CONTENT` + `SPACE_TIGHT` = 16 DIP: the
+  12 DIP scrollbar track plus a 4 DIP breathing gap from the text,
+  applied as the `TextEdit` `rightPadding`) whether the bar is shown or
+  hidden, so entering overflow never rewraps text or shifts layout.
+  `CodeDocumentBridge.viewportWidth` already subtracts both paddings, so
+  the gutter's wrapped continuation lines, the decorations' full-width
+  rows and the `TextEdit` wrap width stay synchronized. The console in
+  `ScriptEditorView` follows the same fixed-gutter invariant: its rows
+  reserve the scrollbar track constant (a `SPACE_CONTENT` right inset
+  plus the bar's width) instead of toggling width on scrollbar
+  visibility, and the console `ListView` viewport fills its pane flush
+  (like the code editor's Flickable) so both `Ui.VerticalScrollBar`s
+  share the same 4 DIP top/bottom padding from their pane edges and the
+  same 4 DIP right padding; its `SPACE_ROW` Flickable content margins
+  keep the 8 DIP text inset, and the scrollbar's own bottom padding
+  plus the card border keep the thumb clear of the console card's
+  rounded corners.
 - The host mount gives Tab and Backtab to the QML focus item first
   (`QQuickWidget`, editor-first Tab routing): because `QQuickWidget`
   consumes Tab/Backtab in `QWidget::event` for focus traversal instead of
@@ -416,12 +436,12 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
 | `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
-| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
+| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
-| `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs, the surface frame radius token with the content inset clearing the rounded corners (rendered corner pixels, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console (first-build reveal at about 100 px, theme-role row colors, double-click reveal and editor focus), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, and live theme changes for the view frame and the parameter slider. Build slots skip without a detected compiler |
-| `BuilderEngineScriptEditorViewTestsHidpi` | The same binary's frame-corner slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): the frame's outer corner pixels stay on the sentinel backdrop at the doubled pixel size |
+| `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs in the integrated header row with the right-aligned execution toolbar (no overlap at the 380 DIP minimum width, half-pill flush on the full-width header rule), the surface frame radius token with the outer `SPACE_CONTENT` inset and the flush inner border clearing the rounded corners (rendered corner pixels on both pages and with the console open, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console as a separate rounded card below the editor frame under the outer splitter (collapsed zero-gap full-height editor card, first-build reveal at about 132 px, transparent header inheriting the card surface with title/Clear/Close, theme-role row colors in the caption mono face with wrapped long lines, page-switch preservation, Clear and Close behavior, double-click reveal returning to Code Editor and focusing the editor), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, live theme changes for the view frame and the parameter slider, and the fixed scrollbar gutters (the code editor's constant `rightPadding` and the console rows' constant text width before and after overflow, both vertical scrollbars hidden when their content fits and shown when it overflows, and the editor frame's and console card's outer corners staying on the sentinel backdrop with both scrollbars visible and scrolled to the bottom, also at double scale in the Hidpi entry). Build slots skip without a detected compiler |
+| `BuilderEngineScriptEditorViewTestsHidpi` | The same binary's frame-corner slots under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): the editor frame's and console card's outer corner pixels stay on the sentinel backdrop at the doubled pixel size, including with both fixed-gutter scrollbars visible and scrolled to the bottom |
 | `BuilderEngineMountTests` | The `QQuickWidget` mount proof in a Widgets host (`QApplication`, design system installed by the host, `QMainWindow` + `QMdiArea` subwindows in `SizeRootObjectToView` mode, host `QAction` shortcuts): focus delegation on show/click and sibling round-trip keeping caret/selection, editor-first Tab/Backtab with the host forwarding shim, Tab walking the QML controls to the chain end at the editor, `ShortcutOverride` routing (editor-owned Ctrl+Z/Y/A/C/V reach the editor; host-only Ctrl+Shift+B and Ctrl+S trigger the host `QAction` while the editor keeps focus), resize on a 10k-line document with no full-load/resync and visible-bounded indent/decoration work, two independent MDI subwindows (documents, undo, console; switching focus; closing one destroys only its view), prompt shutdown destroying the host window during a real build and with a `LanguageClient` attached (no delivery after destruction), live theme recolor of both mounted views, the accessible tree (toolbar buttons by name, `Script views` page tabs, `Script documents` combo, `Script editor` text), and a mounted 100k-line document whose open counters are recorded and whose per-key/caret work stays bounded (no full load/resync). Build and language slots skip without a toolchain/clangd |
 | `BuilderEngineMountTestsHidpi` | The same binary's HiDPI slot under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): `grabFramebuffer` is non-empty at the doubled pixel size and logical geometry is unchanged. The slot skips at DPR < 2 in the plain entry |
 | `BuilderEngineEditorStaticPluginRegistration` | The test binary has exactly one `Playground.UI` static plugin registration, and the editor archive has no PlaygroundUI symbols |
@@ -518,16 +538,31 @@ catalog, built-in help, commits and the pending Tab expansion, and re-emits
 the language client's result signals. QML routes keys and draws; it does not
 re-implement these rules. Positions cross the bridge in UTF-16 units.
 
-Completion popup: a local list below the cursor (cursor rectangle + 4 px,
-flipped above when it would overflow), width from the row contents clamped
-to 180..280 px, rows showing the insert text (bold for
-function/method/constructor kinds, `()` endings and `'@'` names; colored by
-kind from the completion palette roles, with emphasized calls and block
-markers in their dialect colors) and the right-aligned muted annotation at
-0.85 font size. Up/Down/PageUp/PageDown navigate (first row selected on
-every new result set), Enter/Return/Tab commit, Esc hides, Backtab hides and
-then outdents, a mouse click commits the hovered row, and losing focus hides
-it. Ordinary keystrokes are classified after the `TextEdit` applies them:
+Completion popup: a local list on the shared `surface`/`border` fill with
+the `CONTROL_RADIUS` corner and a `Ui.VerticalScrollBar`, positioned below
+the cursor (cursor rectangle + 4 px) or above it when the space below
+cannot hold the natural height and the space above is larger, with its
+height clamped to the available side and always inside the code editor
+viewport (never over the host status bar); resizing the editor while it is
+open repositions it. Width follows the row contents clamped to 200..340 px
+(and to the viewport minus the scrollbar gutter), with the annotation
+contribution capped so one long template signature cannot widen the popup
+unboundedly. Rows are at least `CONTROL_HEIGHT` tall and show the insert
+text (bold for function/method/constructor kinds, `()` endings and `'@'`
+names; colored by kind from the completion palette roles, with emphasized
+calls and block markers in their dialect colors) at `FONT_BODY` and the
+right-aligned muted annotation at `FONT_COMPACT`. The symbol always has
+layout priority: it keeps its full width (or at least 65% of the row's
+inner width for a very long symbol) and the annotation takes the remaining
+width and elides on the right, behind a constant right gutter reserved for
+the scrollbar, so a long annotation can never crush the symbol name out of
+view. The selected row is a rounded `selection` pill inset by
+`SPACE_TIGHT`, a merely hovered row gets the same pill in `itemHover`
+without stealing the keyboard selection, and unselected rows are
+transparent so the popup corners stay clean. Up/Down/PageUp/PageDown
+navigate (first row selected on every new result set),
+Enter/Return/Tab commit, Esc hides, Backtab hides and then outdents, a
+mouse click commits the clicked row, and losing focus hides it. Ordinary keystrokes are classified after the `TextEdit` applies them:
 `'('` requests argument completion, member access (`.`/`->` suffix) requests
 immediately (the client has no debounce, so the engine's immediate action is
 a direct request after a document-sync flush), other triggers request the
@@ -554,8 +589,10 @@ list only (`assistRowsExamined` counts those rows; zero with the popup
 closed, the constant catalog size per catalog keystroke, independent of
 document size).
 
-Signature help: a viewport-width label at the viewport's left edge directly
-above the cursor line. It shows only while inside parentheses with a cached
+Signature help: a viewport-width label on the shared `surface` fill with
+the shared border and `CONTROL_RADIUS` corner, at the viewport's left edge
+directly above the cursor line, its text inset by `SPACE_ROW`/`SPACE_TIGHT`
+and its height hugging the wrapped text. It shows only while inside parentheses with a cached
 label that `signatureMatches` the `functionNameBeforeCaret`, with the active
 parameter bold from `splitSignature` (`activeParameter` commas at depth 1).
 Typing `'('` clears the cache and requests, `','` inside parentheses
@@ -566,8 +603,13 @@ hide the label: the legacy editor kept the completer popup and the signature
 label independent (below vs above the cursor line), and so does this
 presentation.
 
-Hover: a local tooltip surface (60 s maximum, hidden on typing, caret moves
-and focus loss). Cursor hover fires after 500 ms of caret idle (and never
+Hover: a local tooltip surface matching the shared Playground tooltip
+design (`surface` fill, shared border width, `CONTROL_RADIUS` corner, UI
+font at `FONT_BODY`, `SPACE_ROW`/`LAYOUT_COMPACT_INSET` padding; inline
+``code`` spans still render monospace) whose height tightly hugs the
+wrapped text and which flips above the anchor and clamps inside the code
+editor viewport when it would overflow (60 s maximum, hidden on typing,
+caret moves and focus loss). Cursor hover fires after 500 ms of caret idle (and never
 while the completion popup is open): a diagnostic at the caret first
 (`Error: <message>` in the error-underline color), then the signature comma
 boundary, then built-in help from `script::helpHtml` for the word token
@@ -708,24 +750,40 @@ save status changes, not on every keystroke.
 embedded `CodeEditorView`: it binds a host-assigned `model` (creating its own
 by default) and sets the model's `bridge` to the embedded editor's bridge, so
 editor-first Tab handling inside the code surface is unchanged while the
-toolbar stays keyboard-reachable outside it. The icon-only execution toolbar
-(build gated on `canBuild`, the load/unload state toggle naming the
-next command, limits at the far right) sits directly above one rounded
-surface frame holding the left-aligned page tabs, the 1 px `border` rule
-below them and the page stack — there is no usage banner and no second
-inset frame. The load button uses paired glyphs with hover preview. Only the
-model confirms a load or unload, so a refused request keeps its previous state.
-The frame radius is `CONTROL_RADIUS`, matching the native
-`QFrame#ProcessingEditorSurface` radius, and its content inset clears the
-inner corner arc so children never paint over the corners or the border. The code
-page carries the file toolbar (document combo with the `*` modified marker,
+toolbar stays keyboard-reachable outside it. One rounded surface frame,
+inset by `SPACE_CONTENT` inside the view, holds an integrated header row:
+the left-aligned page tabs and, at the right end of the same row, the
+icon-only execution toolbar (build gated on `canBuild`, the load/unload
+state toggle naming the next command, limits at the far right). The
+header's 1 px `border` rule spans the full inner width at the bottom of
+the row, so the selected tab's 3 px half-pill sits flush on it as with
+native `QTabBar` — there is no usage banner, no separate toolbar row and
+no second inset frame. The load button uses paired glyphs with hover
+preview. Only the model confirms a load or unload, so a refused request
+keeps its previous state. The frame radius is `CONTROL_RADIUS`, matching
+the native `QFrame#ProcessingEditorSurface` radius; its inner layout sits
+flush inside the 1 px border, the header is taller than the corner radius
+and the code page keeps the file-bar margins and rule below it, so
+children never paint over the corners or the border. The code page carries
+the file toolbar (document combo with the `*` modified marker,
 new/delete/open/save), the editor, a 22 DIP status bar (caret Ln/Col from the
 text caret, `C++`, `saveStatus`, and the clangd state from the bridge's
-read-only `languageState`, empty without a client), and below them a vertical
-`Ui.SplitView` whose console starts collapsed and reveals about 100 px on the
-first build; console rows take their colors from `Ui.Theme` roles by style,
-auto-scroll on append, and double-click reveals the referenced line and
-focuses the editor. The parameters page is a grid over `model.parameters`
+read-only `languageState`, empty without a client). A root-level vertical
+`Ui.SplitView` (`ProcessingEditorSplitter`, inset by `SPACE_CONTENT`) splits
+that editor card from a separate rounded console card below it
+(`ProcessingConsoleContainer`, the splitter's second pane), so the console
+sits outside both pages and switching pages preserves its visibility,
+content, scroll and height. The console starts collapsed
+(`secondCollapsed`, about the editor card filling the whole inset height
+with no handle gap) and reveals about 132 px on the first build (32 DIP
+header plus about 100 DIP of log area; drag minima 140/84 DIP). The console
+card carries a transparent header (`ProcessingConsoleHeader`, inheriting the
+card surface) with the `Console Logs` title, a borderless Clear action that
+clears the model console, and a compact Close glyph that collapses the card
+again; console rows take their colors from `Ui.Theme` roles by style, use
+the caption mono face with long lines wrapped (never elided), auto-scroll on append,
+and double-click reveals the referenced line, returns to Code Editor when
+invoked from Interactive Parameters, and focuses the editor. The parameters page is a grid over `model.parameters`
 with no group title or border: bools are caller-owned `Ui.CheckBox`es
 (`toggleIntent` calls `setParameterValue`), numerics pair a label and a
 `Ui.NumericField` (int mode at zero decimals) with the module-local
@@ -760,9 +818,11 @@ contract, all verified by `BuilderEngineMountTests` offscreen:
   therefore forwards Tab/Backtab to the QQuick window while the code
   surface is the active focus item (a 15-line `event()` override in both
   `BuilderEngineMountTests` and the example). Outside the code surface the widget's
-  traversal runs: Tab walks the QML controls (load toggle, limits,
-  page tabs, document combo, new/load/save, splitter) and ends
-  at the editor. From inside, Tab/Backtab stay indent/outdent by owner
+  traversal runs: Tab walks the QML controls (page tabs, load toggle,
+  limits, document combo, new/load/save) and ends
+  at the editor; the outer splitter is the editor card's ancestor after
+  the editor pane in the chain (and hidden while the console is collapsed),
+  so it is not visited on the way to the editor. From inside, Tab/Backtab stay indent/outdent by owner
   decision (editor-first), so keyboard focus does not leave the
   `QQuickWidget` with Tab once the editor is focused - a mouse click or
   a programmatic focus change leaves it. There is no Tab exit from the

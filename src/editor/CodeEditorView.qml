@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 import Builder.Editor
 import Playground.UI 1.0 as Ui
 
@@ -25,6 +26,17 @@ FocusScope {
     property alias completionPopup: completionPopup
     property alias signatureHelp: signatureHelp
     property alias hoverTooltip: hoverTooltip
+    property alias verticalScrollBar: editorScrollBar
+    // Constant right gutter reserved for the vertical scrollbar whether it
+    // is shown or hidden: SPACE_CONTENT + SPACE_TIGHT (16 DIP = the 12 DIP
+    // scrollbar track plus 4 DIP of breathing gap from the text). Reserving
+    // it up front means entering overflow never rewraps text or shifts
+    // layout. CodeDocumentBridge.viewportWidth already subtracts
+    // edit.rightPadding, so the gutter's wrapped continuation lines, the
+    // decorations' rows and the TextEdit wrap width stay synchronized
+    // with this gutter.
+    readonly property real scrollBarGutter: Ui.Theme.metrics["SPACE_CONTENT"]
+        + Ui.Theme.metrics["SPACE_TIGHT"]
     // Exposed read-only presentation handles for theme-authority tests.
     property alias background: backgroundRect
     readonly property var theme: Ui.Theme
@@ -47,6 +59,9 @@ FocusScope {
 
     implicitWidth: 640
     implicitHeight: 480
+
+    onWidthChanged: if (completionPopup.visible) positionCompletionPopup()
+    onHeightChanged: if (completionPopup.visible) positionCompletionPopup()
 
     // --- Completion popup ----------------------------------------------------
 
@@ -86,15 +101,29 @@ FocusScope {
     }
 
     function completionPopupWidth() {
-        var width = 180
+        var width = 200
+        var padX = Ui.Theme.metrics.SPACE_ROW + Ui.Theme.metrics.SPACE_TIGHT
+        var rightInset = padX + completionScrollBar.implicitWidth
+        var gap = Ui.Theme.metrics.SPACE_ROW
+        var borderWidth = Ui.Theme.metrics.CONTROL_BORDER_WIDTH
         for (var i = 0; i < completionVisibleItems.length; ++i) {
             var item = completionVisibleItems[i]
             var metrics = completionIsBold(item) ? completionSymbolBoldMetrics : completionSymbolMetrics
             var symbolWidth = metrics.advanceWidth(item.insertText)
             var annotationWidth = item.annotation ? completionAnnotationMetrics.advanceWidth(item.annotation) : 0
-            width = Math.max(width, 10 + symbolWidth + (annotationWidth > 0 ? 24 : 0) + annotationWidth + 10)
+            // Cap the annotation contribution so one huge template
+            // signature cannot explode the popup width; the row layout
+            // elides the annotation and always keeps the symbol visible.
+            var annotationContribution = Math.min(annotationWidth, 180)
+            width = Math.max(width, 2 * borderWidth + padX + rightInset + symbolWidth
+                                   + (annotationWidth > 0 ? gap + annotationContribution : 0))
         }
-        return Math.max(180, Math.min(280, width))
+        return Math.max(200, Math.min(340, width))
+    }
+
+    function naturalCompletionHeight() {
+        return 2 * Ui.Theme.metrics.CONTROL_BORDER_WIDTH + 2 * Ui.Theme.metrics.SPACE_TIGHT
+            + Math.min(completionVisibleItems.length, completionMaxRows) * completionPopup.rowHeight
     }
 
     function applyCompletionFilter(pattern) {
@@ -114,8 +143,8 @@ FocusScope {
             return
         }
         completionPopup.width = completionPopupWidth()
-        completionPopup.visible = true
         positionCompletionPopup()
+        completionPopup.visible = true
     }
 
     function hideCompletionPopup() {
@@ -133,12 +162,24 @@ FocusScope {
     }
 
     function positionCompletionPopup() {
+        var naturalHeight = naturalCompletionHeight()
+        var viewportWidthCap = Math.max(160, root.width - root.scrollBarGutter - 12)
+        completionPopup.width = Math.min(completionPopupWidth(), viewportWidthCap)
         var cursor = cursorRootRect()
-        var x = Math.max(0, Math.min(cursor.x, Math.max(0, root.width - completionPopup.width)))
-        var y = cursor.y + cursor.height + 4
-        if (y + completionPopup.height > root.height)
-            y = cursor.y - completionPopup.height - 4
-        y = Math.max(0, Math.min(y, Math.max(0, root.height - completionPopup.height)))
+        var belowTop = cursor.y + cursor.height + 4
+        var availableBelow = Math.max(0, root.height - belowTop - 4)
+        var availableAbove = Math.max(0, cursor.y - 4 - 4)
+        var placeBelow = availableBelow >= naturalHeight || availableBelow >= availableAbove
+        var available = placeBelow ? availableBelow : availableAbove
+        var minHeight = completionPopup.rowHeight + 2 * Ui.Theme.metrics.CONTROL_BORDER_WIDTH
+            + 2 * Ui.Theme.metrics.SPACE_TIGHT
+        completionPopup.maxPopupHeight = Math.max(minHeight, available)
+        var clampedHeight = Math.min(naturalHeight, completionPopup.maxPopupHeight,
+                                     Math.max(0, root.height - 8))
+        var y = placeBelow ? belowTop : Math.max(4, cursor.y - 4 - clampedHeight)
+        y = Math.max(4, Math.min(y, Math.max(4, root.height - clampedHeight - 4)))
+        var x = Math.max(4, Math.min(cursor.x,
+                                     Math.max(4, root.width - root.scrollBarGutter - completionPopup.width - 4)))
         completionPopup.x = x
         completionPopup.y = y
     }
@@ -343,11 +384,17 @@ FocusScope {
     }
 
     function positionHoverTooltip(anchor) {
-        var maxWidth = Math.min(480, Math.max(120, root.width - 16))
+        var maxWidth = Math.min(440, Math.max(120, root.width - root.scrollBarGutter - 16))
         hoverTooltip.width = maxWidth
-        hoverTooltip.width = Math.min(maxWidth, Math.max(80, hoverTooltipText.implicitWidth + 16))
-        var x = Math.max(0, Math.min(anchor.x, Math.max(0, root.width - hoverTooltip.width - 4)))
-        var y = Math.max(0, Math.min(anchor.y, Math.max(0, root.height - hoverTooltip.height - 4)))
+        var contentW = Math.ceil(hoverTooltipText.contentWidth)
+        hoverTooltip.width = Math.min(maxWidth,
+                                      Math.max(80, contentW + 2 * hoverTooltip.padX + 2))
+        var x = Math.max(4, Math.min(anchor.x,
+                                     Math.max(4, root.width - root.scrollBarGutter - hoverTooltip.width - 4)))
+        var y = anchor.y
+        if (y + hoverTooltip.height > root.height - 4)
+            y = Math.max(4, anchor.y - hoverTooltip.height - 8)
+        y = Math.max(4, Math.min(y, Math.max(4, root.height - hoverTooltip.height - 4)))
         hoverTooltip.x = x
         hoverTooltip.y = y
     }
@@ -747,6 +794,11 @@ FocusScope {
         flickableDirection: Flickable.VerticalFlick
         boundsBehavior: Flickable.StopAtBounds
 
+        Controls.ScrollBar.vertical: Ui.VerticalScrollBar {
+            id: editorScrollBar
+            objectName: "codeEditorVerticalScrollBar"
+        }
+
         onContentYChanged: if (completionPopup.visible) root.positionCompletionPopup()
 
         function ensureVisible(r) {
@@ -760,6 +812,7 @@ FocusScope {
             id: edit
             width: flick.width
             leftPadding: Ui.Theme.metrics.SPACE_ROW
+            rightPadding: root.scrollBarGutter
             textMargin: 0
             focus: true
             activeFocusOnPress: true
@@ -838,11 +891,13 @@ FocusScope {
         visible: false
         x: gutter.width
         y: Math.max(0, flick.y + edit.cursorRectangle.y - flick.contentY - height - 2)
-        width: flick.width
-        height: signatureText.implicitHeight + 2 * Ui.Theme.metrics.SPACE_TIGHT
-        color: editorPalette.workspace
+        width: Math.max(0, flick.width - root.scrollBarGutter)
+        height: Math.ceil(signatureText.contentHeight) + 2 * Ui.Theme.metrics.SPACE_TIGHT
+        color: editorPalette.surface
         border.color: editorPalette.border
         border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
+        radius: Ui.Theme.metrics.CONTROL_RADIUS
+        clip: true
 
         property string beforeText: ""
         property string activeText: ""
@@ -851,8 +906,12 @@ FocusScope {
         Text {
             id: signatureText
             objectName: "signatureText"
-            anchors.fill: parent
-            anchors.margins: Ui.Theme.metrics.SPACE_TIGHT
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: Ui.Theme.metrics.SPACE_ROW
+            anchors.rightMargin: Ui.Theme.metrics.SPACE_ROW
+            anchors.topMargin: Ui.Theme.metrics.SPACE_TIGHT
             wrapMode: Text.Wrap
             textFormat: Text.StyledText
             color: editorPalette.text
@@ -867,48 +926,63 @@ FocusScope {
     FontMetrics {
         id: completionSymbolMetrics
         font.family: edit.font.family
-        font.pixelSize: edit.font.pixelSize
+        font.pixelSize: Ui.Theme.fonts.FONT_BODY
     }
 
     FontMetrics {
         id: completionSymbolBoldMetrics
         font.family: edit.font.family
-        font.pixelSize: edit.font.pixelSize
+        font.pixelSize: Ui.Theme.fonts.FONT_BODY
         font.bold: true
     }
 
     FontMetrics {
         id: completionAnnotationMetrics
         font.family: edit.font.family
-        font.pixelSize: Math.round(edit.font.pixelSize * 0.85)
+        font.pixelSize: Ui.Theme.fonts.FONT_COMPACT
     }
 
     // Completion popup: local list styled from palette roles (no shared
-    // control dependency). Width follows the legacy delegate (180..280px),
-    // anchored below the cursor by 4px in positionCompletionPopup().
+    // control dependency), clamped inside the editor viewport by
+    // positionCompletionPopup(). The symbol always gets layout priority
+    // over the annotation: a long template annotation elides instead of
+    // crushing the symbol name.
     Rectangle {
         id: completionPopup
         objectName: "completionPopup"
         z: 15
         visible: false
-        width: 180
-        height: 2 * Ui.Theme.metrics.CONTROL_BORDER_WIDTH + Math.min(root.completionVisibleItems.length, root.completionMaxRows) * rowHeight
+        width: 200
+        height: Math.min(2 * Ui.Theme.metrics.CONTROL_BORDER_WIDTH
+                         + 2 * Ui.Theme.metrics.SPACE_TIGHT
+                         + Math.min(root.completionVisibleItems.length, root.completionMaxRows) * rowHeight,
+                         maxPopupHeight, Math.max(0, root.height - 8))
         color: editorPalette.surface
         border.color: editorPalette.border
         border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
-        radius: 4
+        radius: Ui.Theme.metrics.CONTROL_RADIUS
         clip: true
 
-        property real rowHeight: completionSymbolMetrics.height + 2 * Ui.Theme.metrics.SPACE_TIGHT
+        property real rowHeight: Math.max(Ui.Theme.metrics.CONTROL_HEIGHT,
+                                          completionSymbolMetrics.height + 2 * Ui.Theme.metrics.SPACE_TIGHT)
+        property real maxPopupHeight: 1000000
 
         ListView {
             id: completionList
             anchors.fill: parent
             anchors.margins: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
+            anchors.topMargin: Ui.Theme.metrics.SPACE_TIGHT
+            anchors.bottomMargin: Ui.Theme.metrics.SPACE_TIGHT
             clip: true
+            boundsBehavior: Flickable.StopAtBounds
             model: root.completionVisibleItems
             currentIndex: root.completionCurrentIndex
             onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+
+            Controls.ScrollBar.vertical: Ui.VerticalScrollBar {
+                id: completionScrollBar
+                objectName: "completionPopupScrollBar"
+            }
 
             delegate: Component {
                 id: completionDelegate
@@ -916,22 +990,36 @@ FocusScope {
                     width: completionList.width
                     height: completionPopup.rowHeight
 
+                    readonly property real padX: Ui.Theme.metrics.SPACE_ROW + Ui.Theme.metrics.SPACE_TIGHT
+                    readonly property real rightInset: padX + completionScrollBar.implicitWidth
+                    readonly property real innerWidth: Math.max(0, width - padX - rightInset)
+                    readonly property real gap: Ui.Theme.metrics.SPACE_ROW
+                    readonly property real desiredSymbol: Math.ceil(symbolText.implicitWidth)
+                    readonly property real desiredAnnotation: Math.ceil(annotationText.implicitWidth)
+                    readonly property real symbolWidth: modelData.annotation.length === 0 ? innerWidth
+                        : Math.min(innerWidth, Math.max(
+                            Math.min(desiredSymbol, Math.floor(innerWidth * 0.65)),
+                            innerWidth - desiredAnnotation - gap))
+
                     Rectangle {
                         anchors.fill: parent
-                        color: index === root.completionCurrentIndex ? editorPalette.selection : editorPalette.surface
+                        anchors.leftMargin: Ui.Theme.metrics.SPACE_TIGHT
+                        anchors.rightMargin: Ui.Theme.metrics.SPACE_TIGHT
+                        radius: Ui.Theme.metrics.COMPACT_ACTION_RADIUS
+                        color: index === root.completionCurrentIndex ? editorPalette.selection
+                            : rowMouseArea.containsMouse ? editorPalette.itemHover : "transparent"
                     }
 
                     Text {
                         id: symbolText
                         objectName: "completionSymbolText"
-                        x: 10
+                        x: parent.padX
                         anchors.verticalCenter: parent.verticalCenter
-                        width: parent.width - 20
-                            - (modelData.annotation ? annotationText.implicitWidth + 12 : 0)
+                        width: parent.symbolWidth
                         text: modelData.insertText
                         color: root.completionRowColor(modelData)
                         font.family: edit.font.family
-                        font.pixelSize: edit.font.pixelSize
+                        font.pixelSize: Ui.Theme.fonts.FONT_BODY
                         font.bold: root.completionIsBold(modelData)
                         elide: Text.ElideRight
                     }
@@ -939,20 +1027,22 @@ FocusScope {
                     Text {
                         id: annotationText
                         objectName: "completionAnnotationText"
-                        anchors.right: parent.right
-                        anchors.rightMargin: 10
+                        x: parent.padX + parent.symbolWidth + parent.gap
                         anchors.verticalCenter: parent.verticalCenter
-                        visible: modelData.annotation.length > 0
+                        width: Math.max(0, parent.innerWidth - parent.symbolWidth - parent.gap)
+                        visible: modelData.annotation.length > 0 && width >= 24
                         text: modelData.annotation
                         color: editorPalette.completionAnnotation
                         font.family: edit.font.family
-                        font.pixelSize: Math.round(edit.font.pixelSize * 0.85)
+                        font.pixelSize: Ui.Theme.fonts.FONT_COMPACT
+                        elide: Text.ElideRight
                         horizontalAlignment: Text.AlignRight
                     }
 
                     MouseArea {
+                        id: rowMouseArea
                         anchors.fill: parent
-                        onEntered: root.completionCurrentIndex = index
+                        hoverEnabled: true
                         onClicked: root.commitCompletionAt(index)
                     }
                 }
@@ -960,32 +1050,47 @@ FocusScope {
         }
     }
 
-    // Hover tooltip surface (diagnostic / built-in help / clangd hover).
+    // Hover tooltip surface (diagnostic / built-in help / clangd hover),
+    // matching the Playground ToolTipStyle surface (surface fill, shared
+    // border/radius, UI font, tight padding) and hugging its wrapped text.
     Rectangle {
         id: hoverTooltip
         objectName: "hoverTooltip"
         z: 20
         visible: false
         width: 200
-        height: hoverTooltipText.implicitHeight + 2 * Ui.Theme.metrics.SPACE_ROW
-        color: editorPalette.workspace
+        height: Math.min(Math.max(0, root.height - 8),
+                         Math.ceil(hoverTooltipText.contentHeight) + 2 * padY)
+        color: editorPalette.surface
         border.color: editorPalette.border
         border.width: Ui.Theme.metrics.CONTROL_BORDER_WIDTH
-        radius: 4
+        radius: Ui.Theme.metrics.CONTROL_RADIUS
+        clip: true
 
         property string plainText: ""
         property string htmlText: ""
         property bool errorShown: false
+        readonly property real padX: Ui.Theme.metrics.SPACE_ROW
+        readonly property real padY: Ui.Theme.metrics.LAYOUT_COMPACT_INSET
+
+        onHeightChanged: if (visible)
+            y = Math.max(4, Math.min(y, Math.max(4, root.height - height - 4)))
+        onWidthChanged: if (visible)
+            x = Math.max(4, Math.min(x, Math.max(4, root.width - root.scrollBarGutter - width - 4)))
 
         Text {
             id: hoverTooltipText
             objectName: "hoverTooltipText"
-            anchors.fill: parent
-            anchors.margins: Ui.Theme.metrics.SPACE_ROW
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: hoverTooltip.padX
+            anchors.rightMargin: hoverTooltip.padX
+            anchors.topMargin: hoverTooltip.padY
             wrapMode: Text.Wrap
             textFormat: Text.StyledText
             color: hoverTooltip.errorShown ? editorPalette.errorUnderline : editorPalette.text
-            font.family: Ui.Theme.fonts.FONT_MONO
+            font.family: Ui.Theme.fonts.family
             font.pixelSize: Ui.Theme.fonts.FONT_BODY
             text: hoverTooltip.htmlText
         }
