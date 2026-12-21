@@ -519,13 +519,14 @@ private slots:
                  frame->width() - expectedInnerInset);
         const QPointF statusInFrame = statusBar->mapToItem(frame, QPointF(0, 0));
         QCOMPARE(statusInFrame.x(), expectedInnerInset);
-        // The page stack fills the inset content area; the status bar sits
-        // one SplitView handle above its bottom edge.
+        // The page stack fills the inset content area; with the console
+        // collapsed the outer splitter gives the frame the full inset
+        // height (no handle gap), so the status bar sits flush with the
+        // frame's bottom inner edge.
         const QPointF pagesInFrame = pages->mapToItem(frame, QPointF(0, 0));
         QCOMPARE(pagesInFrame.x(), expectedInnerInset);
         QCOMPARE(pagesInFrame.y() + pages->height(), frame->height() - expectedInnerInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() <= frame->height() - expectedInnerInset);
-        QVERIFY(statusInFrame.y() + statusBar->height() > frame->height() - expectedInnerInset - 20);
+        QCOMPARE(statusInFrame.y() + statusBar->height(), frame->height() - expectedInnerInset);
 
         // Sentinel backdrop: recolour only the view background rectangle, so
         // any child painting over a frame corner shows against the backdrop
@@ -551,10 +552,11 @@ private slots:
                 && std::abs(color.blue() - sentinel.blue()) < 32;
         };
         bool grabbed = false;
-        // Polls grabs until the frame's four outer corner pixels are all on
-        // the sentinel backdrop (outside the rounded frame). When asked,
-        // also reports whether the code surface painted inside the frame.
-        const auto cornersCleanNow = [&](bool sampleCodeContent, bool* contentPaintedOut) {
+        // Polls grabs until the target card's four outer corner pixels are
+        // all on the sentinel backdrop (outside the rounded card). When
+        // asked, also reports whether the code surface painted inside.
+        const auto cornersCleanNow = [&](QQuickItem* target, bool sampleCodeContent,
+                                         bool* contentPaintedOut) {
             bool cornersClean = false;
             if (contentPaintedOut) {
                 *contentPaintedOut = false;
@@ -567,11 +569,11 @@ private slots:
                 }
                 grabbed = true;
                 const double scale = double(image.width()) / double(v.view->width());
-                const QPointF frameOrigin = frame->mapToScene(QPointF(0, 0));
+                const QPointF frameOrigin = target->mapToScene(QPointF(0, 0));
                 const int fx = qRound(frameOrigin.x() * scale);
                 const int fy = qRound(frameOrigin.y() * scale);
-                const int fw = qRound(frame->width() * scale);
-                const int fh = qRound(frame->height() * scale);
+                const int fw = qRound(target->width() * scale);
+                const int fh = qRound(target->height() * scale);
                 if (fx < 0 || fy < 0 || fw < 2 || fh < 2 || fx + fw > image.width()
                     || fy + fh > image.height()) {
                     continue;
@@ -599,7 +601,7 @@ private slots:
         };
 
         bool contentPainted = false;
-        const bool codeCornersClean = cornersCleanNow(true, &contentPainted);
+        const bool codeCornersClean = cornersCleanNow(frame, true, &contentPainted);
         if (!grabbed) {
             // Same policy as renderScreenshot(): an empty offscreen readback
             // skips only the pixel checks; the layout asserts above still ran.
@@ -611,10 +613,11 @@ private slots:
         // The same four corners stay clean on the parameters page ...
         v.activateTab(QStringLiteral("parameters"));
         QTest::qWait(100);
-        QVERIFY2(cornersCleanNow(false, nullptr),
+        QVERIFY2(cornersCleanNow(frame, false, nullptr),
                  "child content paints over a frame corner on the parameters page");
 
-        // ... and with the console expanded below the editor.
+        // ... and with the console expanded as its own card below the
+        // editor frame: both cards' four corners stay clean.
         v.activateTab(QStringLiteral("code"));
         v.root->setProperty("splitFraction", 0.7);
         QCoreApplication::processEvents();
@@ -622,10 +625,15 @@ private slots:
         QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
         QVERIFY(consolePane);
         QVERIFY2(consolePane->height() > 0, "console must be expanded for the corner check");
+        QCOMPARE(consolePane->x(), frame->x());
+        QCOMPARE(consolePane->width(), frame->width());
+        QCOMPARE(consolePane->y(), frame->y() + frame->height() + 9);
         bool consoleContentPainted = false;
-        const bool consoleCornersClean = cornersCleanNow(true, &consoleContentPainted);
+        const bool consoleCornersClean = cornersCleanNow(frame, true, &consoleContentPainted);
         QVERIFY2(consoleContentPainted, "code surface never painted with the console open");
         QVERIFY2(consoleCornersClean, "child content paints over a frame corner with the console open");
+        QVERIFY2(cornersCleanNow(consolePane, false, nullptr),
+                 "child content paints over a console card corner with the console open");
         v.root->setProperty("splitFraction", 1.0);
     }
 
@@ -745,9 +753,16 @@ private slots:
 
         QQuickItem* consolePane = findItem(v.root, "ProcessingConsoleContainer");
         QQuickItem* consoleList = findItem(v.root, "ProcessingConsoleLog");
-        QVERIFY(consolePane && consoleList);
+        QQuickItem* editorFrame = findItem(v.root, "ProcessingEditorSurface");
+        QQuickItem* outerSplitter = findItem(v.root, "ProcessingEditorSplitter");
+        QVERIFY(consolePane && consoleList && editorFrame && outerSplitter);
         QCOMPARE(v.root->property("consoleCollapsed").toBool(), true);
         QCOMPARE(consolePane->height(), qreal(0));
+        QVERIFY(!consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), true);
+        // Zero handle gap: the editor card fills the whole splitter height.
+        QCOMPARE(editorFrame->height(), outerSplitter->height());
+        QCOMPARE(editorFrame->width(), outerSplitter->width());
 
         BuildWatcher watcher;
         watcher.watch(v.model);
@@ -756,9 +771,46 @@ private slots:
         QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Failed);
         QCoreApplication::processEvents();
 
-        // Revealed on the first build at about 100 px.
+        // Revealed on the first build at about 132 px (32 DIP header plus
+        // about 100 DIP of log area).
         QTRY_VERIFY(!v.root->property("consoleCollapsed").toBool());
         QTRY_VERIFY(consolePane->height() > 70 && consolePane->height() < 150);
+        QVERIFY(consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), false);
+        // A separate rounded card below the editor frame, outside both pages.
+        QCOMPARE(consolePane->x(), editorFrame->x());
+        QCOMPARE(consolePane->width(), editorFrame->width());
+        QCOMPARE(consolePane->y(), editorFrame->y() + editorFrame->height() + 9);
+        QCOMPARE(consolePane->property("radius").toDouble(),
+                 editorFrame->property("radius").toDouble());
+        QCOMPARE(consolePane->property("color").value<QColor>(),
+                 editorFrame->property("color").value<QColor>());
+        // Console chrome: hover-tinted header, title, rule, Clear and Close.
+        QQuickItem* consoleHeader = findItem(v.root, "ProcessingConsoleHeader");
+        QQuickItem* consoleTitle = findItem(v.root, "ProcessingConsoleTitle");
+        QQuickItem* consoleSeparator = findItem(v.root, "ProcessingConsoleHeaderSeparator");
+        QQuickItem* clearButton = findItem(v.root, "ProcessingConsoleClear");
+        QQuickItem* closeButton = findItem(v.root, "ProcessingConsoleClose");
+        QVERIFY(consoleHeader && consoleTitle && consoleSeparator && clearButton && closeButton);
+        QVERIFY(consoleHeader->isVisible() && clearButton->isVisible() && closeButton->isVisible());
+        QCOMPARE(consoleTitle->property("text").toString(), QStringLiteral("Console Logs"));
+        {
+            const QVariantMap metrics = v.root->property("theme").value<QObject*>()
+                ->property("metrics").toMap();
+            const double expectedHeader = std::max(28.0,
+                metrics.value(QStringLiteral("CONTROL_HEIGHT")).toDouble()
+                    + 2 * metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble());
+            QCOMPARE(consoleHeader->height(), expectedHeader);
+            QCOMPARE(consoleHeader->property("color").value<QColor>(),
+                     Playground::UI::themePalette().value(QStringLiteral("hover")));
+            const double borderWidth = metrics.value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
+            QCOMPARE(consoleHeader->width(), consolePane->width() - 2 * borderWidth);
+            const QPointF separatorInCard = consoleSeparator->mapToItem(consolePane, QPointF(0, 0));
+            QCOMPARE(separatorInCard.x(), borderWidth);
+            QCOMPARE(separatorInCard.y(), borderWidth + expectedHeader);
+        }
+        QVERIFY(clearButton->property("enabled").toBool());
+        QCOMPARE(closeButton->property("shownGlyph").toString(), QStringLiteral("close"));
 
         QQuickItem* errorRow = nullptr;
         QQuickItem* errorText = nullptr;
@@ -796,6 +848,13 @@ private slots:
                 QStringLiteral("SPACE_CONTENT")).toDouble();
         QCOMPARE(errorText->x(), padding);
         QCOMPARE(errorRow->height(), errorText->property("implicitHeight").toDouble());
+        // Long diagnostics wrap instead of eliding, in the caption face
+        // (Text.ElideNone is 3 in Qt's TextElideMode order).
+        QCOMPARE(errorText->property("elide").toInt(), 3);
+        QVERIFY(errorText->property("wrapMode").toInt() != 0);
+        QCOMPARE(errorText->property("font").value<QFont>().pixelSize(),
+                 v.root->property("theme").value<QObject*>()->property("fonts").toMap().value(
+                     QStringLiteral("FONT_CAPTION")).toInt());
 
         // Double-click reveals the referenced line and focuses the editor.
         v.edit->setProperty("cursorPosition", 0);
@@ -806,6 +865,51 @@ private slots:
         QCoreApplication::processEvents();
         QTRY_COMPARE(v.edit->property("cursorPosition").toInt(), 9);
         QVERIFY(v.edit->hasActiveFocus());
+
+        // The separate console card survives a page switch unchanged, and a
+        // diagnostic double-click from Interactive Parameters returns to
+        // Code Editor before focusing the line.
+        const qreal consoleHeightBeforeSwitch = consolePane->height();
+        const int consoleCountBeforeSwitch = v.model->console()->count();
+        v.activateTab(QStringLiteral("parameters"));
+        QCoreApplication::processEvents();
+        QVERIFY(consolePane->isVisible());
+        QCOMPARE(consolePane->height(), consoleHeightBeforeSwitch);
+        QCOMPARE(v.model->console()->count(), consoleCountBeforeSwitch);
+        v.edit->setProperty("cursorPosition", 0);
+        QCoreApplication::processEvents();
+        const QPoint parameterScene = errorRow->mapToScene(
+            QPointF(errorRow->width() / 2.0, errorRow->height() / 2.0)).toPoint();
+        QTest::mouseDClick(v.view.get(), Qt::LeftButton, Qt::NoModifier, parameterScene);
+        QCoreApplication::processEvents();
+        QCOMPARE(v.root->property("currentPage").toString(), QStringLiteral("code"));
+        QTRY_COMPARE(v.edit->property("cursorPosition").toInt(), 9);
+        QVERIFY(v.edit->hasActiveFocus());
+
+        // At the narrow dock width the long error line wraps onto extra
+        // lines instead of being elided away.
+        v.view->resize(380, 480);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(errorText->property("implicitHeight").toDouble() > 22);
+        v.view->resize(900, 640);
+        QCoreApplication::processEvents();
+
+        // Clear empties the console (and disables itself); Close collapses
+        // the card back to the zero-gap full-height editor card.
+        const int countBeforeClear = v.model->console()->count();
+        QVERIFY(countBeforeClear > 0);
+        clickItem(v.view.get(), clearButton);
+        QCoreApplication::processEvents();
+        QTRY_COMPARE(v.model->console()->count(), 0);
+        QVERIFY(!clearButton->property("enabled").toBool());
+
+        clickItem(v.view.get(), closeButton);
+        QCoreApplication::processEvents();
+        QTRY_VERIFY(v.root->property("consoleCollapsed").toBool());
+        QTRY_COMPARE(consolePane->height(), qreal(0));
+        QVERIFY(!consolePane->isVisible());
+        QCOMPARE(outerSplitter->property("secondCollapsed").toBool(), true);
+        QCOMPARE(editorFrame->height(), outerSplitter->height());
     }
 
     void parametersGrid() {

@@ -391,9 +391,12 @@ private slots:
         QVERIFY(editor->qw->hasFocus());
 
         // Chain end: Tab keeps walking the QML controls (limits, tabs,
-        // combo, new/load/save, splitter) and then reaches the editor
+        // combo, new/load/save) and then reaches the editor
         // (TextEdit.activeFocusOnTab); it never leaves the QQuickWidget to
-        // the sibling widget from inside. Documented limitation: once the
+        // the sibling widget from inside. The outer splitter is the editor
+        // card's ancestor (after the editor pane in the chain) and is
+        // hidden while the console is collapsed, so it is not visited on
+        // the way to the editor. Documented limitation: once the
         // editor has focus, Tab/Backtab stay indent/outdent (editor-first
         // by owner decision), so keyboard focus leaves the widget only by
         // mouse click or a programmatic focus change - see owner hand list.
@@ -421,7 +424,8 @@ private slots:
         QVERIFY2(reachedEditor, "Tab chain from the toolbar neither reached the editor "
                                 "nor left the QQuickWidget (see header limitation)");
         QVERIFY(!leftToSibling);
-        QVERIFY(visited.contains(QStringLiteral("ProcessingEditorSplitter")));
+        QVERIFY(visited.contains(QStringLiteral("ProcessingTabSaveBtn")));
+        QVERIFY(!visited.contains(QStringLiteral("ProcessingEditorSplitter")));
 
         // At the chain end (editor), Tab is indent again, not traversal.
         const QString before = editor->coreText();

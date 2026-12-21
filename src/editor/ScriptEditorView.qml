@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls.Basic as Controls
 import Builder.Editor
 import Playground.UI 1.0 as Ui
 
@@ -23,8 +24,8 @@ FocusScope {
     // SplitView ratio, caller-owned: 1 keeps the console collapsed.
     property real splitFraction: 1.0
     readonly property bool consoleCollapsed: splitFraction >= 0.999
-    // About 100 DIP of console on the first build, as legacy.
-    readonly property real consoleRevealHeight: 100
+    // 32 DIP console header plus about 100 DIP of log area on first build.
+    readonly property real consoleRevealHeight: 132
     readonly property var theme: Ui.Theme
 
     property alias codeEditor: editorView
@@ -171,13 +172,24 @@ FocusScope {
         }
     }
 
-    ColumnLayout {
+    // Outer split: the editor card and the separate console card are two
+    // rounded cards below/above the splitter, so switching pages preserves
+    // the console. Collapsed, the editor card fills the inset root with no
+    // handle gap under it.
+    Ui.SplitView {
+        id: editorSplit
+        objectName: "ProcessingEditorSplitter"
         anchors.fill: parent
         anchors.margins: Ui.Theme.metrics["SPACE_CONTENT"]
-        spacing: Ui.Theme.metrics["SPACE_TIGHT"]
+        orientation: Qt.Vertical
+        secondCollapsed: root.consoleCollapsed
+        firstFraction: root.splitFraction
+        firstMinimum: 140
+        secondMinimum: 84
+        onResizeRequested: (fraction) => { root.splitFraction = fraction }
 
-        // --- One surface frame: integrated header (page tabs left, execution
-        // icons right, flush bottom border), then the page stack -----------
+        // --- Editor surface frame: integrated header (page tabs left,
+        // execution icons right, flush bottom border), then the page stack --
         // Native parity (Playground 60_processing.qss
         // QFrame#ProcessingEditorSurface): an 8px radius frame whose layout
         // is flush inside its border (1 DIP inset, matching the native
@@ -187,11 +199,9 @@ FocusScope {
         // The header is taller than the corner radius and the code page's
         // margins keep every opaque child clear of the inner corner arcs,
         // so no child paints over the corners at any radius.
-        Rectangle {
+        first: Rectangle {
             id: editorFrame
             objectName: "ProcessingEditorSurface"
-            Layout.fillWidth: true
-            Layout.fillHeight: true
             color: Ui.Theme.colors.surface
             radius: Ui.Theme.metrics["CONTROL_RADIUS"]
             border.width: Ui.Theme.metrics["CONTROL_BORDER_WIDTH"]
@@ -404,149 +414,71 @@ FocusScope {
                                 orientation: Qt.Horizontal
                             }
 
-                            Ui.SplitView {
-                                id: editorSplit
-                                objectName: "ProcessingEditorSplitter"
+                            CodeEditorView {
+                                id: editorView
+                                objectName: "ProcessingCodeEditor"
+                                focus: true
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
-                                Layout.minimumWidth: 0
                                 Layout.minimumHeight: 0
-                                orientation: Qt.Vertical
-                                firstFraction: root.splitFraction
-                                onResizeRequested: (fraction) => { root.splitFraction = fraction }
+                            }
 
-                                first: Item {
-                                    objectName: "ProcessingEditorPane"
+                            Rectangle {
+                                id: editorStatusBar
+                                objectName: "EditorStatusBar"
+                                Layout.fillWidth: true
+                                // 22 DIP: the FIELD_CONTENT_HEIGHT token.
+                                Layout.preferredHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
+                                Layout.maximumHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
+                                // Transparent: editorFrame already paints the surface, so the
+                                // status bar never paints over its bottom rounded corners.
+                                color: "transparent"
 
-                                    ColumnLayout {
-                                        anchors.fill: parent
-                                        spacing: 0
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    spacing: 0
 
-                                        CodeEditorView {
-                                            id: editorView
-                                            objectName: "ProcessingCodeEditor"
-                                            focus: true
-                                            Layout.fillWidth: true
-                                            Layout.fillHeight: true
-                                            Layout.minimumHeight: 0
-                                        }
-
-                                        Rectangle {
-                                            id: editorStatusBar
-                                            objectName: "EditorStatusBar"
-                                            Layout.fillWidth: true
-                                            // 22 DIP: the FIELD_CONTENT_HEIGHT token.
-                                            Layout.preferredHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
-                                            Layout.maximumHeight: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"]
-                                            // Transparent: editorFrame already paints the surface, so the
-                                            // status bar never paints over its bottom rounded corners.
-                                            color: "transparent"
-
-                                            ColumnLayout {
-                                                anchors.fill: parent
-                                                spacing: 0
-
-                                                Ui.Separator {
-                                                    Layout.fillWidth: true
-                                                    lineRole: "border"
-                                                    orientation: Qt.Horizontal
-                                                }
-
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    Layout.fillHeight: true
-                                                    Layout.leftMargin: Ui.Theme.metrics["SPACE_ROW"]
-                                                    Layout.rightMargin: Ui.Theme.metrics["SPACE_ROW"]
-                                                    spacing: Ui.Theme.metrics["SPACE_CONTENT"]
-
-                                                    Ui.Label {
-                                                        objectName: "EditorStatusCursorPos"
-                                                        text: root.caretStatus
-                                                        inkRole: "secondaryText"
-                                                    }
-
-                                                    Ui.Label {
-                                                        objectName: "EditorStatusFileType"
-                                                        text: "C++"
-                                                        inkRole: "secondaryText"
-                                                    }
-
-                                                    Ui.Label {
-                                                        objectName: "EditorStatusSaveStatus"
-                                                        text: root.model ? root.model.saveStatus : ""
-                                                        inkRole: "secondaryText"
-                                                    }
-
-                                                    Item {
-                                                        Layout.fillWidth: true
-                                                    }
-
-                                                    Ui.Label {
-                                                        objectName: "EditorStatusClangd"
-                                                        text: editorView.bridge.languageState !== ""
-                                                              ? "clangd: " + editorView.bridge.languageState
-                                                              : "clangd"
-                                                        inkRole: "secondaryText"
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                second: Item {
-                                    objectName: "ProcessingConsoleContainer"
-
-                                    ListView {
-                                        id: consoleView
-                                        objectName: "ProcessingConsoleLog"
-                                        anchors.fill: parent
-                                        topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-                                        bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-                                        clip: true
-                                        model: root.model ? root.model.console : null
-                                        onCountChanged: positionViewAtEnd()
-
-                                        delegate: Item {
-                                            id: consoleRow
-                                            objectName: "consoleRow"
-                                            required property string text
-                                            required property string style
-                                            required property int line
-                                            required property int index
-                                            property string rowStyle: style
-                                            property int rowLine: line
-                                            readonly property string rowFontFamily: consoleRowText.font.family
-                                            width: consoleView.width
-                                            height: consoleRowText.implicitHeight
-
-                                            Text {
-                                                id: consoleRowText
-                                                objectName: "consoleRowText"
-                                                x: Ui.Theme.metrics["SPACE_CONTENT"]
-                                                width: parent.width - 2 * Ui.Theme.metrics["SPACE_CONTENT"]
-                                                text: consoleRow.text
-                                                color: root.consoleColor(consoleRow.style)
-                                                font.family: Ui.Theme.fonts.FONT_MONO
-                                                font.pixelSize: Ui.Theme.fonts["FONT_BODY"]
-                                                elide: Text.ElideRight
-                                            }
-
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                onDoubleClicked: {
-                                                    if (root.model && root.model.revealConsoleLine(consoleRow.index)) {
-                                                        editorView.textEdit.forceActiveFocus()
-                                                    }
-                                                }
-                                            }
-                                        }
+                                    Ui.Separator {
+                                        Layout.fillWidth: true
+                                        lineRole: "border"
+                                        orientation: Qt.Horizontal
                                     }
 
-                                    Connections {
-                                        target: root.model ? root.model.console : null
-                                        function onCountChanged() {
-                                            consoleView.positionViewAtEnd()
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+                                        Layout.leftMargin: Ui.Theme.metrics["SPACE_ROW"]
+                                        Layout.rightMargin: Ui.Theme.metrics["SPACE_ROW"]
+                                        spacing: Ui.Theme.metrics["SPACE_CONTENT"]
+
+                                        Ui.Label {
+                                            objectName: "EditorStatusCursorPos"
+                                            text: root.caretStatus
+                                            inkRole: "secondaryText"
+                                        }
+
+                                        Ui.Label {
+                                            objectName: "EditorStatusFileType"
+                                            text: "C++"
+                                            inkRole: "secondaryText"
+                                        }
+
+                                        Ui.Label {
+                                            objectName: "EditorStatusSaveStatus"
+                                            text: root.model ? root.model.saveStatus : ""
+                                            inkRole: "secondaryText"
+                                        }
+
+                                        Item {
+                                            Layout.fillWidth: true
+                                        }
+
+                                        Ui.Label {
+                                            objectName: "EditorStatusClangd"
+                                            text: editorView.bridge.languageState !== ""
+                                                  ? "clangd: " + editorView.bridge.languageState
+                                                  : "clangd"
+                                            inkRole: "secondaryText"
                                         }
                                     }
                                 }
@@ -676,6 +608,176 @@ FocusScope {
                             Item {
                                 Layout.fillHeight: true
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Separate console card: outside both pages, so switching pages
+        // preserves its visibility, content, scroll and height --------------
+        second: Rectangle {
+            id: consoleCard
+            objectName: "ProcessingConsoleContainer"
+            color: Ui.Theme.colors.surface
+            radius: Ui.Theme.metrics["CONTROL_RADIUS"]
+            border.width: Ui.Theme.metrics["CONTROL_BORDER_WIDTH"]
+            border.color: Ui.Theme.colors.border
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: consoleCard.border.width
+                spacing: 0
+
+                Rectangle {
+                    id: consoleHeader
+                    objectName: "ProcessingConsoleHeader"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: Math.max(28, Ui.Theme.metrics["CONTROL_HEIGHT"] + 2 * Ui.Theme.metrics["SPACE_TIGHT"])
+                    color: Ui.Theme.colors.hover
+                    topLeftRadius: Math.max(0, consoleCard.radius - consoleCard.border.width)
+                    topRightRadius: Math.max(0, consoleCard.radius - consoleCard.border.width)
+                    bottomLeftRadius: 0
+                    bottomRightRadius: 0
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: Ui.Theme.metrics["SPACE_CONTENT"]
+                        anchors.rightMargin: Ui.Theme.metrics["LAYOUT_COMPACT_INSET"]
+                        spacing: Ui.Theme.metrics["SPACE_TIGHT"]
+
+                        Ui.Label {
+                            objectName: "ProcessingConsoleTitle"
+                            text: qsTr("Console Logs")
+                            sizeRole: "caption"
+                            font.weight: Ui.Theme.fonts["WEIGHT_WIDGET_BOLD"]
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+
+                        Controls.AbstractButton {
+                            id: clearButton
+                            objectName: "ProcessingConsoleClear"
+                            Layout.alignment: Qt.AlignVCenter
+                            text: qsTr("Clear")
+                            enabled: root.model && root.model.console ? root.model.console.count > 0 : false
+                            Accessible.name: qsTr("Clear console logs")
+                            Controls.ToolTip.text: qsTr("Clear console logs")
+                            Controls.ToolTip.delay: Ui.ToolTipStyle.defaultDelay
+                            Controls.ToolTip.visible: hovered
+                            Controls.ToolTip.onVisibleChanged: if (Controls.ToolTip.visible) Ui.ToolTipStyle.apply(Controls.ToolTip.toolTip)
+                            leftPadding: Ui.Theme.metrics["SPACE_TIGHT"]
+                            rightPadding: Ui.Theme.metrics["SPACE_TIGHT"]
+                            topPadding: 2
+                            bottomPadding: 2
+                            onClicked: if (root.model) root.model.clearConsole()
+
+                            contentItem: Text {
+                                text: clearButton.text
+                                color: !clearButton.enabled ? Ui.Theme.colors.disabledText
+                                    : (clearButton.hovered || clearButton.down) ? Ui.Theme.colors.text
+                                    : Ui.Theme.colors.secondaryText
+                                font.family: Ui.Theme.fonts.family
+                                font.pixelSize: Ui.Theme.fonts["FONT_CAPTION"]
+                                font.weight: Ui.Theme.fonts["WEIGHT_EMPHASIS"]
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+
+                            background: Rectangle {
+                                color: "transparent"
+                                radius: Ui.Theme.metrics["COMPACT_ACTION_RADIUS"]
+                                border.width: Ui.Theme.metrics["CONTROL_BORDER_WIDTH"]
+                                border.color: (clearButton.visualFocus && clearButton.enabled)
+                                                ? Ui.Theme.colors.focusBorder : "transparent"
+                            }
+                        }
+
+                        Ui.GlyphButton {
+                            objectName: "ProcessingConsoleClose"
+                            glyph: "close"
+                            density: "compact"
+                            tooltip: qsTr("Close panel")
+                            Accessible.name: qsTr("Close console panel")
+                            Layout.alignment: Qt.AlignVCenter
+                            onClicked: root.splitFraction = 1.0
+                        }
+                    }
+                }
+
+                Ui.Separator {
+                    objectName: "ProcessingConsoleHeaderSeparator"
+                    Layout.fillWidth: true
+                    lineRole: "border"
+                    orientation: Qt.Horizontal
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.minimumHeight: 0
+
+                    ListView {
+                        id: consoleView
+                        objectName: "ProcessingConsoleLog"
+                        anchors.fill: parent
+                        topMargin: Ui.Theme.metrics["SPACE_ROW"]
+                        bottomMargin: Ui.Theme.metrics["SPACE_ROW"]
+                        spacing: Ui.Theme.metrics["LAYOUT_TEXT_SPACING"]
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        model: root.model ? root.model.console : null
+                        Controls.ScrollBar.vertical: Ui.VerticalScrollBar {}
+                        onCountChanged: positionViewAtEnd()
+
+                        delegate: Item {
+                            id: consoleRow
+                            objectName: "consoleRow"
+                            required property string text
+                            required property string style
+                            required property int line
+                            required property int index
+                            property string rowStyle: style
+                            property int rowLine: line
+                            readonly property string rowFontFamily: consoleRowText.font.family
+                            width: consoleView.width
+                            height: consoleRowText.implicitHeight
+
+                            Text {
+                                id: consoleRowText
+                                objectName: "consoleRowText"
+                                x: Ui.Theme.metrics["SPACE_CONTENT"]
+                                width: Math.max(0, parent.width - 2 * Ui.Theme.metrics["SPACE_CONTENT"]
+                                    - (consoleView.Controls.ScrollBar.vertical
+                                       && consoleView.Controls.ScrollBar.vertical.visible
+                                       ? Ui.Theme.metrics["SPACE_ROW"] : 0))
+                                text: consoleRow.text
+                                color: root.consoleColor(consoleRow.style)
+                                font.family: Ui.Theme.fonts.FONT_MONO
+                                font.pixelSize: Ui.Theme.fonts["FONT_CAPTION"]
+                                elide: Text.ElideNone
+                                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                onDoubleClicked: {
+                                    if (root.model && root.model.revealConsoleLine(consoleRow.index)) {
+                                        root.currentPage = "code"
+                                        editorView.textEdit.forceActiveFocus()
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Connections {
+                        target: root.model ? root.model.console : null
+                        function onCountChanged() {
+                            consoleView.positionViewAtEnd()
                         }
                     }
                 }
