@@ -699,16 +699,20 @@ private slots:
         const QVariantMap metrics = theme->property("metrics").toMap();
         const double contentToken = metrics.value(QStringLiteral("SPACE_CONTENT")).toDouble();
         const double tightToken = metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble();
+        const double rowToken = metrics.value(QStringLiteral("SPACE_ROW")).toDouble();
         QCOMPARE(contentToken, 12.0);
         QCOMPARE(tightToken, 4.0);
+        QCOMPARE(rowToken, 8.0);
 
         // The code editor reserves its gutter before any overflow: the
-        // reserved width is the SPACE_CONTENT scrollBarGutter, applied as
+        // reserved width is SPACE_CONTENT + SPACE_TIGHT (16 DIP = the
+        // 12 DIP scrollbar track plus a 4 DIP breathing gap), applied as
         // the TextEdit rightPadding, and the bar starts hidden.
-        QCOMPARE(v.codeEditor->property("scrollBarGutter").toDouble(), contentToken);
+        QCOMPARE(v.codeEditor->property("scrollBarGutter").toDouble(),
+                 contentToken + tightToken);
         const double rightPaddingBefore = v.edit->property("rightPadding").toDouble();
         QVERIFY2(rightPaddingBefore > 0, "code editor must reserve a right gutter");
-        QCOMPARE(rightPaddingBefore, contentToken);
+        QCOMPARE(rightPaddingBefore, contentToken + tightToken);
         v.setSource("short\n");
         QCoreApplication::processEvents();
         QTest::qWait(100);
@@ -716,15 +720,17 @@ private slots:
         QVERIFY(codeScrollBar->property("size").toDouble() >= 1.0);
         QCOMPARE(v.edit->property("rightPadding").toDouble(), rightPaddingBefore);
 
-        // The console viewport is inset SPACE_TIGHT from its container top
-        // and bottom on top of the Flickable content margins, and a single
-        // log line needs no scrollbar.
-        QCOMPARE(consoleList->property("topMargin").toDouble(), tightToken);
-        QCOMPARE(consoleList->property("bottomMargin").toDouble(), tightToken);
-        QCOMPARE(consoleList->y(), tightToken);
+        // The console viewport fills its pane flush (like the code
+        // editor's Flickable) and keeps its text inset through the
+        // Flickable content margins alone (SPACE_ROW top and bottom),
+        // so neither scrollbar gains an anchor inset and a single log
+        // line needs no scrollbar.
+        QCOMPARE(consoleList->property("topMargin").toDouble(), rowToken);
+        QCOMPARE(consoleList->property("bottomMargin").toDouble(), rowToken);
+        QCOMPARE(consoleList->y(), 0.0);
         QVERIFY(consoleList->parentItem());
         QCOMPARE(consoleList->parentItem()->height() - (consoleList->y() + consoleList->height()),
-                 tightToken);
+                 0.0);
         v.model->console()->append(std::vector<ScriptConsoleModel::Line>{
             {QStringLiteral("first log line"), QStringLiteral("normal"), 0, ""}});
         QCoreApplication::processEvents();
@@ -790,6 +796,42 @@ private slots:
         QQuickItem* flick = v.codeEditor->property("flickable").value<QQuickItem*>();
         QVERIFY(flick);
         QTRY_VERIFY(flick->property("contentY").toDouble() > 0);
+
+        // Both vertical scrollbars share the exact same 4 DIP top/bottom
+        // padding and 4 DIP right padding from their pane edges (the
+        // Flickable content margins inset the text, not the bars): with
+        // both bars visible, their tracks start and end 4 DIP inside the
+        // code Flickable and the console ListView respectively, at the
+        // top and at the bottom, on a 12 DIP track (2 + 6 DIP thumb + 4).
+        QCOMPARE(codeScrollBar->property("implicitWidth").toDouble(), 12.0);
+        QCOMPARE(consoleScrollBar->property("implicitWidth").toDouble(), 12.0);
+        QCOMPARE(codeScrollBar->property("leftPadding").toDouble(), 2.0);
+        QCOMPARE(codeScrollBar->property("rightPadding").toDouble(), 4.0);
+        QCOMPARE(consoleScrollBar->property("rightPadding").toDouble(),
+                 codeScrollBar->property("rightPadding").toDouble());
+        QCOMPARE(codeScrollBar->property("topPadding").toDouble(), 4.0);
+        QCOMPARE(codeScrollBar->property("bottomPadding").toDouble(), 4.0);
+        QCOMPARE(consoleScrollBar->property("topPadding").toDouble(),
+                 codeScrollBar->property("topPadding").toDouble());
+        QCOMPARE(consoleScrollBar->property("bottomPadding").toDouble(),
+                 codeScrollBar->property("bottomPadding").toDouble());
+        const QPointF codeBarInPane = codeScrollBar->mapToItem(flick, QPointF(0, 0));
+        const QPointF consoleBarInPane =
+            consoleScrollBar->mapToItem(consoleList, QPointF(0, 0));
+        QCOMPARE(codeBarInPane.y() + codeScrollBar->property("topPadding").toDouble(), 4.0);
+        QCOMPARE(consoleBarInPane.y() + consoleScrollBar->property("topPadding").toDouble(),
+                 4.0);
+        QCOMPARE(flick->height() - (codeBarInPane.y() + codeScrollBar->height())
+                     + codeScrollBar->property("bottomPadding").toDouble(),
+                 4.0);
+        QCOMPARE(consoleList->height() - (consoleBarInPane.y() + consoleScrollBar->height())
+                     + consoleScrollBar->property("bottomPadding").toDouble(),
+                 4.0);
+        // Both bars sit flush with their pane's right edge, so the thumb
+        // keeps the same 4 DIP clearance from the right border as from
+        // the top and bottom edges.
+        QCOMPARE(codeBarInPane.x() + codeScrollBar->width(), flick->width());
+        QCOMPARE(consoleBarInPane.x() + consoleScrollBar->width(), consoleList->width());
 
         // Sentinel backdrop: both cards' four outer corners stay on the
         // backdrop with both scrollbars visible (the editor's at maximum

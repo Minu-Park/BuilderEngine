@@ -402,18 +402,23 @@ The code surface is a QML `TextEdit` that projects one native
 - The code surface carries the shared `Ui.VerticalScrollBar` as the
   Flickable's vertical scrollbar (`codeEditorVerticalScrollBar`, also exposed
   as `verticalScrollBar`), and reserves a constant right gutter up front
-  (`scrollBarGutter`, the `SPACE_CONTENT` token, applied as the `TextEdit`
-  `rightPadding`) whether the bar is shown or hidden, so entering overflow
-  never rewraps text or shifts layout. `CodeDocumentBridge.viewportWidth`
-  already subtracts both paddings, so the gutter's wrapped continuation
-  lines, the decorations' full-width rows and the `TextEdit` wrap width
-  stay synchronized. The console in `ScriptEditorView` follows the same
-  fixed-gutter invariant: its rows reserve the scrollbar track constant
-  (a `SPACE_CONTENT` right inset plus the bar's width) instead of toggling
-  width on scrollbar visibility, and the console `ListView` viewport is
-  inset `SPACE_TIGHT` from the header separator and the card's bottom edge
-  (on top of its Flickable content margins) so clipped lines and the
-  scrollbar thumb never touch the console card's rounded corners.
+  (`scrollBarGutter`, `SPACE_CONTENT` + `SPACE_TIGHT` = 16 DIP: the
+  12 DIP scrollbar track plus a 4 DIP breathing gap from the text,
+  applied as the `TextEdit` `rightPadding`) whether the bar is shown or
+  hidden, so entering overflow never rewraps text or shifts layout.
+  `CodeDocumentBridge.viewportWidth` already subtracts both paddings, so
+  the gutter's wrapped continuation lines, the decorations' full-width
+  rows and the `TextEdit` wrap width stay synchronized. The console in
+  `ScriptEditorView` follows the same fixed-gutter invariant: its rows
+  reserve the scrollbar track constant (a `SPACE_CONTENT` right inset
+  plus the bar's width) instead of toggling width on scrollbar
+  visibility, and the console `ListView` viewport fills its pane flush
+  (like the code editor's Flickable) so both `Ui.VerticalScrollBar`s
+  share the same 4 DIP top/bottom padding from their pane edges and the
+  same 4 DIP right padding; its `SPACE_ROW` Flickable content margins
+  keep the 8 DIP text inset, and the scrollbar's own bottom padding
+  plus the card border keep the thumb clear of the console card's
+  rounded corners.
 - The host mount gives Tab and Backtab to the QML focus item first
   (`QQuickWidget`, editor-first Tab routing): because `QQuickWidget`
   consumes Tab/Backtab in `QWidget::event` for focus traversal instead of

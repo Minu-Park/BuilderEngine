@@ -723,17 +723,19 @@ FocusScope {
                     ListView {
                         id: consoleView
                         objectName: "ProcessingConsoleLog"
-                        // Inset the viewport itself SPACE_TIGHT from the
-                        // header separator above and the card's bottom edge
-                        // below, on top of the Flickable content margins:
-                        // clipped scrolled lines and the scrollbar thumb can
-                        // then never touch the separator or the card's 8 DIP
-                        // bottom rounded corners.
+                        // Flush with its pane (like the code editor's
+                        // Flickable) so this scrollbar shares the code
+                        // editor scrollbar's 4 DIP top/bottom padding
+                        // from Ui.VerticalScrollBar instead of gaining
+                        // SPACE_TIGHT on top of it. The Flickable content
+                        // margins (SPACE_ROW, 8 DIP) keep the same text
+                        // inset the former 4+4 DIP split produced, and
+                        // the scrollbar's own 4 DIP bottom padding plus
+                        // the card border keep its thumb clear of the
+                        // card's rounded bottom corners.
                         anchors.fill: parent
-                        anchors.topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-                        anchors.bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-                        topMargin: Ui.Theme.metrics["SPACE_TIGHT"]
-                        bottomMargin: Ui.Theme.metrics["SPACE_TIGHT"]
+                        topMargin: Ui.Theme.metrics["SPACE_ROW"]
+                        bottomMargin: Ui.Theme.metrics["SPACE_ROW"]
                         spacing: Ui.Theme.metrics["LAYOUT_TEXT_SPACING"]
                         clip: true
                         boundsBehavior: Flickable.StopAtBounds

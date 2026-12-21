@@ -28,13 +28,15 @@ FocusScope {
     property alias hoverTooltip: hoverTooltip
     property alias verticalScrollBar: editorScrollBar
     // Constant right gutter reserved for the vertical scrollbar whether it
-    // is shown or hidden: SPACE_CONTENT (12 DIP = the 10 DIP scrollbar
-    // track plus 2 DIP of breathing space from the text). Reserving it up
-    // front means entering overflow never rewraps text or shifts layout.
-    // CodeDocumentBridge.viewportWidth already subtracts edit.rightPadding,
-    // so the gutter's wrapped continuation lines, the decorations' rows
-    // and the TextEdit wrap width stay synchronized with this gutter.
+    // is shown or hidden: SPACE_CONTENT + SPACE_TIGHT (16 DIP = the 12 DIP
+    // scrollbar track plus 4 DIP of breathing gap from the text). Reserving
+    // it up front means entering overflow never rewraps text or shifts
+    // layout. CodeDocumentBridge.viewportWidth already subtracts
+    // edit.rightPadding, so the gutter's wrapped continuation lines, the
+    // decorations' rows and the TextEdit wrap width stay synchronized
+    // with this gutter.
     readonly property real scrollBarGutter: Ui.Theme.metrics["SPACE_CONTENT"]
+        + Ui.Theme.metrics["SPACE_TIGHT"]
     // Exposed read-only presentation handles for theme-authority tests.
     property alias background: backgroundRect
     readonly property var theme: Ui.Theme
