@@ -785,7 +785,8 @@ private slots:
                  editorFrame->property("radius").toDouble());
         QCOMPARE(consolePane->property("color").value<QColor>(),
                  editorFrame->property("color").value<QColor>());
-        // Console chrome: hover-tinted header, title, rule, Clear and Close.
+        // Console chrome: transparent header inheriting the card surface,
+        // title, rule, Clear and Close.
         QQuickItem* consoleHeader = findItem(v.root, "ProcessingConsoleHeader");
         QQuickItem* consoleTitle = findItem(v.root, "ProcessingConsoleTitle");
         QQuickItem* consoleSeparator = findItem(v.root, "ProcessingConsoleHeaderSeparator");
@@ -802,7 +803,7 @@ private slots:
                     + 2 * metrics.value(QStringLiteral("SPACE_TIGHT")).toDouble());
             QCOMPARE(consoleHeader->height(), expectedHeader);
             QCOMPARE(consoleHeader->property("color").value<QColor>(),
-                     Playground::UI::themePalette().value(QStringLiteral("hover")));
+                     QColor(Qt::transparent));
             const double borderWidth = metrics.value(QStringLiteral("CONTROL_BORDER_WIDTH")).toDouble();
             QCOMPARE(consoleHeader->width(), consolePane->width() - 2 * borderWidth);
             const QPointF separatorInCard = consoleSeparator->mapToItem(consolePane, QPointF(0, 0));
@@ -1012,18 +1013,27 @@ private slots:
     }
 
     void themeChangeUpdatesViewAndSlider() {
-        // The script editor surface follows a live palette change.
+        // Both white cards follow a live surface change; the console header
+        // stays transparent and inherits the console card surface.
         ViewHandle v;
         QVERIFY2(v.load(), "ScriptEditorView failed to load");
         QQuickItem* frame = findItem(v.root, "ProcessingEditorSurface");
-        QVERIFY(frame);
+        QQuickItem* consoleCard = findItem(v.root, "ProcessingConsoleContainer");
+        QQuickItem* consoleHeader = findItem(v.root, "ProcessingConsoleHeader");
+        QVERIFY(frame && consoleCard && consoleHeader);
         const QColor factorySurface = Playground::UI::themePalette().value(QStringLiteral("surface"));
         QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
         const QColor patchedSurface(QStringLiteral("#123456"));
         QVERIFY(Playground::UI::setThemePalette({{QStringLiteral("surface"), patchedSurface}}));
         QTRY_COMPARE(frame->property("color").value<QColor>(), patchedSurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), patchedSurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
         Playground::UI::resetThemePalette();
         QTRY_COMPARE(frame->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleCard->property("color").value<QColor>(), factorySurface);
+        QTRY_COMPARE(consoleHeader->property("color").value<QColor>(), QColor(Qt::transparent));
 
         // The parameter slider follows live track/fill/handle role changes.
         QQuickView sliderView;

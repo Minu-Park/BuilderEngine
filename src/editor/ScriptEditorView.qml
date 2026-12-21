@@ -634,7 +634,7 @@ FocusScope {
                     objectName: "ProcessingConsoleHeader"
                     Layout.fillWidth: true
                     Layout.preferredHeight: Math.max(28, Ui.Theme.metrics["CONTROL_HEIGHT"] + 2 * Ui.Theme.metrics["SPACE_TIGHT"])
-                    color: Ui.Theme.colors.hover
+                    color: "transparent"
                     topLeftRadius: Math.max(0, consoleCard.radius - consoleCard.border.width)
                     topRightRadius: Math.max(0, consoleCard.radius - consoleCard.border.width)
                     bottomLeftRadius: 0
