@@ -207,8 +207,9 @@ calling worker thread and returns exactly one `BuildResult` carrying the
 request id and document version and `configurationId(environment)`.
 `Succeeded` requires exit 0 with an existing artifact (its path is then the
 only `artifactPathUtf8`); compiler errors or a crash are `Failed`,
-cancellation and timeout map to `Cancelled` and `TimedOut`, and environment
-validation, planning or compiler-start failures are
+cancellation and timeout map to `Cancelled` and `TimedOut`. A request
+already cancelled at admission returns without touching its scratch directory.
+Environment validation, planning or compiler-start failures are
 `ToolchainUnavailable` with the reason in `logUtf8`. Mapped compiler
 diagnostics become `contracts::Diagnostic` byte ranges over the request
 source: the range starts at the reported line/column and covers the
