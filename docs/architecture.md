@@ -85,6 +85,16 @@ version-suffix wildcard. A header-only entry (`libraries` empty) may leave
 `libraryDir` (and `runtimeDir` on Windows) empty; a configured directory
 must still exist. Registry changes are reported through
 `LibraryRegistry::setChangeHandler` and counted by `LibraryRegistry::revision()`.
+On Windows, detection records an incomplete clang-cl toolchain in
+`BuildEnvironment::toolchainError`, composed from the real `ToolPaths`
+(including any app-local `windowsSdk` and the `toolchainInstallHint`);
+`validationError()` returns it verbatim after the compiler-path checks and
+before library validation, without re-running detection. A hand-assembled
+clang-cl environment with no system include directories and no recorded
+error keeps the fixed generic message. `toolchainError` is not part of
+`environmentFingerprint`: an environment carrying it is never compiled, and
+installing the missing component changes the detected include and library
+directories, so the fingerprint changes with the repair.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
