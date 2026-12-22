@@ -531,7 +531,15 @@ void buildLogGoldens() {
         {"mapped", &mapped}, {"unknown", &unknown}, {"raw", &raw},
     };
     for (const char* logName : {"clang", "msvc"}) {
-        const std::string log = readFile(testDir() + "/fixtures/logs/" + logName + ".log");
+        const std::string lfLog = readFile(testDir() + "/fixtures/logs/" + logName + ".log");
+        CHECK(lfLog.find('\r') == std::string::npos);
+        // Compilers on Windows end lines in CRLF; the mapped log is the same.
+        std::string crlfLog;
+        for (const char c : lfLog) {
+            if (c == '\n') crlfLog += '\r';
+            crlfLog += c;
+        }
+        for (const std::string& log : {lfLog, crlfLog})
         for (const auto& mode : modes) {
             const MappedLog mappedLog = mapBuildLog(log, kUnifiedSourceFileName,
                                                     generated.userScriptStartLine, *mode.second);
