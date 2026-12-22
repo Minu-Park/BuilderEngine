@@ -1463,9 +1463,8 @@ void nonParameterLinesStayLive() {
     CHECK(text.find("int mask = static_cast<int>((paramCount > 0) ? params[0] : 255);") != std::string::npos);
     CHECK(countOccurrences(text, "int mask =") == 2);
 
-    // A parameter-shaped line inside a block comment is still parsed as a
-    // parameter (the parser is line-based), its line stays inside the block
-    // comment, and the generated declaration stands as before.
+    // A parameter-shaped line inside a block comment is commented-out text:
+    // no parameter, no generated declaration, and the line is left as written.
     const std::string blockedScript =
         "/*\n"
         "int blocked = 3; // @interactive\n"
@@ -1473,10 +1472,10 @@ void nonParameterLinesStayLive() {
         "auto img = get().image();\n"
         "if (img.isValid()) show(img);\n";
     const std::vector<Parameter> blockedParams = parseParameters(blockedScript);
-    CHECK(blockedParams.size() == 1);
+    CHECK(blockedParams.empty());
     const std::string blockedText = generateUnifiedSource(blockedScript, blockedParams).text;
-    CHECK(blockedText.find("// [interactive parameter] int blocked = 3; // @interactive") != std::string::npos);
-    CHECK(blockedText.find("int blocked = static_cast<int>((paramCount > 0) ? params[0] : 3);") != std::string::npos);
+    CHECK(blockedText.find("[interactive parameter]") == std::string::npos);
+    CHECK(countOccurrences(blockedText, "int blocked =") == 1);
 
     // A caller-supplied parameter with sourceLine == -1 still gets its
     // declaration, and no script line is commented out for it.
@@ -1671,6 +1670,18 @@ void parameterIssues() {
     // Inside block comments (single- and multi-line) the marker is text.
     expectNoIssue("/* int gain = other; // @interactive */\n", 0);
     expectNoIssue("/*\nint gain = other; // @interactive\n*/\n", 1);
+    // ... and a commented-out valid declaration is not a parameter either.
+    {
+        const std::string commented =
+            "/*\nint gain = 5; // @interactive\n*/\nint gain = 7; // @interactive\n";
+        const std::vector<Parameter> live = parseParameters(commented);
+        CHECK(live.size() == 1U);
+        CHECK(live.size() == 1U && live[0].sourceLine == 3 && live[0].defaultValue == 7.0);
+        CHECK(findParameterIssues(commented).empty());
+    }
+    CHECK(parseParameters("int a = 1; /* open\n*/\nint b = 2; // @interactive\n").size() == 1U);
+    CHECK(parseParameters("// /* not a block\nint b = 2; // @interactive\n").size() == 1U);
+    CHECK(parseParameters("auto s = \"/*\";\nint b = 2; // @interactive\n").size() == 1U);
     expectIssue("/* note */ int gain = other; // @interactive\n", 0, "single literal");
     expectNoIssue("/* note */ // @interactive\n", 0);
 

@@ -271,7 +271,7 @@ and `buildScript` turns each issue into a `Warning` diagnostic with source
 succeeding and failing builds alike, bounded by `maxLogBytes` and without
 changing the build status. A line that is only a comment, lies inside a
 block comment, or carries the marker inside a string literal is not an
-issue.
+issue, and a declaration inside a block comment is not a parameter.
 
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns

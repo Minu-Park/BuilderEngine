@@ -862,10 +862,13 @@ struct Classification {
     std::string message;
 };
 
-Classification classifyLine(std::string_view line, int lineIndex, const LineLayout& layout,
+Classification classifyLine(std::string_view line, int lineIndex, bool startsCommented,
+                            const LineLayout& layout,
                             const std::vector<engine::TokenSpan>& spans) {
     Classification result;
-    if (line.find('@') != std::string_view::npos
+    // A declaration matches from the start of its line, so on a line that
+    // begins inside a block comment it is commented-out text, not code.
+    if (!startsCommented && line.find('@') != std::string_view::npos
         && tryBuildParameter(line, lineIndex, result.parameter)) {
         result.kind = Classification::Kind::ParameterKind;
         return result;
@@ -885,13 +888,14 @@ std::vector<Classification> classifySource(std::string_view source) {
     }
     const engine::EditingDialect dialect;
     std::vector<engine::TokenSpan> spans;
-    bool inBlockComment = false;
+    bool inBlockComment = false;  // state at the start of the line
     for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex) {
         const std::string_view line = lines[static_cast<std::size_t>(lineIndex)];
         spans.clear();
-        inBlockComment = engine::tokenizeLineText(line, inBlockComment, dialect, spans);
+        const bool startsCommented = inBlockComment;
+        inBlockComment = engine::tokenizeLineText(line, startsCommented, dialect, spans);
         results[static_cast<std::size_t>(lineIndex)] =
-            classifyLine(line, lineIndex, analyzeLineLayout(line, spans), spans);
+            classifyLine(line, lineIndex, startsCommented, analyzeLineLayout(line, spans), spans);
     }
     return results;
 }
