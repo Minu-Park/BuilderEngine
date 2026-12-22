@@ -1,13 +1,4 @@
-#include "script/wrapper_codegen.hpp"
-
-#include <string>
-
-namespace builder::script::codegen {
-
-void emitFrameAndOutputs(std::string& out) {
-    // A Frame owns every logical image resource of the current revision. The first
-    // resource is stored inline so the one-image get() path allocates no vector storage.
-    out += R"GEN(class Frame {
+class Frame {
 public:
     struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
     Frame()=default;
@@ -78,8 +69,7 @@ public:
         _extraImages.clear();
         return _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,std::move(snapshot)});
     }
-)GEN";
-    out += R"GEN(    const char* rangeId() const { return _rangeId.c_str(); } const char* rangeName() const { return _rangeName.c_str(); } const char* rangeGroupId() const { return _rangeGroup.c_str(); }
+    const char* rangeId() const { return _rangeId.c_str(); } const char* rangeName() const { return _rangeName.c_str(); } const char* rangeGroupId() const { return _rangeGroup.c_str(); }
     const char* pointCloudId() const { return _pointId.c_str(); } const char* pointCloudName() const { return _pointName.c_str(); } const char* pointCloudGroupId() const { return _pointGroup.c_str(); }
     const Range& range() const { return _range; }
     Range& mutableRange() { return _range; }
@@ -126,21 +116,18 @@ private:
     Range _range;
     PointCloud _pointCloud;
 };
-)GEN";
-
-    // Setup helper APIs
-    out += "static const unsigned char* _imgData = nullptr;\n";
-    out += "static int _width = 0;\n";
-    out += "static int _height = 0;\n";
-    out += "static int _channels = 0;\n";
-    out += "static int _step = 0;\n";
-    out += "static ImagePixelFormat _pixelFormat = ImagePixelFormat::Unknown;\n";
-    out += "static int _bitsPerPixel = 0;\n";
-    out += "static int _sourceFormat = 0;\n";
-    out += "static DynamicFilterRangeView _rangeView;\n";
-    out += "static DynamicFilterPointCloudView _pointCloudView;\n";
-    out += "static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;\n";
-    out += R"GEN(class DynamicFilterInvocationScope {
+static const unsigned char* _imgData = nullptr;
+static int _width = 0;
+static int _height = 0;
+static int _channels = 0;
+static int _step = 0;
+static ImagePixelFormat _pixelFormat = ImagePixelFormat::Unknown;
+static int _bitsPerPixel = 0;
+static int _sourceFormat = 0;
+static DynamicFilterRangeView _rangeView;
+static DynamicFilterPointCloudView _pointCloudView;
+static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;
+class DynamicFilterInvocationScope {
 public:
     DynamicFilterInvocationScope(const unsigned char* imgData,std::int32_t width,std::int32_t height,std::int32_t channels,std::int32_t step,
                                  std::int32_t pixelFormat,std::int32_t bitsPerPixel,std::int32_t sourceFormat,
@@ -183,9 +170,7 @@ public:
     DynamicFilterInvocationScope& operator=(DynamicFilterInvocationScope&&) = delete;
 };
 
-)GEN";
-
-    out += R"GEN(Frame get() {
+Frame get() {
     const std::uint64_t epoch = _dynamicFilterCurrentEpoch();
     Frame result(nullptr,0,0,0,0,ImagePixelFormat::Unknown,0,0,&_rangeView,&_pointCloudView,epoch);
     if (_inputImageCount > 0) {
@@ -303,12 +288,8 @@ void show(const Frame& value) { publishFrame(value,_dynamicFilterAnonymousDestin
 void show(const Frame& value,const char* name) { publishFrame(value,_dynamicFilterNamedDestination(2U,name)); }
 void showWindow(const Frame& value,const char* name) { publishFrame(value,_dynamicFilterNamedDestination(3U,name)); }
 
-)GEN";
+} // namespace
 
-    out += "} // namespace\n\n";
-    out += "#define cout _dynamicFilterCout\n";
-    out += "#define cerr _dynamicFilterCerr\n";
-    out += "#define endl DynamicFilterLogEndl{}\n\n";
-}
-
-} // namespace builder::script::codegen
+#define cout _dynamicFilterCout
+#define cerr _dynamicFilterCerr
+#define endl DynamicFilterLogEndl{}

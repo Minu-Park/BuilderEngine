@@ -1,16 +1,33 @@
 #pragma once
 
-// Generated-source fragments for the script wrapper. These append
-// consecutive segments of the generated source in ABI order; they do not
-// flush or touch source maps. The unified source generator owns user-line
-// placement.
+// The C++ library text of the generated script source. It is written as
+// ordinary headers in src/engine/script/wrapper/ and embedded at build time
+// (cmake/EmbedWrapperHeaders.cmake); the unified source generator appends
+// them in the order below and owns user-line placement.
+//
+// The headers are fragments of one translation unit: each one relies on the
+// ones before it, and they carry no include guard because the generated
+// source contains their text, not an #include. Their text is also what
+// clangd and the compiler see, so a line added to a header moves the
+// generated line numbers (see tests/script/golden/README.md).
 
-#include <string>
+#include <string_view>
 
-namespace builder::script::codegen {
+namespace builder::script::codegen::wrapper {
 
-void emitImageTypes(std::string& out);
-void emitGeometryTypes(std::string& out);
-void emitFrameAndOutputs(std::string& out);
+extern const std::string_view std_headers;
+extern const std::string_view log_callback;
+extern const std::string_view frame_views;
+extern const std::string_view checkpoint;
+extern const std::string_view log_stream;
+extern const std::string_view borrow;
+extern const std::string_view image;
+extern const std::string_view geometry;
+extern const std::string_view frame;
+// Only with @init/@release.
+extern const std::string_view lifecycle_task;
+// Inside the generated extern "C" block.
+extern const std::string_view exports;
+extern const std::string_view lifecycle_entry_points;
 
-} // namespace builder::script::codegen
+} // namespace builder::script::codegen::wrapper

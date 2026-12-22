@@ -1,14 +1,4 @@
-#include "script/wrapper_codegen.hpp"
-
-#include <string>
-
-namespace builder::script::codegen {
-
-void emitGeometryTypes(std::string& out) {
-    // Neutral organized range and point-cloud wrappers. Input views are borrowed for the
-    // active invocation; writable access detaches only the plane being written.
-    {
-        out += R"GEN(namespace {
+namespace {
 enum class LengthUnit { Mm = 0, Um = 1, Nm = 2 };
 static double lengthUnitToMillimeters(LengthUnit unit) { return unit == LengthUnit::Nm ? 1e-6 : (unit == LengthUnit::Um ? 1e-3 : 1.0); }
 struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); return static_cast<float>((static_cast<double>(value) * scale + offset) * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
@@ -85,8 +75,7 @@ public:
     }
     bool _dynamicFilterHasData() const { return _data != nullptr; }
     bool _dynamicFilterHasMask() const { return _mask != nullptr; }
-)GEN";
-        out += R"GEN(    RangeChannel _dynamicFilterCloneOwned() const {
+    RangeChannel _dynamicFilterCloneOwned() const {
         _dynamicFilterRequireValidBorrow();
         const auto count = _dynamicFilterCheckedSampleCount(_width, _height);
         std::shared_ptr<float[]> dataOwned;
@@ -191,8 +180,7 @@ private:
     double _scale = 1.0;
     double _offset = 0.0;
 };
-)GEN";
-        out += R"GEN(using ScalarChannel = RangeChannel;
+using ScalarChannel = RangeChannel;
 class PointCloud;
 class Range {
 public:
@@ -300,8 +288,7 @@ public:
         }
         return result;
     }
-)GEN";
-        out += R"GEN(    Range clone() const {
+    Range clone() const {
         _dynamicFilterRequireValidBorrow();
         Range result;
         result._z = _z._dynamicFilterCloneOwned();
@@ -390,8 +377,7 @@ private:
     bool _xValuesPresent = false;
     bool _yValuesPresent = false;
 };
-)GEN";
-        out += R"GEN(class PointCloud {
+class PointCloud {
 public:
     PointCloud() = default;
     PointCloud(const float* xyz, int count, const unsigned char* rgb = nullptr, int rgbByteCount = 0, int coordinateUnit = 0)
@@ -494,8 +480,7 @@ public:
         }
         return result;
     }
-)GEN";
-        out += R"GEN(    PointCloud clone() const {
+    PointCloud clone() const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return PointCloud{};
         auto xyz = _dynamicFilterPackXyz(_xyz, _count, _step);
@@ -556,8 +541,7 @@ public:
     int step() const { return _step; }
     int rgbByteCount() const { return _rgbByteCount; }
     int coordinateUnit() const { return _coordinateUnit; }
-)GEN";
-        out += R"GEN(private:
+private:
     friend class Range;
     static std::shared_ptr<float[]> _dynamicFilterPackXyz(const float* xyz, int count, int step) {
         if (!xyz || count <= 0 || step < static_cast<int>(sizeof(float) * 3U))
@@ -644,9 +628,3 @@ inline PointCloud Range::toPointCloud() const {
     const int rgbByteCount = rgb ? static_cast<int>(out * 3U) : 0;
     return PointCloud::_dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), pointCount, rgbByteCount, static_cast<int>(LengthUnit::Mm));
 }
-
-)GEN";
-    }
-}
-
-} // namespace builder::script::codegen

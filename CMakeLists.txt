@@ -87,6 +87,26 @@ if(MSVC)
     target_compile_options(builder_engine_document PRIVATE /utf-8)
 endif()
 
+# --- Script wrapper headers, embedded as string constants -------------------
+# In generated-source order; see src/engine/script/wrapper_codegen.hpp.
+set(BUILDER_ENGINE_WRAPPER_HEADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/script/wrapper)
+set(BUILDER_ENGINE_WRAPPER_HEADERS
+    std_headers log_callback frame_views checkpoint log_stream borrow
+    image geometry frame lifecycle_task exports lifecycle_entry_points)
+set(_be_wrapper_source ${CMAKE_CURRENT_BINARY_DIR}/generated/wrapper_headers.cpp)
+list(TRANSFORM BUILDER_ENGINE_WRAPPER_HEADERS
+    REPLACE "(.+)" "${BUILDER_ENGINE_WRAPPER_HEADER_DIR}/\\1.hpp" OUTPUT_VARIABLE _be_wrapper_files)
+string(REPLACE ";" "," _be_wrapper_names "${BUILDER_ENGINE_WRAPPER_HEADERS}")
+add_custom_command(OUTPUT ${_be_wrapper_source}
+    COMMAND ${CMAKE_COMMAND}
+        -DINPUT_DIR=${BUILDER_ENGINE_WRAPPER_HEADER_DIR}
+        -DHEADERS=${_be_wrapper_names}
+        -DOUTPUT=${_be_wrapper_source}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWrapperHeaders.cmake
+    DEPENDS ${_be_wrapper_files} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWrapperHeaders.cmake
+    COMMENT "Embedding the script wrapper headers"
+    VERBATIM)
+
 # --- Script language/build core: Qt-free (no Qt include path, no Qt link) ---
 add_library(builder_engine_script OBJECT
     src/engine/script/parameter_parser.cpp
@@ -97,9 +117,7 @@ add_library(builder_engine_script OBJECT
     src/engine/script/workspace.cpp
     src/engine/script/build_log.cpp
     src/engine/script/wrapper_codegen.cpp
-    src/engine/script/wrapper_image_codegen.cpp
-    src/engine/script/wrapper_geometry_codegen.cpp
-    src/engine/script/wrapper_frame_codegen.cpp)
+    ${_be_wrapper_source})
 target_include_directories(builder_engine_script PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
     $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>
