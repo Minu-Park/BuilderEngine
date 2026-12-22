@@ -4,5 +4,3 @@ tests/script/golden/help.none.txt whitespace=-blank-at-eol
 # rewrite their line endings (hosted Windows runners default to autocrlf).
 tests/script/fixtures/** -text
 tests/script/golden/** -text
-# One clang log line ends in CRLF on purpose: it covers CR trimming in the log mapper.
-tests/script/fixtures/logs/clang.log whitespace=cr-at-eol
