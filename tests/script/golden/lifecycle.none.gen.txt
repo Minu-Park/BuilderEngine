@@ -1,16 +1,16 @@
-userScriptStartLine=1526
+userScriptStartLine=1589
 sourceMap=13
-1592	4	0	-1
-1590	4	4	6
-25	0	0	-1
+1655	4	0	-1
+1653	4	4	6
+26	0	0	-1
 -1	-1	0	-1
-1596	4	0	-1
+1659	4	0	-1
 -1	-1	0	-1
-1604	12	0	-1
-1605	12	0	-1
-1606	12	0	-1
+1667	12	0	-1
+1668	12	0	-1
+1669	12	0	-1
 -1	-1	0	-1
-1617	4	0	-1
+1680	4	0	-1
 -1	-1	0	-1
 -1	-1	0	-1
 ---TEXT---
@@ -29,6 +29,7 @@ sourceMap=13
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <ostream>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -106,7 +107,18 @@ void checkpoint(const std::string& label) {
     checkpoint(label.c_str());
 }
 
-struct DynamicFilterLogEndl {};
+struct DynamicFilterLogEndl {
+    template <typename CharT, typename Traits>
+    std::basic_ostream<CharT, Traits>& operator()(std::basic_ostream<CharT, Traits>& stream) const {
+        stream.put(stream.widen('\n'));
+        stream.flush();
+        return stream;
+    }
+    template <typename CharT, typename Traits>
+    friend std::basic_ostream<CharT, Traits>& operator<<(std::basic_ostream<CharT, Traits>& stream, DynamicFilterLogEndl) {
+        return DynamicFilterLogEndl{}(stream);
+    }
+};
 class DynamicFilterLogStream {
 public:
     explicit DynamicFilterLogStream(bool isError) : _isError(isError) {}
@@ -332,9 +344,7 @@ public:
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
-            const auto total = _dynamicFilterStorageBytes(_width, _height, _step);
-            _storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
-            if (total > 0) std::memcpy(_storage.get(), source._data, total);
+            _storage = _dynamicFilterCopyReadableStorage(source._dynamicFilterOrigin, source._data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
             _data = _storage.get();
             _dynamicFilterWritableExposed = false;
         }
@@ -438,6 +448,12 @@ public:
         return *this;
     }
 
+    bool _dynamicFilterNeedsEmitSnapshot() const {
+        if (_dynamicFilterOrigin != _dynamicFilterStorageOrigin::ExternalBorrow || !_data
+            || _width <= 0 || _height <= 0 || _step <= 0) return false;
+        return _dynamicFilterBorrowedRowExtent(_width, _channels, _step, _pixelFormat, _bitsPerPixel) < static_cast<std::size_t>(_step);
+    }
+
     const unsigned char* data() const {
         _dynamicFilterRequireValidBorrow();
         return _data;
@@ -450,10 +466,7 @@ public:
             _dynamicFilterWritableExposed = true;
             return _storage.get();
         }
-        const auto total = _dynamicFilterStorageBytes(_width, _height, _step);
-        auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
-        if (total > 0) std::memcpy(storage.get(), _data, total);
-        _storage = std::move(storage);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;
@@ -557,9 +570,7 @@ public:
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return Image{};
         _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
-        const auto total = _dynamicFilterStorageBytes(_width, _height, _step);
-        auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
-        if (total > 0) std::memcpy(storage.get(), _data, total);
+        auto storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         Image result;
         result._dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         result._storage = std::move(storage);
@@ -591,6 +602,32 @@ public:
     }
 
 private:
+    static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+        if (step <= 0) return 0;
+        if (pixelFormat == ImagePixelFormat::Unknown && bitsPerPixel <= 0) return static_cast<std::size_t>(step);
+        std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bitsPerPixel);
+        const auto byFormatDefault = _dynamicFilterMinRowBytes(width, channels, pixelFormat, 0);
+        if (byFormatDefault > extent) extent = byFormatDefault;
+        const auto byChannels = width > 0 ? static_cast<std::size_t>(width) * static_cast<std::size_t>(channels > 0 ? channels : 1) : std::size_t{0};
+        if (byChannels > extent) extent = byChannels;
+        const auto stride = static_cast<std::size_t>(step);
+        return extent < stride ? extent : stride;
+    }
+    static std::shared_ptr<unsigned char[]> _dynamicFilterCopyReadableStorage(_dynamicFilterStorageOrigin origin, const unsigned char* data, int width, int height, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+        const auto total = _dynamicFilterStorageBytes(width, height, step);
+        auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
+        if (total == 0) return storage;
+        if (!data) { std::memset(storage.get(), 0, total); return storage; }
+        std::size_t copyBytes = total;
+        if (origin == _dynamicFilterStorageOrigin::ExternalBorrow) {
+            const auto extent = _dynamicFilterBorrowedRowExtent(width, channels, step, pixelFormat, bitsPerPixel);
+            const auto readable = static_cast<std::size_t>(height - 1) * static_cast<std::size_t>(step) + extent;
+            copyBytes = readable < total ? readable : total;
+        }
+        if (copyBytes > 0) std::memcpy(storage.get(), data, copyBytes);
+        if (copyBytes < total) std::memset(storage.get() + copyBytes, 0, total - copyBytes);
+        return storage;
+    }
     static std::size_t _dynamicFilterStorageBytes(int width, int height, int step) {
         if (width <= 0 || height <= 0 || step <= 0) throw std::runtime_error("Invalid image storage size");
         const auto strideBytes = static_cast<std::size_t>(step);
@@ -602,10 +639,7 @@ private:
     }
     void _dynamicFilterDetach() {
         if (_dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && _storage && _storage.use_count() == 1) return;
-        const auto total = _dynamicFilterStorageBytes(_width, _height, _step);
-        auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
-        if (total > 0 && _data) std::memcpy(storage.get(), _data, total);
-        _storage = std::move(storage);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;
@@ -717,6 +751,8 @@ public:
         _dynamicFilterRequireBorrow(_maskEpoch);
         return _mask;
     }
+    bool _dynamicFilterHasData() const { return _data != nullptr; }
+    bool _dynamicFilterHasMask() const { return _mask != nullptr; }
     RangeChannel _dynamicFilterCloneOwned() const {
         _dynamicFilterRequireValidBorrow();
         const auto count = _dynamicFilterCheckedSampleCount(_width, _height);
@@ -963,7 +999,17 @@ public:
         return result;
     }
     PointCloud toPointCloud() const;
-    bool isValid() const { return _z.isValid(); }
+    bool _dynamicFilterHasZChannel() const { return _z._dynamicFilterHasData() || _z._dynamicFilterHasMask(); }
+    bool isValid() const {
+        if (!_z.isValid() || _z.width() != _width || _z.height() != _height) return false;
+        const auto channelOk = [&](const RangeChannel& channel) {
+            const bool hasData = channel._dynamicFilterHasData();
+            if (!hasData && !channel._dynamicFilterHasMask()) return true;
+            if (channel.width() != _width || channel.height() != _height) return false;
+            return !hasData || channel.isValid();
+        };
+        return channelOk(_x) && channelOk(_y) && channelOk(_intensity) && channelOk(_confidence);
+    }
     int width() const { return _width; }
     int height() const { return _height; }
     RangeChannel& z() { return _z; }
@@ -1121,7 +1167,8 @@ public:
             rgb = _dynamicFilterAllocUninitialized<unsigned char>(static_cast<std::size_t>(_rgbByteCount));
             std::memcpy(rgb.get(), _rgb, static_cast<std::size_t>(_rgbByteCount));
         }
-        return _dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), _count, rgb ? _rgbByteCount : 0, _coordinateUnit);
+        const int clonedRgbByteCount = rgb ? _rgbByteCount : 0;
+        return _dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), _count, clonedRgbByteCount, _coordinateUnit);
     }
     bool isValid() const {
         return _xyz && _count > 0 && _step >= static_cast<int>(sizeof(float) * 3U) &&
@@ -1481,25 +1528,40 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
         heapImages.resize(static_cast<std::size_t>(count));
         images=heapImages.data();
     }
+    std::vector<Image> emitSnapshots;
     for (int index=0; index<count; ++index) {
         const auto* resource=frame._dynamicFilterResourceAt(index);
         const auto& image=resource->value;
-        images[index]={image.data(),image.width(),image.height(),image.channels(),image.step(),image.pixelFormatValue(),
-            image.bitsPerPixel(),image.sourceFormat(),image.bitAlignment(),
+        const Image* published=&image;
+        if (image._dynamicFilterNeedsEmitSnapshot()) {
+            emitSnapshots.push_back(image.clone());
+            published=&emitSnapshots.back();
+        }
+        // The view stores the allocation pointer, not the Image object, so a
+        // snapshot stays valid for the callback even if the vector grows.
+        images[index]={published->data(),published->width(),published->height(),published->channels(),published->step(),published->pixelFormatValue(),
+            published->bitsPerPixel(),published->sourceFormat(),published->bitAlignment(),
             resource->id.c_str(),resource->displayName.c_str(),resource->groupId.c_str(),resource->registeredResourceId.c_str(),
             resource->registration};
     }
     DynamicFilterFrameView view;
     if (count>0) { view.presentMask|=1U; view.images=images; view.imageCount=count; }
     if (frame.range().isValid()) { view.presentMask|=2U; view.range=_dynamicFilterRangeViewFor(frame.range(),frame.rangeId(),frame.rangeName(),frame.rangeGroupId()); }
+    else if (frame.range()._dynamicFilterHasZChannel()) { view.presentMask|=2U; }
     if (frame.pointCloud().isValid()) { view.presentMask|=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(frame.pointCloud(),frame.pointCloudId(),frame.pointCloudName(),frame.pointCloudGroupId()); }
     _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
     if (!_dynamicFilterFrameOutputCallback) return;
-    DynamicFilterImageResourceView imageView{value.data(),value.width(),value.height(),value.channels(),value.step(),
-        value.pixelFormatValue(),value.bitsPerPixel(),value.sourceFormat(),value.bitAlignment(),
+    Image snapshot;
+    const Image* published=&value;
+    if (value._dynamicFilterNeedsEmitSnapshot()) {
+        snapshot=value.clone();
+        published=&snapshot;
+    }
+    DynamicFilterImageResourceView imageView{published->data(),published->width(),published->height(),published->channels(),published->step(),
+        published->pixelFormatValue(),published->bitsPerPixel(),published->sourceFormat(),published->bitAlignment(),
         "image","Image","script.output",nullptr,0};
     DynamicFilterFrameView view;
     view.presentMask=1U;
@@ -1515,6 +1577,7 @@ static void _dynamicFilterEmitRange(const Range& value,const DynamicFilterOutput
     if (!_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
     if (value.isValid()) { view.presentMask=2U; view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output"); }
+    else if (value._dynamicFilterHasZChannel()) { view.presentMask=2U; }
     _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
 }
 void show(const Range& value) { _dynamicFilterEmitRange(value,_dynamicFilterAnonymousDestination()); }
@@ -1605,11 +1668,11 @@ static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
     int shared = static_cast<int>(10);
-#line 1527 "dynamic_filter.cpp"
+#line 1590 "dynamic_filter.cpp"
     // preamble declaration
     // [interactive parameter] int shared = 10; // @interactive
     // [hoisted] #include <array>
-#line 1531 "dynamic_filter.cpp"
+#line 1594 "dynamic_filter.cpp"
         int initLocal = shared;
     while (true) {
         co_await std::suspend_always{};
@@ -1617,7 +1680,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         shared = static_cast<int>((_dynamicFilterScriptParamCount > 0) ? _dynamicFilterScriptParams[0] : 10);
         try {
         [&]() {
-#line 1533 "dynamic_filter.cpp"
+#line 1596 "dynamic_filter.cpp"
             auto img = get().image();
             ++shared;
             show(img);
@@ -1630,7 +1693,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
             _dynamicFilterReportException("Script", "unknown exception type");
         }
     }
-#line 1537 "dynamic_filter.cpp"
+#line 1600 "dynamic_filter.cpp"
         // cleanup comment
     co_return;
 }

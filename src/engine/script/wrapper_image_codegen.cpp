@@ -190,7 +190,7 @@ class Image {
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
-            _storage = _dynamicFilterCopyReadableStorage(source._data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+            _storage = _dynamicFilterCopyReadableStorage(source._dynamicFilterOrigin, source._data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
             _data = _storage.get();
             _dynamicFilterWritableExposed = false;
         }
@@ -297,8 +297,7 @@ class Image {
     bool _dynamicFilterNeedsEmitSnapshot() const {
         if (_dynamicFilterOrigin != _dynamicFilterStorageOrigin::ExternalBorrow || !_data
             || _width <= 0 || _height <= 0 || _step <= 0) return false;
-        const auto minRowBytes = _dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel);
-        return static_cast<std::size_t>(_step) > minRowBytes;
+        return _dynamicFilterBorrowedRowExtent(_width, _channels, _step, _pixelFormat, _bitsPerPixel) < static_cast<std::size_t>(_step);
     }
 
 )GEN";
@@ -314,7 +313,7 @@ class Image {
             _dynamicFilterWritableExposed = true;
             return _storage.get();
         }
-        _storage = _dynamicFilterCopyReadableStorage(_data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;
@@ -419,7 +418,7 @@ class Image {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return Image{};
         _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
-        auto storage = _dynamicFilterCopyReadableStorage(_data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        auto storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         Image result;
         result._dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         result._storage = std::move(storage);
@@ -451,15 +450,28 @@ class Image {
     }
 
 private:
-    static std::shared_ptr<unsigned char[]> _dynamicFilterCopyReadableStorage(const unsigned char* data, int width, int height, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+    static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+        if (step <= 0) return 0;
+        if (pixelFormat == ImagePixelFormat::Unknown && bitsPerPixel <= 0) return static_cast<std::size_t>(step);
+        std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bitsPerPixel);
+        const auto byFormatDefault = _dynamicFilterMinRowBytes(width, channels, pixelFormat, 0);
+        if (byFormatDefault > extent) extent = byFormatDefault;
+        const auto byChannels = width > 0 ? static_cast<std::size_t>(width) * static_cast<std::size_t>(channels > 0 ? channels : 1) : std::size_t{0};
+        if (byChannels > extent) extent = byChannels;
+        const auto stride = static_cast<std::size_t>(step);
+        return extent < stride ? extent : stride;
+    }
+    static std::shared_ptr<unsigned char[]> _dynamicFilterCopyReadableStorage(_dynamicFilterStorageOrigin origin, const unsigned char* data, int width, int height, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
         const auto total = _dynamicFilterStorageBytes(width, height, step);
-        const auto minRowBytes = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bitsPerPixel);
-        if (step <= 0 || static_cast<std::size_t>(step) < minRowBytes) throw std::runtime_error("Invalid image stride");
         auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
         if (total == 0) return storage;
         if (!data) { std::memset(storage.get(), 0, total); return storage; }
-        const auto readable = static_cast<std::size_t>(height - 1) * static_cast<std::size_t>(step) + minRowBytes;
-        const auto copyBytes = readable < total ? readable : total;
+        std::size_t copyBytes = total;
+        if (origin == _dynamicFilterStorageOrigin::ExternalBorrow) {
+            const auto extent = _dynamicFilterBorrowedRowExtent(width, channels, step, pixelFormat, bitsPerPixel);
+            const auto readable = static_cast<std::size_t>(height - 1) * static_cast<std::size_t>(step) + extent;
+            copyBytes = readable < total ? readable : total;
+        }
         if (copyBytes > 0) std::memcpy(storage.get(), data, copyBytes);
         if (copyBytes < total) std::memset(storage.get() + copyBytes, 0, total - copyBytes);
         return storage;
@@ -475,7 +487,7 @@ private:
     }
     void _dynamicFilterDetach() {
         if (_dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && _storage && _storage.use_count() == 1) return;
-        _storage = _dynamicFilterCopyReadableStorage(_data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;

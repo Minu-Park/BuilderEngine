@@ -2134,7 +2134,7 @@ void generatedEchoInputs() {
 
 const char* kWrapperSafetyScript = R"SCRIPT(
 #include <stdexcept>
-int mode = 0; // @interactive-range(0, 8)
+int mode = 0; // @interactive-range(0, 11)
 if (mode == 0) {
     float xyz[6] = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F};
     unsigned char rgb[6] = {10U, 20U, 30U, 40U, 50U, 60U};
@@ -2206,13 +2206,35 @@ if (mode == 0) {
     image.mutableAt(0, 1) = 43U;
     frame.setImage(image);
     show(frame);
-} else {
+} else if (mode == 8) {
     unsigned char parent[16];
     for (int i = 0; i < 16; ++i) parent[i] = 0xEEU;
     parent[0] = 10U; parent[1] = 11U; parent[2] = 12U;
     parent[8] = 20U; parent[9] = 21U; parent[10] = 22U;
     Frame frame(parent, 3, 2, 1, 8, ImagePixelFormat::Mono8, 8);
     show(frame);
+} else if (mode == 9) {
+    unsigned char parent[32];
+    for (int i = 0; i < 32; ++i) parent[i] = 0xEEU;
+    for (int i = 0; i < 25; ++i) parent[i] = static_cast<unsigned char>(i);
+    Image image(parent, 3, 2, 3, 16, ImagePixelFormat::RGB24, 8);
+    show(image);
+} else if (mode == 10) {
+    unsigned char parent[16];
+    for (int i = 0; i < 16; ++i) parent[i] = static_cast<unsigned char>(100 + i);
+    Image image(parent, 3, 2, 1, 8, ImagePixelFormat::Unknown, 0);
+    Image cloned = image.clone();
+    bool complete = cloned.isValid() && cloned.data() != nullptr;
+    if (complete) {
+        for (int i = 0; i < 16; ++i) complete = complete && cloned.data()[i] == parent[i];
+    }
+    cout << "unknownCloneComplete=" << (complete ? 1 : 0) << endl;
+    show(Image::create(1, 1, ImagePixelFormat::Mono8));
+} else {
+    const Frame frame = get();
+    const Image& image = frame.image();
+    if (!image.isValid()) throw std::runtime_error("borrowed image input invalid");
+    show(image.clone());
 }
 )SCRIPT";
 
@@ -2346,6 +2368,59 @@ void generatedWrapperPayloadSafety() {
     CHECK(invoke(8.0, &failed, &code));
     CHECK(!failed && code == ProcessFailureCode::None);
     checkPaddedImage(10U);
+
+    // RGB24 with per-channel bits=8: the format-default and channel row
+    // sizes (9 bytes) keep the complete last row; only the bytes past the
+    // readable extent (25..31) are zeroed.
+    CHECK(invoke(9.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    {
+        const RuntimeImage* image = shownImage();
+        CHECK(image && image->isValid() && image->width == 3 && image->height == 2 && image->stride == 16);
+        CHECK(image && image->size == 32U);
+        if (image && image->size >= 32U && image->data()) {
+            const unsigned char* data = image->data();
+            bool complete = true;
+            for (int i = 0; i < 25; ++i) complete = complete && data[i] == static_cast<unsigned char>(i);
+            CHECK(complete);
+            CHECK(data[25] == 0U && data[31] == 0U);
+        }
+    }
+
+    // Unknown format with bits=0: the row size cannot be known, so clone
+    // keeps the complete step*height data instead of guessing an extent.
+    // (Checked in-script because the runtime refuses Unknown-format images.)
+    CHECK(invoke(10.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "unknownCloneComplete=1"));
+
+    // BorrowedInput memory is guaranteed to span step*height, so cloning it
+    // keeps the last row's padding bytes as the old full copy did.
+    {
+        unsigned char borrowed[16];
+        for (int i = 0; i < 16; ++i) borrowed[i] = static_cast<unsigned char>(50 + i);
+        RuntimeInput borrowedInput;
+        borrowedInput.imageData = borrowed;
+        borrowedInput.width = 3;
+        borrowedInput.height = 2;
+        borrowedInput.channels = 1;
+        borrowedInput.stride = 8;
+        borrowedInput.pixelFormat = 1;
+        borrowedInput.bitsPerPixel = 8;
+        runtime.setParameter(0, 11.0);
+        outputs.clear();
+        logs.clear();
+        CHECK(runtime.process(borrowedInput, callbacks, &failed, &code));
+        CHECK(!failed && code == ProcessFailureCode::None);
+        const RuntimeImage* image = shownImage();
+        CHECK(image && image->isValid() && image->size == 16U);
+        if (image && image->size >= 16U && image->data()) {
+            const unsigned char* data = image->data();
+            bool complete = true;
+            for (int i = 0; i < 16; ++i) complete = complete && data[i] == static_cast<unsigned char>(50 + i);
+            CHECK(complete);
+        }
+    }
 
     runtime.release();
     cleanupDir(dir);

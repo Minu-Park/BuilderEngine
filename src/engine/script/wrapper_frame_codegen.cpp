@@ -235,7 +235,6 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
         images=heapImages.data();
     }
     std::vector<Image> emitSnapshots;
-    if (count>0) emitSnapshots.reserve(static_cast<std::size_t>(count));
     for (int index=0; index<count; ++index) {
         const auto* resource=frame._dynamicFilterResourceAt(index);
         const auto& image=resource->value;
@@ -307,36 +306,9 @@ void showWindow(const Frame& value,const char* name) { publishFrame(value,_dynam
 )GEN";
 
     out += "} // namespace\n\n";
-    // The endl manipulator must work with the log streams above and with any
-    // std::basic_ostream. DynamicFilterLogEndl itself is defined before the
-    // anonymous namespace, so the callable manipulator lives here at global
-    // scope and converts to DynamicFilterLogEndl for the log-stream overload.
-    out += R"GEN(struct DynamicFilterLogEndlManipulator {
-    template <typename CharT, typename Traits>
-    std::basic_ostream<CharT, Traits>& operator()(std::basic_ostream<CharT, Traits>& stream) const {
-        stream.put(static_cast<CharT>('\n'));
-        stream.flush();
-        return stream;
-    }
-    operator ::DynamicFilterLogEndl() const { return ::DynamicFilterLogEndl{}; }
-};
-template <typename CharT, typename Traits>
-std::basic_ostream<CharT, Traits>& operator<<(std::basic_ostream<CharT, Traits>& stream, ::DynamicFilterLogEndl) {
-    stream.put(static_cast<CharT>('\n'));
-    stream.flush();
-    return stream;
-}
-inline DynamicFilterLogStream& operator<<(DynamicFilterLogStream& stream, DynamicFilterLogEndlManipulator) {
-    return stream << ::DynamicFilterLogEndl{};
-}
-namespace std {
-    using DynamicFilterLogEndlManipulator = ::DynamicFilterLogEndlManipulator;
-}
-
-)GEN";
     out += "#define cout _dynamicFilterCout\n";
     out += "#define cerr _dynamicFilterCerr\n";
-    out += "#define endl DynamicFilterLogEndlManipulator{}\n\n";
+    out += "#define endl DynamicFilterLogEndl{}\n\n";
 }
 
 } // namespace playground::script::codegen

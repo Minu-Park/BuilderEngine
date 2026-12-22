@@ -365,6 +365,7 @@ GeneratedSource generateUnifiedSource(
     source += "#include <mutex>\n";
     source += "#include <numeric>\n";
     source += "#include <optional>\n";
+    source += "#include <ostream>\n";
     source += "#include <sstream>\n";
     source += "#include <stdexcept>\n";
     source += "#include <string>\n";
@@ -458,7 +459,18 @@ GeneratedSource generateUnifiedSource(
     source += "void checkpoint(const std::string& label) {\n";
     source += "    checkpoint(label.c_str());\n";
     source += "}\n\n";
-    source += "struct DynamicFilterLogEndl {};\n";
+    source += "struct DynamicFilterLogEndl {\n";
+    source += "    template <typename CharT, typename Traits>\n";
+    source += "    std::basic_ostream<CharT, Traits>& operator()(std::basic_ostream<CharT, Traits>& stream) const {\n";
+    source += "        stream.put(stream.widen('\\n'));\n";
+    source += "        stream.flush();\n";
+    source += "        return stream;\n";
+    source += "    }\n";
+    source += "    template <typename CharT, typename Traits>\n";
+    source += "    friend std::basic_ostream<CharT, Traits>& operator<<(std::basic_ostream<CharT, Traits>& stream, DynamicFilterLogEndl) {\n";
+    source += "        return DynamicFilterLogEndl{}(stream);\n";
+    source += "    }\n";
+    source += "};\n";
     source += "class DynamicFilterLogStream {\n";
     source += "public:\n";
     source += "    explicit DynamicFilterLogStream(bool isError) : _isError(isError) {}\n";
