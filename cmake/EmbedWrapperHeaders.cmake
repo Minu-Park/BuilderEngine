@@ -23,7 +23,9 @@ foreach(header IN LISTS headers)
     string(REPLACE "'\\x0d','\\x0a'," "'\\x0a'," bytes "${bytes}")
     string(REPLACE "'\\x0a'," "'\\x0a',\n" bytes "${bytes}")
     string(APPEND text "\nstatic constexpr char ${name}_text[] = {\n${bytes}};\n")
-    string(APPEND text "constexpr std::string_view ${name}{${name}_text, sizeof(${name}_text)};\n")
+    # Not constexpr: MSVC then gives the variable internal linkage, which
+    # contradicts its extern declaration.
+    string(APPEND text "const std::string_view ${name}{${name}_text, sizeof(${name}_text)};\n")
 endforeach()
 string(APPEND text "\n} // namespace builder::script::codegen::wrapper\n")
 file(WRITE "${OUTPUT}" "${text}")
