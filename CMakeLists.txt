@@ -89,21 +89,29 @@ endif()
 
 # --- Script wrapper headers, embedded as string constants -------------------
 # In generated-source order; see src/engine/script/wrapper_codegen.hpp.
-set(BUILDER_ENGINE_WRAPPER_HEADER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/src/engine/script/wrapper)
 set(BUILDER_ENGINE_WRAPPER_HEADERS
-    std_headers log_callback frame_views checkpoint log_stream borrow
-    image geometry frame lifecycle_task exports lifecycle_entry_points)
-set(_be_wrapper_source ${CMAKE_CURRENT_BINARY_DIR}/generated/wrapper_headers.cpp)
-list(TRANSFORM BUILDER_ENGINE_WRAPPER_HEADERS
-    REPLACE "(.+)" "${BUILDER_ENGINE_WRAPPER_HEADER_DIR}/\\1.hpp" OUTPUT_VARIABLE _be_wrapper_files)
-string(REPLACE ";" "," _be_wrapper_names "${BUILDER_ENGINE_WRAPPER_HEADERS}")
+    src/engine/script/wrapper/std_headers.hpp
+    src/engine/script/wrapper/log_callback.hpp
+    src/engine/include/builder/script/runtime_views.inc
+    src/engine/script/wrapper/frame_views.hpp
+    src/engine/script/wrapper/checkpoint.hpp
+    src/engine/script/wrapper/log_stream.hpp
+    src/engine/script/wrapper/borrow.hpp
+    src/engine/script/wrapper/image.hpp
+    src/engine/script/wrapper/geometry.hpp
+    src/engine/script/wrapper/frame.hpp
+    src/engine/script/wrapper/lifecycle_task.hpp
+    src/engine/script/wrapper/exports.hpp
+    src/engine/script/wrapper/lifecycle_entry_points.hpp)
+set(_be_wrapper_source ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/wrapper_headers.cpp)
+string(REPLACE ";" "," _be_wrapper_files "${BUILDER_ENGINE_WRAPPER_HEADERS}")
 add_custom_command(OUTPUT ${_be_wrapper_source}
     COMMAND ${CMAKE_COMMAND}
-        -DINPUT_DIR=${BUILDER_ENGINE_WRAPPER_HEADER_DIR}
-        -DHEADERS=${_be_wrapper_names}
+        -DHEADERS=${_be_wrapper_files}
         -DOUTPUT=${_be_wrapper_source}
         -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWrapperHeaders.cmake
-    DEPENDS ${_be_wrapper_files} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWrapperHeaders.cmake
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    DEPENDS ${BUILDER_ENGINE_WRAPPER_HEADERS} cmake/EmbedWrapperHeaders.cmake
     COMMENT "Embedding the script wrapper headers"
     VERBATIM)
 

@@ -628,3 +628,5 @@ inline PointCloud Range::toPointCloud() const {
     const int rgbByteCount = rgb ? static_cast<int>(out * 3U) : 0;
     return PointCloud::_dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), pointCount, rgbByteCount, static_cast<int>(LengthUnit::Mm));
 }
+
+} // namespace

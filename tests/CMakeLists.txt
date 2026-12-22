@@ -50,7 +50,8 @@ set_tests_properties(BuilderEngineScriptTests PROPERTIES TIMEOUT 900)
 # Compile-only: reports wrapper header errors at their own file and line.
 # C++20 like the script build itself.
 add_library(BuilderEngineWrapperHeaders OBJECT script/wrapper_headers_tu.cpp)
-target_include_directories(BuilderEngineWrapperHeaders PRIVATE ${PROJECT_SOURCE_DIR}/src/engine)
+target_include_directories(BuilderEngineWrapperHeaders PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/engine ${PROJECT_SOURCE_DIR}/src/engine/include)
 target_compile_features(BuilderEngineWrapperHeaders PRIVATE cxx_std_20)
 if(MSVC)
     target_compile_options(BuilderEngineWrapperHeaders PRIVATE /utf-8)

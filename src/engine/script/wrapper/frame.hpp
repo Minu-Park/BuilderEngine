@@ -1,3 +1,5 @@
+namespace {
+
 class Frame {
 public:
     struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };

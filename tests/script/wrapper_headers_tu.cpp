@@ -6,6 +6,9 @@
 #include <coroutine>
 
 #include "script/wrapper/log_callback.hpp"
+namespace DynamicFilterAbi {
+#include "builder/script/runtime_views.inc"
+}
 #include "script/wrapper/frame_views.hpp"
 #include "script/wrapper/checkpoint.hpp"
 #include "script/wrapper/log_stream.hpp"

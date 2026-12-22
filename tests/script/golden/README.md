@@ -71,6 +71,10 @@ generated source) after intentional wrapper-text changes instead.
   and `_dynamicFilterReportException`. These change the generated wrapper
   text and its line numbers, so the `.gen.txt` goldens record
   BuilderEngine's output.
+- Shared view structs: the wrapper embeds `builder/script/runtime_views.inc`
+  in `namespace DynamicFilterAbi` and names those structs through
+  `DynamicFilter*View` aliases instead of declaring its own copies, and each
+  wrapper header closes the unnamed namespace it opens.
 
 ## Formats
 
@@ -104,7 +108,7 @@ generated source) after intentional wrapper-text changes instead.
   per mapped line. `mapped` uses the column offsets of the
   `buildlog-script` fixture generated source; `unknown` uses same-size
   all-nullopt offsets; `raw` uses none. The logged generated line numbers
-  are built around `userScriptStartLine=1642` for that fixture.
+  are built around `userScriptStartLine=1747` for that fixture.
 - `document.txt` — `ScriptDocument` extension/filter values, both templates
   between `<<<`/`>>>` markers, `ensureDefaultExtension`/`displayBaseName`
   cases, and `load` results for the BOM/CRLF fixture, a missing relative

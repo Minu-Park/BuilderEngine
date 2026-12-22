@@ -508,6 +508,11 @@ void catalogGoldens() {
 void generatedSymbolGoldens() {
     const engine::CompletionFilter filter = analysisCompletionFilter();
     CHECK(static_cast<bool>(filter));
+    // The host's view structs are embedded in the wrapper but are not script API.
+    CHECK(isGeneratedSymbol("DynamicFilterAbi"));
+    CHECK(isGeneratedSymbol("DynamicFilterAbi::RuntimeRangeView"));
+    CHECK(isGeneratedSymbol("RuntimeFrameView"));
+    CHECK(!isGeneratedSymbol("Range"));
     for (const std::string& line : splitLines(golden("generated-symbols.txt"))) {
         const std::vector<std::string> parts = splitTabs(line);
         CHECK(parts.size() == 2);

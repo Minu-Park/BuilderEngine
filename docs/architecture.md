@@ -205,6 +205,13 @@ lifecycle body. The test target `BuilderEngineWrapperHeaders` compiles the
 headers directly, so an error names the header line. To add a header, list it
 in `BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
 
+The view structs that cross the C ABI are defined once, in
+`builder/script/runtime_views.inc`. `runtime.hpp` includes it in
+`builder::script`; the wrapper embeds the same text in
+`namespace DynamicFilterAbi` and uses it through `DynamicFilter*View`
+aliases. The separate namespace keeps a script that includes the real
+`runtime.hpp` valid, and completion hides those names.
+
 The wrapper lifts literal user includes to file scope. In the leading
 include-only prologue, it moves balanced conditional groups as complete
 units, including nested branches and continued conditions. Blank lines
