@@ -152,7 +152,10 @@ callback (request results, `onDiagnostics`, `onStateChanged`,
 `onAnalysisInvalidated`) runs exactly once on the service's internal
 dispatcher thread, never on the caller's thread and never under a service
 lock; hosts marshal to their UI thread. Destruction first completes pending
-requests with `Unavailable`, then closes clangd and joins its threads; a
+requests with `Unavailable`, then closes clangd and joins its threads. It may
+run inside one of these callbacks (not inside the `DocumentBuilder`): the
+callbacks still queued then run nested in that one, before the destructor
+returns, and the dispatcher thread ends when it returns. A
 clangd crash completes pending requests with `Unavailable` and moves the
 service to `Failed`. State transitions are decided and their callbacks
 enqueued under the same critical section, so callback order always equals
@@ -283,8 +286,10 @@ becomes a parameter, and only that line is replaced by the generated
 declaration. Any other `@interactive` line (a `const` declaration, an
 expression or name default) stays in the generated source as ordinary code
 with no slider. For `int`, the literal must also fit in `int` after
-truncation, and the parameter bounds are clamped to the `int` range, so the
-generated `static_cast<int>` conversion can never go out of range.
+truncation. The bounds of an `int` or `float` parameter are clamped to the
+range of that type, so the generated `static_cast` can never go out of range.
+The generated variable has the declared type, so overload resolution, `auto`
+and `sizeof` in the script match the written declaration.
 The default has the value the compiler gives the written declaration: a
 literal is rounded to the type its suffix names, and a `float` declaration
 to `float`. A default this cannot reproduce, such as a negated unsigned
@@ -401,8 +406,9 @@ generator rebuilds after any BuilderEngine change.
   to either callback path; any associated leases are still returned.
 - Outputs are validated against the destination rules (UTF-16-unit
   name bound 128, 65536-byte wire bound, trimmed names, reserved
-  `Original` tab name) and the shape bounds of the owned-copy
-  conversion; one malformed component rejects the whole frame, and
+  `Original` tab name) and one set of shape rules, shared by the view
+  sink and the owned copy and checked before anything is copied; one
+  malformed component rejects the whole frame, and
   inside a synchronous invocation every other output with it.
 - `release()` runs `@release` once without unloading; repeat calls
   are no-ops. The destructor releases the lifecycle, detaches the
@@ -453,6 +459,11 @@ collide with a previous mapping's reservation. The loader
 prepends existing dependency directories to `PATH` under a lock on
 every platform, and on Windows registers them persistently with
 `AddDllDirectory` (with `SetDefaultDllDirectories` configured once).
+The `PATH` change is process-wide and stays after the library is unloaded.
+Library loading does not need it: Windows resolves dependencies through the
+registered directories, and `dlopen` does not read `PATH`. It is there for
+script libraries that start helper programs or call `SearchPath`. A host that
+must keep its own environment runs scripts in a separate process.
 Mapping is `dlopen`/`dlsym`/`dlclose` (`RTLD_LAZY|RTLD_LOCAL`) on
 POSIX and plain `LoadLibraryW` (the process search order, as QLibrary)
 plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path
