@@ -362,6 +362,29 @@ FIXTURE_EXPORT std::int32_t process_malformed_range(
     return 0;
 }
 
+FIXTURE_EXPORT std::int32_t process_malformed_cloud_after_range(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
+    static const float xyz[] = {1.0F, 2.0F, 3.0F};
+    static const unsigned char rgb[] = {1U, 2U, 3U};
+    RuntimeFrameView frame{};
+    frame.presentMask = 2U | 4U;
+    frame.range.width = 2;
+    frame.range.height = 2;
+    frame.range.zValues = z;
+    frame.pointCloud.xyz = xyz;
+    frame.pointCloud.pointCount = 1;
+    frame.pointCloud.pointStep = 12;
+    frame.pointCloud.rgb = rgb;
+    frame.pointCloud.rgbByteCount = 2;  // three bytes per point: malformed.
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
 FIXTURE_EXPORT std::int32_t process_pointcloud(
     const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
     std::int32_t, std::int32_t, std::int32_t,
@@ -1280,6 +1303,39 @@ void malformedPayloadsRejected() {
         CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
         CHECK(failed && code == ProcessFailureCode::OutputRefused);
         CHECK(delivered == 0);
+        CHECK(logContains(logs, "rejected an invalid frame payload"));
+        runtime.release();
+    }
+
+    // The owned and the borrowed-view output refuse the same payload, and the
+    // valid component before the malformed one is not copied first.
+    for (const bool viewOutput : {false, true}) {
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        int storageRequests = 0;
+        runtime.setSampleStorageFactory([&](std::size_t, bool) {
+            ++storageRequests;
+            return RuntimeSampleStorage{};
+        });
+        CHECK(loadOk(runtime, lib, "process_malformed_cloud_after_range"));
+        CHECK(runtime.initialize());
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        if (viewOutput) {
+            callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) {
+                ++delivered;
+                return true;
+            };
+        } else {
+            callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+        }
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        CHECK(!runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(delivered == 0);
+        CHECK(storageRequests == 0);
         CHECK(logContains(logs, "rejected an invalid frame payload"));
         runtime.release();
     }
@@ -3032,6 +3088,50 @@ void generatedLiteralDefaultsMatchCompiler() {
     cleanupDir(dir);
 }
 
+// Each parameter variable has the type the script line declares, at the
+// default and after a slider change, with and without a lifecycle.
+const char* kParameterTypesBody = R"SCRIPT(
+{
+    static const auto kind = [](auto value) {
+        return std::is_same_v<decltype(value), float> ? "float"
+            : std::is_same_v<decltype(value), double> ? "double"
+            : std::is_same_v<decltype(value), int> ? "int" : "bool";
+    };
+    cout << "types " << kind(single) << " " << kind(wide) << " " << kind(whole) << " " << kind(flag)
+         << " default " << (single == 0.1f) << " changed " << (single == 0.3f) << endl;
+}
+)SCRIPT";
+
+void generatedParameterTypesMatchDeclarations() {
+    const std::string declarations =
+        "#include <type_traits>\n"
+        "float single = 0.1f; // @interactive\n"
+        "double wide = 0.1; // @interactive\n"
+        "int whole = 1; // @interactive\n"
+        "bool flag = true; // @interactive\n";
+    for (const bool lifecycle : {false, true}) {
+        const std::string script =
+            declarations + (lifecycle ? "@init\n@endinit\n" : "") + kParameterTypesBody;
+        fs::path dir;
+        const std::optional<std::string> lib =
+            buildGenerated(lifecycle ? "runtime-types-lifecycle" : "runtime-types", script, &dir);
+        if (!lib) return;
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(script)));
+        CHECK(runtime.initialize());
+        runtime.setParameter(0, static_cast<double>(0.1f));
+        runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{});
+        CHECK(logContains(logs, "types float double int bool default 1 changed 0"));
+        runtime.setParameter(0, 0.3);
+        runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{});
+        CHECK(logContains(logs, "types float double int bool default 0 changed 1"));
+        runtime.release();
+        cleanupDir(dir);
+    }
+}
+
 const char* kLifecycleSurvivesScript = R"SCRIPT(
 #include <stdexcept>
 int frames = 0;
@@ -3115,6 +3215,7 @@ int main() {
     generatedLifecycleSurvivesException();
     generatedThreadedLogLines();
     generatedLiteralDefaultsMatchCompiler();
+    generatedParameterTypesMatchDeclarations();
 
     if (fixtureBuild().attempted) {
         cleanupDir(fixtureBuild().dir);
