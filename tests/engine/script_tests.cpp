@@ -1356,6 +1356,25 @@ void interactiveLiteralDefaults() {
     expectParam("double probe = .5; // @interactive", 0.5);
     expectParam("double probe = 5.; // @interactive", 5.0);
     expectParam("double probe = 1e2; // @interactive", 100.0);
+    // A suffixed literal has the value of its own type before conversion.
+    expectParam("double probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = -16777217.0F; // @interactive", -16777216.0);
+    expectParam("int probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("double probe = 0.1L; // @interactive", static_cast<double>(0.1L));
+    expectParam("float probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 0.1; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 16777217; // @interactive", 16777216.0);
+    expectNoParam("float probe = 1e300; // @interactive");
+    expectNoParam("double probe = 1e39f; // @interactive");
+    // Negating an unsigned literal wraps, so the line stays ordinary code.
+    expectNoParam("double probe = -5u; // @interactive");
+    expectNoParam("double probe = -5ull; // @interactive");
+    expectNoParam("double probe = -0x80000000; // @interactive");
+    expectNoParam("double probe = -0xFFFFFFFF; // @interactive");
+    expectParam("double probe = -2147483648; // @interactive", -2147483648.0);
+    expectParam("int probe = -5u; // @interactive", -5.0);
+    expectParam("double probe = -0x7FFFFFFF; // @interactive", -2147483647.0);
     // bool keeps exactly its true/false/1/0 forms.
     expectParam("bool probe = true; // @interactive", 1.0);
     expectParam("bool probe = false; // @interactive", 0.0);

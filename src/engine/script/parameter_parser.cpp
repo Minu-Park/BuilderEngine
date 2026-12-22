@@ -3,6 +3,7 @@
 #include "builder/script/language.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -281,8 +282,37 @@ bool parseIntegerDigits(std::string_view digits, int base, double& value) {
     return std::isfinite(value);
 }
 
+// Unary minus on an unsigned literal wraps around (`-5u` is 4294967291).
+// Whether an unsuffixed literal is unsigned depends on the integer widths of
+// the platform, so every negated literal that may be unsigned counts.
+bool mayNegateUnsigned(double magnitude, int base, std::string_view suffix) {
+    if (suffix.find_first_of("uU") != std::string_view::npos) {
+        return magnitude != 0.0;
+    }
+    constexpr double maxSignedInt = 2147483647.0;
+    constexpr double beyondSignedLongLong = 9223372036854775808.0;
+    return base == 10 ? magnitude >= beyondSignedLongLong : magnitude > maxSignedInt;
+}
+
+// Converts a validated decimal floating literal in the type its suffix names,
+// so rounding matches the compiled literal (16777217.0f is 16777216).
+double floatingLiteralValue(const std::string& core, std::string_view suffix) {
+    if (suffix.empty()) {
+        return parseScriptDouble(core);
+    }
+    std::string text = core;
+    detail::replaceAll(text, ".", detail::cDecimalPoint());
+    if (suffix == "f" || suffix == "F") {
+        return static_cast<double>(std::strtof(text.c_str(), nullptr));
+    }
+    return static_cast<double>(std::strtold(text.c_str(), nullptr));
+}
+
 struct LiteralValue {
+    // The value of the C++ literal, after rounding to its own type.
     double value = 0.0;
+    // `value` ignores the wrap-around of a negated unsigned literal.
+    bool negatesUnsigned = false;
     // The numeric core with sign, suffix and digit separators removed; the
     // decimals heuristic measures this text.
     std::string core;
@@ -335,6 +365,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
             return false;
         }
         result.value = sign * magnitude;
+        result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
         result.core = clean.substr(0, i);
         return true;
     };
@@ -398,7 +429,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         }
     }
     if (isFloat) {
-        const double magnitude = parseScriptDouble(core);
+        const double magnitude = floatingLiteralValue(core, suffix);
         if (!std::isfinite(magnitude)) {
             return false;
         }
@@ -412,6 +443,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         return false;
     }
     result.value = sign * magnitude;
+    result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
     result.core = core;
     return true;
 }
@@ -506,7 +538,21 @@ std::vector<Parameter> parseParameters(std::string_view source) {
                     continue;
                 }
             }
+            // An int gets the written value back modulo 2^32; other types keep
+            // the wrapped one, so such a line stays ordinary code.
+            if (typeStr != "int" && literal.negatesUnsigned) {
+                continue;
+            }
+            if (typeStr == "float"
+                && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
+                continue;
+            }
             p.defaultValue = literal.value;
+            // The generated variable is a double, so round a float default here
+            // to start from the value the written declaration has.
+            if (typeStr == "float") {
+                p.defaultValue = static_cast<double>(static_cast<float>(literal.value));
+            }
 
             // Set min/max. An explicit range whose values do not parse
             // falls back to the same heuristic as having no range.
