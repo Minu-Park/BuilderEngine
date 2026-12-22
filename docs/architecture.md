@@ -197,9 +197,11 @@ nothing changed. Store revisions advance on every text change, save and
 build-state transition, and the change handler runs once after each completed
 change, never mid-change. `modified` compares the live text with the kept
 save baseline (lengths first, then bytes), so undoing back to the saved text
-clears it. Saves are atomic: a temporary file in the destination directory is
-written and then renamed over the destination, and a failed save leaves the
-old file untouched with no temporary file behind. Every document carries the
+clears it. Saves are atomic: symlinks are followed to the real target, a
+temporary file in the target's directory is written (on POSIX with an existing
+target's permission bits, applied before the content) and then renamed over
+the target, never replacing a link itself; a failed save leaves the target
+untouched with no temporary file behind. Every document carries the
 workspace dialect (`dialect().editing` unless the host supplies one).
 
 Script build: `buildScript` plans, writes and compiles one script on the
