@@ -306,15 +306,12 @@ std::string BuildEnvironment::validationError() const {
         return toStd(QStringLiteral("Compiler executable not found or not executable: %1").arg(path));
     }
 
-#ifdef Q_OS_WIN
-    if (isClangCl() && systemIncludeDirs.empty()) {
-        std::string error = windowsToolchainError(detectWindowsToolchain(ToolPaths{}), ToolPaths{});
-        if (error.empty()) {
-            error = "Windows SDK or MSVC toolchain not found. Install Visual Studio Build Tools.";
-        }
-        return error;
+    if (!toolchainError.empty()) {
+        return toolchainError;
     }
-#endif
+    if (isClangCl() && systemIncludeDirs.empty()) {
+        return "Windows SDK or MSVC toolchain not found. Install Visual Studio Build Tools.";
+    }
 
     for (const Library& library : libraries) {
         const LibraryValidation res = validateLibrary(library);
@@ -346,6 +343,9 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
         environment.systemIncludeDirs = toolchain.includeDirectories();
         environment.systemLibDirs = toolchain.libraryDirectories();
         environment.processEnvironment = toolchain.environment();
+        if (!toolchain.isComplete()) {
+            environment.toolchainError = windowsToolchainError(toolchain, tools);
+        }
     }
 #endif
     return environment;

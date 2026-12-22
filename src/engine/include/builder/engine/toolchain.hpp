@@ -155,6 +155,7 @@ struct BuildEnvironment {
     std::vector<std::string> systemIncludeDirs;
     std::vector<std::string> systemLibDirs;
     std::vector<std::pair<std::string, std::string>> processEnvironment;  // added to the compiler's
+    std::string toolchainError;  // set by detection when the platform toolchain is incomplete
 
     bool isMsvc() const;
     bool isClangCl() const;
