@@ -20,6 +20,13 @@ using builder::engine::SemanticToken;
 
 namespace {
 
+// Restart policy after clangd dies post-Ready: at most kMaxRestartAttempts
+// consecutive attempts, delayed by kRestartDelaysMs[attempt]. The counter
+// resets once a service has stayed Ready for kReadyResetMs.
+constexpr int kMaxRestartAttempts = 3;
+constexpr int kRestartDelaysMs[] = {1000, 2000, 4000};
+constexpr int kReadyResetMs = 60000;
+
 std::atomic<int>& stoppedCount() {
     static std::atomic<int> count{0};
     return count;
@@ -90,6 +97,8 @@ LanguageClient::LanguageClient(CodeDocumentBridge* bridge, LanguageService::Opti
     , bridge_(bridge)
     , baseOptions_(std::move(options)) {
     core_->owner = this;
+    restartTimer_.setSingleShot(true);
+    connect(&restartTimer_, &QTimer::timeout, this, &LanguageClient::beginRestartAttempt);
     semanticTimer_.setSingleShot(true);
     semanticTimer_.setInterval(20); // legacy: tokens 20 ms after a refresh
     connect(&semanticTimer_, &QTimer::timeout, this, [this] { requestSemanticTokens(); });
@@ -102,20 +111,61 @@ LanguageClient::~LanguageClient() {
     // Signal the worker to destroy the service on its own thread and detach:
     // destruction returns promptly and never blocks the GUI thread on
     // clangd shutdown. Queued deliveries to this (dying) context are
-    // discarded by Qt once it is destroyed.
+    // discarded by Qt once it is destroyed. A pending restart is cancelled
+    // with the client (restartTimer_ is a member and stops here).
+    retireCurrentCore();
+}
+
+void LanguageClient::retireCurrentCore() {
+    restartTimer_.stop();
+    std::shared_ptr<Core> old = core_;
     {
-        std::lock_guard<std::mutex> lock(core_->postMutex);
-        core_->closed.store(true);
-        core_->owner = nullptr;
+        std::lock_guard<std::mutex> lock(old->postMutex);
+        old->closed.store(true);
+        old->owner = nullptr;
     }
     {
-        std::lock_guard<std::mutex> lock(core_->mutex);
-        core_->shutdown = true;
+        std::lock_guard<std::mutex> lock(old->mutex);
+        old->shutdown = true;
     }
-    core_->cv.notify_all();
-    if (core_->thread.joinable()) {
-        retireWorker(core_, std::move(core_->thread));
+    old->cv.notify_all();
+    if (old->thread.joinable()) {
+        retireWorker(old, std::move(old->thread));
     }
+}
+
+void LanguageClient::setRestartDelaysForTest(std::vector<int> delaysMs) {
+    restartDelaysForTest_ = std::move(delaysMs);
+}
+
+void LanguageClient::setReadyResetForTest(int milliseconds) { readyResetForTestMs_ = milliseconds; }
+
+int LanguageClient::restartDelayMs(int attemptIndex) const {
+    if (!restartDelaysForTest_.empty()) {
+        const int index = std::min(attemptIndex, static_cast<int>(restartDelaysForTest_.size()) - 1);
+        return restartDelaysForTest_[static_cast<std::size_t>(index)];
+    }
+    const int index = std::min(attemptIndex, kMaxRestartAttempts - 1);
+    return kRestartDelaysMs[index];
+}
+
+int LanguageClient::readyResetMs() const {
+    return readyResetForTestMs_ >= 0 ? readyResetForTestMs_ : kReadyResetMs;
+}
+
+void LanguageClient::beginRestartAttempt() {
+    if (core_->closed.load()) {
+        return;
+    }
+    restartPending_ = false;
+    // Retire the dead generation exactly like destruction does (the GUI
+    // thread never waits for clangd shutdown), then start a fresh Core and
+    // worker from a fresh copy of the base options.
+    retireCurrentCore();
+    core_ = std::make_shared<Core>();
+    core_->owner = this;
+    deliverState(static_cast<int>(State::Starting), QString());
+    startWorker(core_);
 }
 
 int LanguageClient::stoppedServiceCount() { return stoppedCount().load(); }
@@ -142,7 +192,10 @@ QString LanguageClient::stateName() const {
 namespace {
 
 // Marshals a service-thread callback to the GUI thread. `fn` receives the
-// client and runs on the GUI thread only while the client is alive.
+// client and its source Core, and runs on the GUI thread only while the
+// client is alive. The captured shared Core keeps the source identifiable
+// (and alive) until delivery; the slots drop deliveries whose Core is no
+// longer current, so nothing from a retired service reaches the document.
 template <typename Fn>
 void marshalToGui(const std::weak_ptr<LanguageClient::Core>& weakCore, Fn&& fn) {
     auto core = weakCore.lock();
@@ -155,7 +208,9 @@ void marshalToGui(const std::weak_ptr<LanguageClient::Core>& weakCore, Fn&& fn) 
         return;
     }
     QMetaObject::invokeMethod(
-        owner, [owner, fn = std::forward<Fn>(fn)]() mutable { fn(owner); }, Qt::QueuedConnection);
+        owner,
+        [owner, core, fn = std::forward<Fn>(fn)]() mutable { fn(owner, core.get()); },
+        Qt::QueuedConnection);
 }
 
 QVariantMap completionMap(const builder::engine::Completion& result) {
@@ -197,37 +252,32 @@ QVariantMap hoverMap(const builder::engine::Hover& result) {
 
 } // namespace
 
-void LanguageClient::start() {
-    if (started_ || core_->closed.load()) {
-        return;
-    }
-    started_ = true;
-    deliverState(static_cast<int>(State::Starting), QString());
-
-    LanguageService::Options options = std::move(baseOptions_);
-    const std::weak_ptr<Core> weakCore(core_);
+void LanguageClient::startWorker(const std::shared_ptr<Core>& core) {
+    LanguageService::Options options = baseOptions_;
+    const std::weak_ptr<Core> weakCore(core);
     options.onDiagnostics = [weakCore](std::uint64_t revision,
-                                                std::vector<builder::contracts::Diagnostic> diagnostics) mutable {
+                                       std::vector<builder::contracts::Diagnostic> diagnostics) mutable {
         marshalToGui(weakCore,
-                     [revision, diagnostics = std::move(diagnostics)](LanguageClient* object) mutable {
-                         static_cast<LanguageClient*>(object)->deliverDiagnostics(revision, std::move(diagnostics));
+                     [revision, diagnostics = std::move(diagnostics)](LanguageClient* object,
+                                                                      const Core* source) mutable {
+                         object->deliverDiagnostics(revision, std::move(diagnostics), source);
                      });
     };
     options.onStateChanged = [weakCore](builder::engine::LanguageServiceState state,
-                                                 const std::string& detail) {
+                                        const std::string& detail) {
         marshalToGui(weakCore, [state = static_cast<int>(state),
-                                         detail = QString::fromStdString(detail)](LanguageClient* object) {
-            static_cast<LanguageClient*>(object)->deliverState(state, detail);
+                                 detail = QString::fromStdString(detail)](LanguageClient* object,
+                                                                          const Core* source) {
+            object->deliverState(state, detail, source);
         });
     };
     options.onAnalysisInvalidated = [weakCore](std::uint64_t revision) {
-        marshalToGui(weakCore, [revision](LanguageClient* object) {
-            static_cast<LanguageClient*>(object)->deliverAnalysisInvalidated(revision);
+        marshalToGui(weakCore, [revision](LanguageClient* object, const Core* source) {
+            object->deliverAnalysisInvalidated(revision, source);
         });
     };
 
-    std::shared_ptr<Core> core = core_;
-    core_->thread = std::thread([core, options = std::move(options)]() mutable {
+    core->thread = std::thread([core, options = std::move(options)]() mutable {
         std::string error;
         std::unique_ptr<LanguageService> service = LanguageService::start(std::move(options), &error);
         if (!service) {
@@ -235,9 +285,11 @@ void LanguageClient::start() {
                 std::lock_guard<std::mutex> lock(core->mutex);
                 core->workerDone = true;
             }
-            marshalToGui(std::weak_ptr<Core>(core), [error = QString::fromStdString(error)](LanguageClient* object) {
-                static_cast<LanguageClient*>(object)->deliverState(static_cast<int>(State::Failed), error);
-            });
+            marshalToGui(std::weak_ptr<Core>(core),
+                         [error = QString::fromStdString(error)](LanguageClient* object,
+                                                                  const Core* source) {
+                             object->deliverState(static_cast<int>(State::Failed), error, source);
+                         });
             // Complete queued requests as Unavailable.
             while (true) {
                 Core::Task task;
@@ -287,6 +339,16 @@ void LanguageClient::start() {
             core->workerDone = true;
         }
     });
+}
+
+void LanguageClient::start() {
+    if (started_ || core_->closed.load()) {
+        return;
+    }
+    started_ = true;
+    deliverState(static_cast<int>(State::Starting), QString());
+
+    startWorker(core_);
 }
 
 bool LanguageClient::postTask(std::function<void(LanguageService*)> run, bool isSetDocument) {
@@ -363,21 +425,69 @@ bool LanguageClient::belongsToCurrent(std::uint64_t serviceRevision) const {
         && syncedNativeRevision_ == bridge_->revision();
 }
 
-void LanguageClient::deliverState(int state, const QString& detail) {
-    if (core_->closed.load()) {
+void LanguageClient::deliverState(int state, const QString& detail, const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore)) {
         return;
     }
-    state_ = static_cast<State>(state);
+    const State newState = static_cast<State>(state);
+    if (newState == State::Ready) {
+        state_ = State::Ready;
+        detail_ = detail;
+        reachedReady_ = true;
+        readySince_ = std::chrono::steady_clock::now();
+        inRestartSequence_ = false;
+        restartPending_ = false;
+        // A fresh service knows nothing about the current document: force a
+        // resync under a new (monotonic) service revision even when the
+        // text did not change, so diagnostics and tokens return on their own.
+        syncValid_ = false;
+        emit stateChanged();
+        flushDocumentSync();
+        return;
+    }
+    if (newState == State::Failed) {
+        if (restartPending_) {
+            // Duplicate failure report (the service and the worker can both
+            // report a failed start) while a restart is already scheduled.
+            return;
+        }
+        state_ = State::Failed;
+        detail_ = detail;
+        const bool stayedReadyLongEnough = reachedReady_
+            && std::chrono::steady_clock::now() - readySince_
+                >= std::chrono::milliseconds(readyResetMs());
+        if (stayedReadyLongEnough) {
+            restartAttempts_ = 0;
+        }
+        // Restart only a service that had reached Ready, or a failure inside
+        // an ongoing restart sequence (which consumes one attempt). A start
+        // that never reached Ready stays Failed without retries.
+        const bool eligible = reachedReady_ || inRestartSequence_;
+        reachedReady_ = false;
+        if (eligible && restartAttempts_ < kMaxRestartAttempts) {
+            const int delayMs = restartDelayMs(restartAttempts_);
+            ++restartAttempts_;
+            inRestartSequence_ = true;
+            restartPending_ = true;
+            detail_ = detail + QStringLiteral(" (restart scheduled)");
+            emit stateChanged();
+            restartTimer_.start(delayMs);
+            return;
+        }
+        inRestartSequence_ = false;
+        emit stateChanged();
+        return;
+    }
+    state_ = newState;
     detail_ = detail;
     emit stateChanged();
-    if (state_ == State::Ready) {
-        flushDocumentSync();
-    }
 }
 
 void LanguageClient::deliverDiagnostics(std::uint64_t serviceRevision,
-                                        std::vector<builder::contracts::Diagnostic> diagnostics) {
-    if (core_->closed.load() || !bridge_ || !belongsToCurrent(serviceRevision)) {
+                                        std::vector<builder::contracts::Diagnostic> diagnostics,
+                                        const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore) || !bridge_
+        || !belongsToCurrent(serviceRevision)) {
         return;
     }
     bridge_->applyDiagnostics(diagnostics);
@@ -389,9 +499,10 @@ void LanguageClient::deliverDiagnostics(std::uint64_t serviceRevision,
 }
 
 void LanguageClient::deliverSemanticTokens(std::uint64_t serviceRevision,
-                                           std::vector<SemanticToken> tokens, int status) {
-    if (core_->closed.load() || !bridge_ || status != static_cast<int>(ResultStatus::Ok)
-        || !belongsToCurrent(serviceRevision)) {
+                                           std::vector<SemanticToken> tokens, int status,
+                                           const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore) || !bridge_
+        || status != static_cast<int>(ResultStatus::Ok) || !belongsToCurrent(serviceRevision)) {
         return;
     }
     const auto& document = bridge_->coreDocument();
@@ -408,9 +519,9 @@ void LanguageClient::deliverSemanticTokens(std::uint64_t serviceRevision,
     renderTimer_.start();
 }
 
-void LanguageClient::deliverAnalysisInvalidated(std::uint64_t serviceRevision) {
+void LanguageClient::deliverAnalysisInvalidated(std::uint64_t serviceRevision, const Core* sourceCore) {
     (void)serviceRevision;
-    if (core_->closed.load()) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore)) {
         return;
     }
     // Clears diagnostics and semantic tokens immediately.
@@ -443,22 +554,22 @@ void LanguageClient::flushPendingPresentation() {
     }
 }
 
-void LanguageClient::deliverCompletion(builder::engine::Completion result) {
-    if (core_->closed.load() || !belongsToCurrent(result.revision)) {
+void LanguageClient::deliverCompletion(builder::engine::Completion result, const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore) || !belongsToCurrent(result.revision)) {
         return;
     }
     emit completionReady(completionMap(result));
 }
 
-void LanguageClient::deliverSignatureHelp(builder::engine::SignatureHelp result) {
-    if (core_->closed.load() || !belongsToCurrent(result.revision)) {
+void LanguageClient::deliverSignatureHelp(builder::engine::SignatureHelp result, const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore) || !belongsToCurrent(result.revision)) {
         return;
     }
     emit signatureHelpReady(signatureMap(result));
 }
 
-void LanguageClient::deliverHover(builder::engine::Hover result) {
-    if (core_->closed.load() || !belongsToCurrent(result.revision)) {
+void LanguageClient::deliverHover(builder::engine::Hover result, const Core* sourceCore) {
+    if (core_->closed.load() || !fromCurrentCore(sourceCore) || !belongsToCurrent(result.revision)) {
         return;
     }
     emit hoverReady(hoverMap(result));
@@ -484,8 +595,8 @@ void LanguageClient::requestCompletion(std::size_t offset, const std::string& pr
     }
     const std::weak_ptr<Core> weakCore(core_);
     auto done = [weakCore](builder::engine::Completion result) mutable {
-        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
-            static_cast<LanguageClient*>(object)->deliverCompletion(std::move(result));
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object, const Core* source) mutable {
+            object->deliverCompletion(std::move(result), source);
         });
     };
     const bool posted = postTask([done, offset, prefix, inParentheses](LanguageService* service) mutable {
@@ -521,8 +632,8 @@ void LanguageClient::requestSignatureHelp(std::size_t offset) {
     }
     const std::weak_ptr<Core> weakCore(core_);
     auto done = [weakCore](builder::engine::SignatureHelp result) mutable {
-        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
-            static_cast<LanguageClient*>(object)->deliverSignatureHelp(std::move(result));
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object, const Core* source) mutable {
+            object->deliverSignatureHelp(std::move(result), source);
         });
     };
     const bool posted = postTask([done, offset](LanguageService* service) mutable {
@@ -558,8 +669,8 @@ void LanguageClient::requestHover(std::size_t offset) {
     }
     const std::weak_ptr<Core> weakCore(core_);
     auto done = [weakCore](builder::engine::Hover result) mutable {
-        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object) mutable {
-            static_cast<LanguageClient*>(object)->deliverHover(std::move(result));
+        marshalToGui(weakCore, [result = std::move(result)](LanguageClient* object, const Core* source) mutable {
+            object->deliverHover(std::move(result), source);
         });
     };
     const bool posted = postTask([done, offset](LanguageService* service) mutable {
@@ -589,9 +700,9 @@ void LanguageClient::requestSemanticTokens() {
     auto done = [weakCore](builder::engine::SemanticTokens result) mutable {
         marshalToGui(weakCore,
                      [revision = result.revision, tokens = std::move(result.tokens),
-                      status = static_cast<int>(result.status)](LanguageClient* object) mutable {
-                         static_cast<LanguageClient*>(object)->deliverSemanticTokens(
-                             revision, std::move(tokens), status);
+                      status = static_cast<int>(result.status)](LanguageClient* object,
+                                                                  const Core* source) mutable {
+                         object->deliverSemanticTokens(revision, std::move(tokens), status, source);
                      });
     };
     const bool posted = postTask([done](LanguageService* service) mutable {
