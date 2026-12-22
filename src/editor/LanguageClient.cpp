@@ -164,6 +164,11 @@ void LanguageClient::beginRestartAttempt() {
     retireCurrentCore();
     core_ = std::make_shared<Core>();
     core_->owner = this;
+    // The fresh service knows nothing about the current document: resync it
+    // under a new (monotonic) service revision even when the text did not
+    // change, so diagnostics and tokens return on their own. Invalidating
+    // here rather than on Ready keeps requests queued during Starting valid.
+    syncValid_ = false;
     deliverState(static_cast<int>(State::Starting), QString());
     startWorker(core_);
 }
@@ -437,10 +442,6 @@ void LanguageClient::deliverState(int state, const QString& detail, const Core* 
         readySince_ = std::chrono::steady_clock::now();
         inRestartSequence_ = false;
         restartPending_ = false;
-        // A fresh service knows nothing about the current document: force a
-        // resync under a new (monotonic) service revision even when the
-        // text did not change, so diagnostics and tokens return on their own.
-        syncValid_ = false;
         emit stateChanged();
         flushDocumentSync();
         return;

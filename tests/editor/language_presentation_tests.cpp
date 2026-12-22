@@ -498,6 +498,24 @@ private slots:
         QTRY_COMPARE(shared_.palette->property("keyword").value<QColor>(), lightKeyword);
     }
 
+    // A request made while the service is still starting is answered once it
+    // is up: reaching Ready must not re-sync an already queued document and
+    // thereby turn the answer stale.
+    void requestDuringStartIsAnswered() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        CodeDocumentBridge bridge;
+        const std::string source = "int broken = 1;\nshow(broken);\n";
+        bridge.loadText(QString::fromStdString(source));
+        auto* client = new LanguageClient(&bridge, makeOptions(scratch.path()), &bridge);
+        QSignalSpy hoverSpy(client, SIGNAL(hoverReady(QVariantMap)));
+        client->start();
+        QCOMPARE(client->stateName(), QStringLiteral("Starting"));
+        client->requestHover(source.find("broken"));
+        QTRY_COMPARE_WITH_TIMEOUT(hoverSpy.count(), 1, 20000);
+        QCOMPARE(hoverSpy.first().first().toMap().value(QStringLiteral("status")).toInt(), 0);
+    }
+
     // Killing clangd after Ready restarts the service: the Failed state
     // announces the scheduled restart, requests while down complete as
     // Unavailable, and on the new Ready the current document resynchronizes
