@@ -77,7 +77,13 @@ behind std types. There is no process-wide singleton and no
 the engine never probes a host install layout. Compile plans for GNU-style
 drivers pass configured libraries after the source so the linker can resolve
 symbols from static archives. The order of the configured libraries is
-preserved. Registry changes are reported through
+preserved. Link validation accepts exactly the files the linker would find
+for the normalized name (one leading `-l` stripped; POSIX
+`lib<name>.dylib`/`.tbd`/`.a` on macOS and `lib<name>.so`/`.a` on Linux,
+Windows `<name>.lib`), while the Windows runtime DLL check keeps its
+version-suffix wildcard. A header-only entry (`libraries` empty) may leave
+`libraryDir` (and `runtimeDir` on Windows) empty; a configured directory
+must still exist. Registry changes are reported through
 `LibraryRegistry::setChangeHandler` and counted by `LibraryRegistry::revision()`.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner

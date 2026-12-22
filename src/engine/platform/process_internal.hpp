@@ -8,10 +8,20 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 namespace builder::engine::detail {
 
 inline QString qs(const std::string& utf8) { return QString::fromUtf8(utf8.data(), qsizetype(utf8.size())); }
+
+// One leading "-l" is the linker-flag spelling of a link name; strip it
+// so validation and compile planning agree on the library name.
+inline std::string normalizedLinkLibraryName(std::string_view name) {
+    if (name.size() >= 2 && name[0] == '-' && name[1] == 'l') {
+        name.remove_prefix(2);
+    }
+    return std::string(name);
+}
 
 // Applies program/arguments/working directory/environment and installs the
 // platform containment hook (POSIX: new process group; Windows: Job Object).

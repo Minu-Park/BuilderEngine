@@ -48,7 +48,8 @@ struct Library {
     std::string includeDir;
     std::string libraryDir;
     std::string runtimeDir;
-    std::vector<std::string> libraries;         // link names or -l flags
+    std::vector<std::string> libraries;         // link names or -l flags; one leading -l is stripped
+                                                // before validation and linking
     std::vector<std::string> signatureHeaders;  // headers that must exist
     bool available = false;                     // set by the registry
 };
