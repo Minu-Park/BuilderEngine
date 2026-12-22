@@ -1,7 +1,7 @@
 userScriptStartLine=1526
 sourceMap=13
-1591	4	0	-1
-1594	4	4	6
+1592	4	0	-1
+1590	4	4	6
 25	0	0	-1
 -1	-1	0	-1
 1596	4	0	-1
@@ -1604,11 +1604,11 @@ static const double* _dynamicFilterScriptParams = nullptr;
 static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
+    int shared = static_cast<int>(10);
 #line 1527 "dynamic_filter.cpp"
     // preamble declaration
     // [interactive parameter] int shared = 10; // @interactive
     // [hoisted] #include <array>
-    int shared = static_cast<int>(10);
 #line 1531 "dynamic_filter.cpp"
         int initLocal = shared;
     while (true) {

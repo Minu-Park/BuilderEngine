@@ -1,9 +1,9 @@
 userScriptStartLine=1523
 sourceMap=8
-1592	4	4	9
-1593	4	4	11
-1590	4	0	-1
-1591	4	0	-1
+1587	4	4	9
+1588	4	4	11
+1592	4	0	-1
+1593	4	0	-1
 -1	-1	0	-1
 1595	4	0	-1
 -1	-1	0	-1
@@ -1596,13 +1596,13 @@ static const double* _dynamicFilterScriptParams = nullptr;
 static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
+    int crlfParam = static_cast<int>(12);
+    int secondParam = static_cast<int>(3);
 #line 1524 "dynamic_filter.cpp"
     // [interactive parameter] int crlfParam = 12; // @interactive-range(0, 20)
     // [interactive parameter] int secondParam = 3; // @interactive
     auto img = get().image();
     show(img);
-    int crlfParam = static_cast<int>(12);
-    int secondParam = static_cast<int>(3);
 #line 1529 "dynamic_filter.cpp"
     int initCounter = 0;
     while (true) {

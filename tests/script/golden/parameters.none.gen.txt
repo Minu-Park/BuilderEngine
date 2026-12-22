@@ -16,8 +16,8 @@ sourceMap=21
 1569	4	4	13
 1570	4	7	6
 1571	3	5	6
-1594	31	0	-1
-1595	31	0	-1
+1594	4	0	-1
+1595	4	0	-1
 1572	4	7	8
 1573	4	4	8
 1598	4	0	-1
@@ -1616,8 +1616,8 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     // [interactive parameter] int outOfRangeInt = 300; // @interactive-range(0, 100)
     // [interactive parameter] double expVal = 1.5e2; // @interactive
     // [interactive parameter] 	int tabbed = 3; // @interactive
-    // [interactive parameter] auto notParam = 5; // @interactive
-    // [interactive parameter] int missingSemi = 5 // @interactive
+    auto notParam = 5; // @interactive
+    int missingSemi = 5 // @interactive
     // [interactive parameter] double badRange = 5; // @interactive-range(abc, 10)
     // [interactive parameter] int trailing = 0; //@interactive extra words here
     

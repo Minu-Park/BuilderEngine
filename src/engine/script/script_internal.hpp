@@ -220,8 +220,10 @@ inline double parseScriptDouble(std::string_view text) {
     return std::strtod(copy.c_str(), nullptr);
 }
 
-// QTextStream default double output: %g with 6 significant digits, except
-// that negative zero prints as "0".
+// Generated defaults must round-trip: formatting uses the smallest %g
+// precision from 6 to 17 whose text parses back to the same double, so text
+// that is already exact at 6 digits stays byte-identical to the QTextStream
+// `%g` output. Negative zero prints as "0".
 inline std::string formatScriptDouble(double value) {
     if (std::isnan(value)) {
         return "nan";
@@ -233,8 +235,16 @@ inline std::string formatScriptDouble(double value) {
         return "0";
     }
     char buffer[64];
-    std::snprintf(buffer, sizeof(buffer), "%g", value);
-    std::string text(buffer);
+    std::string text;
+    for (int precision = 6; precision <= 17; ++precision) {
+        std::snprintf(buffer, sizeof(buffer), "%.*g", precision, value);
+        text = buffer;
+        // Both conversions follow LC_NUMERIC, so the untranslated text is
+        // the form that parses back under the current locale.
+        if (std::strtod(text.c_str(), nullptr) == value) {
+            break;
+        }
+    }
     replaceAll(text, cDecimalPoint(), ".");
     return text;
 }
