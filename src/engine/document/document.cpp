@@ -336,7 +336,7 @@ Document::Document(DocumentId id, std::string initialUtf8)
     , revision_(1)
     , text_(std::move(initialUtf8)) {
     rebuildLineIndex();
-    rebuildBlockCommentStatesFrom(0);
+    rebuildBlockCommentStatesFrom(0, lines_.size(), true);
     rebuildMarkerStatesFrom(0, lines_.size(), true);
 }
 
@@ -752,22 +752,32 @@ void Document::rebuildMarkerStatesFrom(size_t startLine, size_t settleAfterLine,
     }
 }
 
-void Document::rebuildBlockCommentStatesFrom(size_t startLine) {
+void Document::rebuildBlockCommentStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll) {
     if (lineStartsInBlockComment_.size() != lines_.size()) {
         lineStartsInBlockComment_.assign(lines_.size(), 0);
         startLine = 0;
+        forceAll = true;
     }
     if (lines_.empty()) {
         return;
     }
+    // The entry state of the first recomputed line may be a shifted
+    // placeholder after a line-count change, so recompute it from the line
+    // before unless rebuilding from the top (whose entry is always zero).
+    if (!forceAll && startLine > 0) {
+        --startLine;
+    }
     if (startLine == 0) {
         lineStartsInBlockComment_[0] = 0;
     }
-    const bool fullScan = (startLine == 0);
     for (size_t line = startLine; line + 1 < lines_.size(); ++line) {
         const bool entryState = lineStartsInBlockComment_[line] != 0;
         const uint8_t nextState = computeLineEndBlockCommentState(lineTextView(line), entryState) ? 1 : 0;
-        if (!fullScan && lineStartsInBlockComment_[line + 1] == nextState && line > startLine + 1) {
+        // Lines before `settleAfterLine` (the line holding the end of the
+        // replacement) may still hold placeholder entries spliced in by the
+        // line-index update, so a state that merely equals the stored entry
+        // there proves nothing; only settle at or after that line.
+        if (!forceAll && line >= settleAfterLine && lineStartsInBlockComment_[line + 1] == nextState) {
             break;
         }
         lineStartsInBlockComment_[line + 1] = nextState;
@@ -797,7 +807,8 @@ TextPatch Document::applyAtomicChange(size_t startByte, size_t endByte, std::str
     const size_t firstAffectedLine = lineForByteOffset(startByte);
     text_.replace(startByte, removedLen, replacement.data(), replacement.size());
     updateLineIndexAfterPatch(startByte, removedLen, removedUtf16, replacement, insertedUtf16, mayChangeLines);
-    rebuildBlockCommentStatesFrom(firstAffectedLine > 0 ? firstAffectedLine - 1 : 0);
+    rebuildBlockCommentStatesFrom(firstAffectedLine > 0 ? firstAffectedLine - 1 : 0,
+                                  lineForByteOffset(startByte + replacement.size()));
     rebuildMarkerStatesFrom(firstAffectedLine > 0 ? firstAffectedLine - 1 : 0,
                             lineForByteOffset(startByte + replacement.size()));
 

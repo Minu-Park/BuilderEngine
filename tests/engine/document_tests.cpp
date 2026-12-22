@@ -2,9 +2,11 @@
 #include "builder/engine/tokenizer.hpp"
 #include "builder/engine/utf.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,41 @@ std::shared_ptr<const builder::engine::EditingDialect> lifecycleDialect() {
     dialect->blockMarkers = {{"@init", "@endinit", "script.lifecycle.init"},
                              {"@release", "@endrelease", "script.lifecycle.release"}};
     return dialect;
+}
+
+// Independent oracle for the incrementally maintained per-line state: a
+// freshly built Document over the same text (full scan) must agree on the
+// line index, block-comment entry state and marker region of every line.
+// Prints the first divergence and returns false on mismatch.
+bool matchesFreshDocument(const builder::engine::Document& doc) {
+    builder::engine::Document fresh(builder::engine::DocumentId{999}, std::string(doc.textView()));
+    fresh.setDialect(lifecycleDialect());
+    if (fresh.lineCount() != doc.lineCount()) {
+        std::cerr << "FAIL fresh-document lineCount: edited=" << doc.lineCount()
+                  << " fresh=" << fresh.lineCount() << "\n";
+        return false;
+    }
+    for (size_t i = 0; i < doc.lineCount(); ++i) {
+        const auto editedInfo = doc.lineInfo(i);
+        const auto freshInfo = fresh.lineInfo(i);
+        const bool lineOk = editedInfo.byteStart == freshInfo.byteStart
+            && editedInfo.byteEnd == freshInfo.byteEnd
+            && editedInfo.breakByteLen == freshInfo.breakByteLen
+            && editedInfo.utf16Start == freshInfo.utf16Start
+            && editedInfo.utf16End == freshInfo.utf16End;
+        const bool blockOk = doc.lineStartsInBlockComment(i) == fresh.lineStartsInBlockComment(i);
+        const bool markerOk = doc.lineMarkerRegion(i) == fresh.lineMarkerRegion(i);
+        if (!lineOk || !blockOk || !markerOk) {
+            std::cerr << "FAIL fresh-document mismatch at line " << i << ": ["
+                      << doc.lineTextView(i) << "] lineOk=" << lineOk
+                      << " editedBlock=" << doc.lineStartsInBlockComment(i)
+                      << " freshBlock=" << fresh.lineStartsInBlockComment(i)
+                      << " editedMarker=" << doc.lineMarkerRegion(i)
+                      << " freshMarker=" << fresh.lineMarkerRegion(i) << "\n";
+            return false;
+        }
+    }
+    return true;
 }
 
 void testUtfConversions() {
@@ -493,6 +530,89 @@ void testLineMarkerRegions() {
     EXPECT(ins.lineMarkerRegion(2) == none);
 }
 
+void testBlockCommentStatesAfterMultiLinePaste() {
+    using namespace builder::engine;
+    std::string text;
+    for (int i = 0; i < 10; ++i) {
+        text += "int v" + std::to_string(i) + ";\n";
+    }
+    Document doc(DocumentId{44}, text);
+    doc.setDialect(lifecycleDialect());
+    const size_t at = doc.lineInfo(5).byteStart;
+    auto pasted = doc.edit(Edit{doc.version(), {at, at},
+                                "a;\nb;\nc;\nd;\n/* note\nmore\nend */\nq;\n",
+                                std::nullopt, std::nullopt});
+    EXPECT(pasted.isOk());
+    EXPECT(doc.lineCount() == 19);
+    EXPECT(!doc.lineStartsInBlockComment(9));  // /* note
+    EXPECT(doc.lineStartsInBlockComment(10));  // more
+    EXPECT(doc.lineStartsInBlockComment(11));  // end */
+    EXPECT(!doc.lineStartsInBlockComment(12)); // q;
+    EXPECT(matchesFreshDocument(doc));
+
+    // Undo (a multi-line deletion) and redo (the paste again) take the same
+    // splice path in the opposite directions.
+    EXPECT(doc.undo(doc.version()).isOk());
+    EXPECT(matchesFreshDocument(doc));
+    EXPECT(doc.redo(doc.version()).isOk());
+    EXPECT(doc.lineStartsInBlockComment(10));
+    EXPECT(doc.lineStartsInBlockComment(11));
+    EXPECT(!doc.lineStartsInBlockComment(12));
+    EXPECT(matchesFreshDocument(doc));
+}
+
+void testBlockCommentStatesRandomEditsMatchFreshDocument() {
+    using namespace builder::engine;
+    const char* tokens[] = {"a", "\n", "\n", "\r\n", "\r", "/*", "*/", "//", "\"", "'",
+                            "\xED\x95\x9C", "\xF0\x9F\x98\x80", "@init\n", "@endinit\n",
+                            "x\ny\nz\n", "\\", ";"};
+    constexpr size_t tokenCount = sizeof(tokens) / sizeof(tokens[0]);
+    std::mt19937 rng(20261222);
+    const int failuresBefore = g_failures;
+    for (int documentIndex = 0; documentIndex < 300 && g_failures == failuresBefore; ++documentIndex) {
+        std::string initial;
+        for (int i = 0; i < 30; ++i) {
+            initial += tokens[rng() % tokenCount];
+        }
+        Document doc(DocumentId{45}, initial);
+        doc.setDialect(lifecycleDialect());
+        EXPECT(matchesFreshDocument(doc));
+        for (int editIndex = 0; editIndex < 6 && g_failures == failuresBefore; ++editIndex) {
+            const size_t len = doc.textView().size();
+            const auto snap = [&](size_t pos) {
+                while (pos < len && pos > 0
+                       && (static_cast<unsigned char>(doc.textView()[pos]) & 0xC0) == 0x80) {
+                    --pos;
+                }
+                return pos;
+            };
+            size_t start = snap(rng() % (len + 1));
+            size_t end = snap(std::min(len, start + rng() % 6));
+            if (start > end) {
+                std::swap(start, end);
+            }
+            std::string insertion;
+            const size_t insertTokens = rng() % 10;
+            for (size_t i = 0; i < insertTokens; ++i) {
+                insertion += tokens[rng() % tokenCount];
+            }
+            auto edited = doc.edit(Edit{doc.version(), {start, end}, insertion,
+                                        std::nullopt, std::nullopt});
+            if (edited.isErr()) {
+                continue;
+            }
+            const unsigned op = rng() % 5;
+            if (op == 0) {
+                (void)doc.undo(doc.version());
+            } else if (op == 1) {
+                (void)doc.undo(doc.version());
+                (void)doc.redo(doc.version());
+            }
+            EXPECT(matchesFreshDocument(doc));
+        }
+    }
+}
+
 } // namespace
 
 
@@ -507,6 +627,8 @@ int main() {
     testTokenizerAndStaleSpans();
     testWorkspaceMultiDocumentIsolation();
     testLineMarkerRegions();
+    testBlockCommentStatesAfterMultiLinePaste();
+    testBlockCommentStatesRandomEditsMatchFreshDocument();
 
     if (g_failures == 0) {
         std::cout << "core_tests: ALL PASSED\n";

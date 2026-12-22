@@ -192,7 +192,7 @@ private:
     void updateLineIndexAfterPatch(size_t startByte, size_t removedLen,
                                    size_t removedUtf16, std::string_view insertedUtf8,
                                    size_t insertedUtf16, bool mayChangeLines);
-    void rebuildBlockCommentStatesFrom(size_t startLine);
+    void rebuildBlockCommentStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll = false);
     void rebuildMarkerStatesFrom(size_t startLine, size_t settleAfterLine, bool forceAll = false);
     static bool computeLineEndBlockCommentState(std::string_view lineText, bool startsInComment) noexcept;
     // Test-only access to the incremental marker revisit count (how many
