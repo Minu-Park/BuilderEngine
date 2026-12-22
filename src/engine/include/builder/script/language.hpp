@@ -49,6 +49,18 @@ struct Parameter {
 // Line breaks: CRLF, CR and LF.
 std::vector<Parameter> parseParameters(std::string_view source);
 
+// One `@interactive` marker line that did not become a parameter (see
+// parseParameters): `sourceLine` is 0-based and `message` says why there is
+// no slider and what to change. A line is never both a parameter and an
+// issue; a line that is only a comment, inside a block comment, or carries
+// the marker inside a string literal is neither.
+struct ParameterIssue {
+    int sourceLine = -1;  // 0-based
+    std::string message;
+};
+
+std::vector<ParameterIssue> findParameterIssues(std::string_view source);
+
 // --- Catalog -------------------------------------------------------------------
 
 // insertText e.g. "get()", "ImagePixelFormat::Mono8"; annotation e.g.
