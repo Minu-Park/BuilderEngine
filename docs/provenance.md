@@ -9,7 +9,7 @@ below. Use those commits to trace a line back to its original history.
 
 | Destination | Source repository | Source commit | Notes |
 | --- | --- | --- | --- |
-| `legacy/CodeEditor/` | `Minu-Park/CodeEditor` | `dcca47b7d5403e6927a362833659d2b468011e32` (v0.2.1, 2026-12-16) | Verbatim `git archive` of `CMakeLists.txt`, `README.md`, `RELEASE_NOTE.md`, `src/`, `tests/`. Reference and regression baseline only. |
+| `legacy/CodeEditor/` | `Minu-Park/CodeEditor` | `dcca47b7d5403e6927a362833659d2b468011e32` (v0.2.1, 2026-12-16) | Reference copy, removed after the port was complete (Minu-Park/Playground#1164). The files are in this repository's history up to `3810356b3684b4ddb67d161247165e707dd806ac` and in the source repository at this commit. |
 | `src/engine/platform/library_registry.cpp` | `Minu-Park/CodeEditor` `src/CodeEditor/LibraryRegistry.cpp` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (QObject signals became `LibraryRegistry::setChangeHandler` plus `revision()`). INI keys renamed to the BuilderEngine keys in the pre-integration cleanup (the legacy CodeEditor keys are neither read nor migrated). |
 | `src/engine/include/builder/engine/toolchain.hpp` (registry declarations) | `Minu-Park/CodeEditor` `src/CodeEditor/LibraryRegistry.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (public types are Qt-free std values). |
 | `src/engine/include/builder/engine/toolchain.hpp` (`ToolPaths`) | `Minu-Park/CodeEditor` `src/CodeEditor/ToolPaths.h` | `dcca47b7d5403e6927a362833659d2b468011e32` | Moved; Qt Core kept behind the platform layer; singleton/app-properties removed (hosts pass `ToolPaths` explicitly instead of `QCoreApplication` dynamic properties). |
@@ -33,7 +33,7 @@ Each file below was ported to Qt-free C++ (std types only; QString,
 QRegularExpression and QTextStream replaced by hand-written scanning); the
 logic and structure of the original stay recognizable. Equivalence is
 checked byte-for-byte by goldens generated from the original PG code
-(`tools/script-golden`, `tests/script/golden`).
+(`tests/script/golden`).
 
 | Destination | Source file (`Minu-Park/Playground` `42edb7220c7c9b5fbfb60e5acc355193d94e2017`) | Notes |
 | --- | --- | --- |
@@ -58,7 +58,7 @@ checked byte-for-byte by goldens generated from the original PG code
 | Destination | Source (`Minu-Park/CodeEditor` `QCodeEditor.h`, `dcca47b7`) | Notes |
 | --- | --- | --- |
 | `src/engine/document/dialect.cpp`, `EditingDialect` in `src/engine/include/builder/engine/dialect.hpp` | `CodeEditorDialect`, `CodeEditorBlockMarker`, `CodeEditorCommentDirective` (lines ~261-345) | Header-only legacy structs became the Qt-free `EditingDialect` with the same lookup semantics; colors became theme-token `role` strings. |
-| `src/engine/document/completion.cpp`, declarations in `src/engine/include/builder/engine/completion.hpp` | `completionPriority` / `sortCompletionsSemantically` / `defaultCompletionWords` (~61-148), `FuzzyFilterProxyModel` (~817-893), the `completionsReady` position check (~1047-1090), `keyPressEvent` completion rules (~1608-1888), `expandCommonCompletionPrefix` / `textUnderCursor` (~2304-2391), parentheses/function-name/signature/hover helpers (~2472-2930), occurrence highlighting (~1380-1415) | Ported to Qt-free functions over UTF-8 byte offsets. Qt's case-insensitive compare folds per code point; the legacy fuzzy matcher lower-cases per character. Parity with the legacy editor is checked by `tests/engine/legacy_parity_tests.cpp` (only built with `BUILDER_ENGINE_BUILD_LEGACY`). |
+| `src/engine/document/completion.cpp`, declarations in `src/engine/include/builder/engine/completion.hpp` | `completionPriority` / `sortCompletionsSemantically` / `defaultCompletionWords` (~61-148), `FuzzyFilterProxyModel` (~817-893), the `completionsReady` position check (~1047-1090), `keyPressEvent` completion rules (~1608-1888), `expandCommonCompletionPrefix` / `textUnderCursor` (~2304-2391), parentheses/function-name/signature/hover helpers (~2472-2930), occurrence highlighting (~1380-1415) | Ported to Qt-free functions over UTF-8 byte offsets. Qt's case-insensitive compare folds per code point; the legacy fuzzy matcher lower-cases per character. Parity with the legacy editor was checked by a differential test until `legacy/CodeEditor/` was removed. |
 | Dialect commands in `src/engine/document/document.cpp`, dialect token spans in `src/engine/document/tokenizer.cpp` | `expandBlockMarker` (~2169-2211), `insertCompletion` / `moveDirectiveIntoComment` (~2213-2470), highlighter dialect rules (~440-505) | `cmdEnter` marker expansion, `cmdCommitCompletion`, `cmdMoveDirectiveIntoComment` and `cmdApplyExpansion` replace the previous hard-coded `@init`/`@release` handling; tokenizer `BlockMarker`/`EmphasizedCall` spans come from the document dialect. |
 | `src/engine/document/unicode_case_tables.inc`, `tools/unicode-case/` | Generated with Qt 6.12.1 (Homebrew `/opt/homebrew`) `QChar::toLower` / `QChar::toCaseFolded` (`char32_t` overloads) | Sorted pair tables for every code point whose simple mapping differs from the input; the generator is a standalone project (see `tools/unicode-case/README.md`) and is not part of the default build. |
 
@@ -118,12 +118,6 @@ namespace, the BuilderEngine targets and the public Engine headers.
 | `src/engine/document/`, `src/engine/include/builder/engine/` | Spike A native document core (revision-checked edits, undo coalescing, native editing commands, UTF-8/UTF-16 mapping, tokenizer). |
 | `src/engine/platform/` | Gate 4 platform layer (process groups with cancellation and timeout, clangd JSON-RPC session). |
 | `src/engine/script/` | P2c script language/build core, ported from Playground (see the P2c table above). |
-| `tools/script-golden/`, `tests/script/` | P2c golden generator and fixtures/goldens recorded from the original PG sources. |
+| `tests/script/` | P2c fixtures, and goldens recorded from the original PG sources. The generator (`tools/script-golden/`) was removed together with `legacy/CodeEditor/`. |
 | `tests/engine/` | Spike A core tests and Gate 4 platform tests; script golden/compile tests in `script_tests.cpp`. |
 | `tests/policy/`, `tests/consumer/`, `cmake/` | New in P1. |
-
-## Updating legacy sources
-
-`legacy/CodeEditor/` is not edited in place. If a later CodeEditor commit must
-be compared, re-import it with `git archive <commit>` and update the commit in
-the table above in the same change.

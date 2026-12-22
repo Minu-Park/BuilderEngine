@@ -11,8 +11,7 @@ Status: Stage 1 (authoring). Engine P1–P2 done; BuilderEditor in progress
 - `src/contracts/`: Qt-free contracts for text, edits, results, diagnostics and builds.
 - `src/engine/`: Qt-free document (editing dialect, completion assistance, tokenizer) and script cores, and the private platform layer, which uses Qt Core.
 - `src/editor/`: BuilderEditor, the Qt Quick editor (optional; see below).
-- `legacy/CodeEditor/`: the imported legacy widget, kept for reference and regression comparison. It is not installed.
-- `tools/`: standalone generators, not part of the default build (`script-golden` for the Playground goldens, `unicode-case` for the case-mapping tables).
+- `tools/`: a standalone generator for the case-mapping tables (`unicode-case`), not part of the default build.
 - `tests/`: engine tests, dependency-policy tests and the installed-consumer test.
 - `docs/`: [architecture](docs/architecture.md), [provenance](docs/provenance.md), and the [documentation index](docs/INDEX.md) routing to `docs/operations/` (build/validation) and `docs/workflow/` (development, review, publication, test design).
 

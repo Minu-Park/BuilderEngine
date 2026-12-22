@@ -7,28 +7,18 @@ below). `tests/engine/script_tests.cpp` compares the Qt-free
 BuilderEngine implementation against every file here.
 
 - Source: `Minu-Park/Playground` at `42edb7220c7c9b5fbfb60e5acc355193d94e2017`
-  (the PG checkout the port was taken from), plus BuilderEngine's
-  `legacy/CodeEditor` for the CE headers and semantic completion sort.
+  (the PG checkout the port was taken from), plus `Minu-Park/CodeEditor` at
+  `dcca47b7d5403e6927a362833659d2b468011e32` for the CE headers and semantic
+  completion sort.
 - Fixtures live in `tests/script/fixtures/` (scripts, compiler logs, and
   the BOM/CRLF document-load sample).
-- Generator: `tools/script-golden/` (a standalone CMake project; it is not
-  part of the normal BuilderEngine build).
 
-Regenerate from the BuilderEngine repository root:
-
-```
-cmake -S tools/script-golden -B /tmp/builder-engine-script-golden-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=/opt/homebrew -DPLAYGROUND_SOURCE_DIR=/path/to/Playground-checkout
-cmake --build /tmp/builder-engine-script-golden-build --parallel 4
-/tmp/builder-engine-script-golden-build/script-golden tests/script/fixtures tests/script/golden
-```
-
-On machines where Qt 6 is found without help, drop `-DCMAKE_PREFIX_PATH`.
-The generator overwrites the `.txt` goldens; this README is not touched.
-Only regenerate when the PG sources at the recorded commit change.
-Rerunning the old generator would drop the intentional differences below
-from the `.gen.txt` goldens; refresh those files from the test's own
+The original outputs were recorded once and are not regenerated: the
+generator was removed (see `docs/provenance.md`), and running it again would
+drop the intentional differences below from the `.gen.txt` goldens. After an
+intentional wrapper-text change, refresh those files from the test's own
 serialized comparable output (`serializeGenerated` over the normalized
-generated source) after intentional wrapper-text changes instead.
+generated source).
 
 ## Intentional differences checked by the test
 

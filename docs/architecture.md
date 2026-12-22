@@ -26,7 +26,6 @@ that the build enforces today.
 | `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a`; links `BuilderEngine::Runtime` PUBLIC (the runtime objects exist only in the Runtime archive) | Qt Core as a link-only dependency | Yes |
 | `BuilderEngine::Editor` | Static library `libBuilderEditor.a` and the `Builder.Editor 1.0` static QML module (BuilderEditor); built only with `BUILDER_ENGINE_BUILD_EDITOR=ON` | Qt Gui, Qml, Quick | Not yet |
-| `CodeEditor::CodeEditor` | Legacy Qt Widgets editor, imported verbatim | Qt Widgets | No |
 | `BuilderEngineScriptEditorHost` | Opt-in Widgets host example mounting `ScriptEditorView` (MDI, dialogs, background toolchain/clangd); built only with `BUILDER_ENGINE_BUILD_EDITOR` + `BUILDER_ENGINE_BUILD_EXAMPLES` | Qt Widgets, QuickWidgets | No |
 
 Public headers (`builder/contracts/*`, `builder/engine/*`) include no Qt
@@ -36,8 +35,8 @@ uses `QProcess` and Qt JSON.
 
 Embedding with `add_subdirectory`: every target and ctest name is
 BuilderEngine-prefixed (`BuilderEngineDocumentTests` and so on), so a
-parent build cannot collide with them. `BUILDER_ENGINE_BUILD_LEGACY` and
-`BUILDER_ENGINE_BUILD_EXAMPLES` default OFF;
+parent build cannot collide with them. `BUILDER_ENGINE_BUILD_EXAMPLES`
+defaults OFF;
 `BUILDER_ENGINE_BUILD_TESTS` may be set ON by the parent. The
 `BuilderEngineParentProject` test configures a throwaway parent that
 add_subdirectory()s this project with tests ON next to its own
@@ -54,7 +53,7 @@ link closure once all targets exist and fails configuration on a violation.
 | `ALL` | Contracts, document core, script core, runtime core and `BuilderEngine::Runtime` | Any Qt target, Qt include directory, or other engine object/static target (the Runtime closure is Contracts, Threads and the platform loader only) |
 | `GUI` | Engine | Qt Gui, Widgets, Quick, Qml, QuickWidgets, QuickControls2, OpenGL; BuilderEditor |
 | `EDITOR` | BuilderEditor and its QML plugin | Qt Widgets, QuickWidgets, OpenGLWidgets |
-| Every policy | All of the above | Playground targets (including the PlaygroundUI SDK), GraphicsViewer, VTK, legacy CodeEditor |
+| Every policy | All of the above | Playground targets (including the PlaygroundUI SDK), GraphicsViewer, VTK |
 
 The tests check each rule:
 
@@ -319,10 +318,8 @@ are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
 by goldens recorded from the original PG code:
 
 - `tests/script/fixtures/` holds the script/log fixtures.
-- `tools/script-golden/` is a standalone generator project (not part of the
-  normal build) that compiles the original PG sources plus the legacy
-  CodeEditor and writes `tests/script/golden/`; regeneration commands are
-  in `tests/script/golden/README.md`.
+- `tests/script/golden/` holds the recorded outputs. How they were recorded
+  and how to update them is in `tests/script/golden/README.md`.
 - `BuilderEngineScriptTests` compares the implementation byte-for-byte with every
   golden and compiles the generated source into a shared library in a
   Unicode scratch directory, checking the exported version and
@@ -806,10 +803,7 @@ tables in `src/engine/document/unicode_case_tables.inc` covering every code
 point whose simple lower/case-folded mapping differs from the input, looked
 up by binary search, so the document core stays Qt-free. The engine contract
 is per code point; the legacy editor iterated UTF-16 code units, which for
-supplementary-plane cased letters maps surrogates to themselves instead
-(the differential parity test in `tests/engine/legacy_parity_tests.cpp`
-compares the engine against the legacy algorithms for the BMP/emoji corpus
-and against `QChar` for every code point's table entry).
+supplementary-plane cased letters maps surrogates to themselves instead.
 
 `builder::script::CatalogEntry` is an alias for `engine::CompletionCandidate`,
 and the script catalog is sorted with the same `engine::sortCompletionsSemantically`.

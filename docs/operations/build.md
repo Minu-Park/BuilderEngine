@@ -1,6 +1,6 @@
 # Configure and build
 
-The hosted-CI configuration is the headless preset for the host platform: tests ON; editor, legacy and examples OFF. Select it by host OS (`be-headless-linux`, `be-headless-macos` or `be-headless-windows`):
+The hosted-CI configuration is the headless preset for the host platform: tests ON; editor and examples OFF. Select it by host OS (`be-headless-linux`, `be-headless-macos` or `be-headless-windows`):
 
 ```sh
 cmake --preset be-headless-<os> -DCMAKE_PREFIX_PATH=<qt-prefix>

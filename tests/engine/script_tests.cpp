@@ -1,6 +1,5 @@
 // Script layer tests: byte-for-byte comparison against the PG goldens in
-// tests/script/golden (regeneration: tools/script-golden, see the golden
-// README), plus real-toolchain compiles of the generated source. This TU is
+// tests/script/golden (see the golden README), plus real-toolchain compiles of the generated source. This TU is
 // std-only and links BuilderEngine::Engine, like toolchain_tests.
 #include "builder/script/build.hpp"
 #include "builder/script/language.hpp"

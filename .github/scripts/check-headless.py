@@ -1,6 +1,6 @@
 """Run the hosted BE headless proof in an already configured C++ environment.
 
-Configures the per-OS ``be-headless-*`` preset (tests ON; editor, legacy and
+Configures the per-OS ``be-headless-*`` preset (tests ON; editor and
 examples OFF), builds it, runs the full ctest suite, and then verifies the
 JUnit report against the exact expected test roster. Two silent-pass holes
 in the test harness are closed here:
@@ -71,7 +71,6 @@ def check_configuration():
         "CMAKE_BUILD_TYPE": "Release",
         "BUILDER_ENGINE_BUILD_TESTS": "ON",
         "BUILDER_ENGINE_BUILD_EDITOR": "OFF",
-        "BUILDER_ENGINE_BUILD_LEGACY": "OFF",
         "BUILDER_ENGINE_BUILD_EXAMPLES": "OFF",
     }
     cache = {}

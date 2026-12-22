@@ -34,7 +34,7 @@ A local run without a detectable compiler or clangd produces the same skip marke
 ## Not covered by hosted CI
 
 - The editor configuration (`BUILDER_ENGINE_BUILD_EDITOR=ON`): it needs the PlaygroundUI SDK (Playground `DesignSystem`, component `PluginSDK`), which does not exist as a standalone artifact. Playground CI and manual runs cover it; hosted BE CI never configures it.
-- The legacy CodeEditor target and the script-editor host example (both OFF by default).
+- The script-editor host example (OFF by default).
 - Consumer acceptance beyond the in-tree installed-consumer and parent-project tests, which are part of the 16-test headless roster.
 
 ## Focused regression coverage

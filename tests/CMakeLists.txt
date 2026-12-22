@@ -1,8 +1,7 @@
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core)
 
 # On Windows the test executables and the tools they spawn (clangd, clang++)
-# find their DLLs/executables through PATH. The legacy CodeEditor test uses
-# the same cmake -E env wrapping.
+# find their DLLs/executables through PATH.
 if(WIN32)
     find_program(_builder_engine_clangd clangd HINTS "C:/Program Files/LLVM/bin")
     set(_builder_engine_extra_path "")
@@ -183,20 +182,6 @@ add_test(NAME BuilderEngineParentProject
             -DCONFIG=$<CONFIG>
             -P ${CMAKE_CURRENT_SOURCE_DIR}/consumer/RunParentProject.cmake)
 set_tests_properties(BuilderEngineParentProject PROPERTIES TIMEOUT 600)
-
-# Differential parity against the legacy CodeEditor: only with the legacy
-# target. Qt Widgets test target, not part of the Engine.
-if(BUILDER_ENGINE_BUILD_LEGACY)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
-    add_executable(BuilderEngineLegacyParityTests engine/legacy_parity_tests.cpp
-        ${PROJECT_SOURCE_DIR}/legacy/CodeEditor/src/CodeEditor/QCodeEditor.h)
-    set_target_properties(BuilderEngineLegacyParityTests PROPERTIES AUTOMOC ON)
-    target_include_directories(BuilderEngineLegacyParityTests PRIVATE ${PROJECT_SOURCE_DIR}/legacy/CodeEditor/src)
-    target_link_libraries(BuilderEngineLegacyParityTests PRIVATE BuilderEngine::Engine Qt6::Widgets)
-    builder_engine_add_test(BuilderEngineLegacyParityTests)
-    set_tests_properties(BuilderEngineLegacyParityTests PROPERTIES
-        ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 300)
-endif()
 
 if(BUILDER_ENGINE_BUILD_EDITOR)
     add_subdirectory(editor)
