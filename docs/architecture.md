@@ -234,7 +234,9 @@ or octal, with digit separators and suffixes; true/false/1/0 for bool)
 becomes a parameter, and only that line is replaced by the generated
 declaration. Any other `@interactive` line (a `const` declaration, an
 expression or name default) stays in the generated source as ordinary code
-with no slider. Generated defaults round-trip exactly: the emitted text is
+with no slider. For `int`, the literal must also fit in `int` after
+truncation, and the parameter bounds are clamped to the `int` range, so the
+generated `static_cast<int>` conversion can never go out of range. Generated defaults round-trip exactly: the emitted text is
 the smallest `%g` precision from 6 to 17 that parses back to the same
 double. With `@init`, the declarations are emitted before the preamble
 (everything before `@init`), so preamble code can use the parameters.

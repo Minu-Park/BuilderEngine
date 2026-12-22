@@ -1397,6 +1397,40 @@ void interactiveLiteralDefaults() {
         CHECK(goodRange[0].minValue == 2.0);
         CHECK(goodRange[0].maxValue == 8.0);
     }
+
+    // For int, a literal that does not fit after truncation is not a
+    // parameter (its generated static_cast<int> would be out of range);
+    // both int limits themselves still are. Other types are unaffected.
+    expectNoParam("int probe = 0xFFFFFFFF; // @interactive");
+    expectNoParam("int probe = 2147483648; // @interactive");
+    expectNoParam("int probe = -2147483649; // @interactive");
+    expectParam("int probe = 2147483647; // @interactive", 2147483647.0);
+    expectParam("int probe = -2147483648; // @interactive", -2147483648.0);
+    expectParam("double probe = 0xFFFFFFFF; // @interactive", 4294967295.0);
+
+    // Int bounds are clamped to the int range, from the heuristic and
+    // from an explicit range alike.
+    const std::vector<Parameter> clampedHeuristic =
+        parseParameters("int probe = 2000000000; // @interactive\n");
+    CHECK(clampedHeuristic.size() == 1);
+    if (clampedHeuristic.size() == 1) {
+        CHECK(clampedHeuristic[0].minValue == 0.0);
+        CHECK(clampedHeuristic[0].maxValue == 2147483647.0);
+    }
+    const std::vector<Parameter> clampedNegative =
+        parseParameters("int probe = -2000000000; // @interactive\n");
+    CHECK(clampedNegative.size() == 1);
+    if (clampedNegative.size() == 1) {
+        CHECK(clampedNegative[0].minValue == -2147483648.0);
+        CHECK(clampedNegative[0].maxValue == 0.0);
+    }
+    const std::vector<Parameter> clampedRange =
+        parseParameters("int probe = 5; // @interactive-range(-3000000000, 3000000000)\n");
+    CHECK(clampedRange.size() == 1);
+    if (clampedRange.size() == 1) {
+        CHECK(clampedRange[0].minValue == -2147483648.0);
+        CHECK(clampedRange[0].maxValue == 2147483647.0);
+    }
 }
 
 void nonParameterLinesStayLive() {
@@ -1454,6 +1488,22 @@ void nonParameterLinesStayLive() {
     const std::string externalText = generateUnifiedSource(externalScript, {external}).text;
     CHECK(countOccurrences(externalText, "double external =") == 1);
     CHECK(externalText.find("[interactive parameter]") == std::string::npos);
+
+    // Int literals outside the int range are rejected as parameters and
+    // their lines stay live (0xFFFFFFFF keeps its ordinary -1 meaning).
+    const std::string overflowScript =
+        "int overflow = 0xFFFFFFFF; // @interactive\n"
+        "int overflowDec = 2147483648; // @interactive\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    CHECK(parseParameters(overflowScript).empty());
+    const std::string overflowText =
+        generateUnifiedSource(overflowScript, parseParameters(overflowScript)).text;
+    CHECK(overflowText.find("    int overflow = 0xFFFFFFFF; // @interactive") != std::string::npos);
+    CHECK(overflowText.find("    int overflowDec = 2147483648; // @interactive") != std::string::npos);
+    CHECK(overflowText.find("[interactive parameter] int overflow") == std::string::npos);
+    CHECK(overflowText.find("int overflow = static_cast") == std::string::npos);
+    CHECK(overflowText.find("int overflowDec = static_cast") == std::string::npos);
 }
 
 void preambleParameterOrderAndMapping() {

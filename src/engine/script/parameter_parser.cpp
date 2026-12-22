@@ -494,6 +494,18 @@ std::vector<Parameter> parseParameters(std::string_view source) {
             if (!parseNumericLiteral(defStr, literal)) {
                 continue;
             }
+            // An int parameter is generated as static_cast<int>(default), so
+            // a literal whose truncated value does not fit in int would be
+            // an out-of-range conversion. Such a line is not a parameter
+            // and keeps its ordinary C++ meaning (0xFFFFFFFF is -1 there).
+            const double intMin = static_cast<double>(std::numeric_limits<int>::min());
+            const double intMax = static_cast<double>(std::numeric_limits<int>::max());
+            if (typeStr == "int") {
+                const double truncated = std::trunc(literal.value);
+                if (truncated < intMin || truncated > intMax) {
+                    continue;
+                }
+            }
             p.defaultValue = literal.value;
 
             // Set min/max. An explicit range whose values do not parse
@@ -534,6 +546,24 @@ std::vector<Parameter> parseParameters(std::string_view source) {
                 p.minValue = p.defaultValue;
             } else if (p.defaultValue > p.maxValue) {
                 p.maxValue = p.defaultValue;
+            }
+
+            // An int slider always feeds static_cast<int>(...), so its
+            // bounds must stay inside the int range however they were
+            // derived (the default*2 heuristic included).
+            if (typeStr == "int") {
+                if (p.minValue < intMin) {
+                    p.minValue = intMin;
+                }
+                if (p.minValue > intMax) {
+                    p.minValue = intMax;
+                }
+                if (p.maxValue < intMin) {
+                    p.maxValue = intMin;
+                }
+                if (p.maxValue > intMax) {
+                    p.maxValue = intMax;
+                }
             }
 
             // Determine decimals
