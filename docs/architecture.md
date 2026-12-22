@@ -149,7 +149,10 @@ dispatcher thread, never on the caller's thread and never under a service
 lock; hosts marshal to their UI thread. Destruction first completes pending
 requests with `Unavailable`, then closes clangd and joins its threads; a
 clangd crash completes pending requests with `Unavailable` and moves the
-service to `Failed`. The service keeps no timers (the legacy 20 ms
+service to `Failed`. State transitions are decided and their callbacks
+enqueued under the same critical section, so callback order always equals
+state order; a process that dies during `start()` makes `start()` fail
+instead of reporting `Ready`. The service keeps no timers (the legacy 20 ms
 semantic-token timer and every debounce were dropped): debouncing is the
 editor's job, and `requestSemanticTokens` sends immediately.
 
@@ -491,7 +494,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineBridgeTests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
 | `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
-| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
+| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, clangd-crash restart recovery (resync without an edit, old-service results dropped, attempt limit, no retry when clangd is missing, destruction during a pending restart), and off-GUI-thread teardown with in-flight requests |
 | `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
@@ -524,11 +527,12 @@ signals (`completionReady`, `signatureHelpReady`, `hoverReady` as
 variant maps); the bridge re-emits them for the QML presentation
 described under [Completion, signature help and hover](#completion-signature-help-and-hover).
 
-Threading: a dedicated worker thread owns the service — `start()` (which
-blocks on clangd `initialize`), every `setDocument` (so the document
-builder never runs on the GUI thread), every request and the destructor
-run there. The GUI thread never blocks on clangd. Service callbacks
-arrive on the service's internal thread and are marshaled with
+Threading: a dedicated worker thread per service generation owns the
+service — `start()` (which blocks on clangd `initialize`), every
+`setDocument` (so the document builder never runs on the GUI thread),
+every request and the destructor run there. The GUI thread never blocks
+on clangd. Service callbacks arrive on the service's internal thread and
+are marshaled with
 `QMetaObject::invokeMethod(<client context>, ..., Qt::QueuedConnection)`,
 so nothing is delivered after the client is destroyed. The client
 destructor signals the worker to destroy the service and detaches from
@@ -536,6 +540,23 @@ the thread, returning promptly; the service is destroyed on the worker
 thread. Every delivered result is dropped unless its service revision is
 the current mapped revision for the bridge's current document slot;
 byte ranges convert through the native document (`byteToUtf16`).
+
+Crash recovery: the client restarts the service itself when clangd dies
+after reaching Ready. The state stays `Failed` with a detail announcing
+the scheduled restart, then goes through `Starting` to `Ready`; at most
+3 consecutive attempts run, after about 1 s, 2 s and 4 s, and the counter
+resets once a service has stayed Ready for 60 s. A start that never
+reached Ready (clangd missing, `initialize` failure or timeout) stays
+`Failed` without retries; inside a restart sequence such a failure
+consumes one attempt. Each attempt uses a fresh Core and worker built
+from a fresh copy of the base options; the old generation is retired
+exactly like destruction (non-blocking, GUI thread never waits).
+Deliveries carry their source Core and are dropped when it is no longer
+current, service revisions stay monotonic across restarts, and on the
+new Ready the current document is resynchronized even if it did not
+change, so diagnostics and tokens return without an edit. Requests made
+while the service is down complete as `Unavailable`. Destroying the
+client cancels a pending restart.
 
 Presentation follows the legacy editor: a red wave underline over each
 diagnostic range (a `QSyntaxHighlighter` format, never a document edit,
