@@ -77,7 +77,13 @@ behind std types. There is no process-wide singleton and no
 the engine never probes a host install layout. Compile plans for GNU-style
 drivers pass configured libraries after the source so the linker can resolve
 symbols from static archives. The order of the configured libraries is
-preserved. Registry changes are reported through
+preserved. Link validation accepts exactly the files the linker would find
+for the normalized name (one leading `-l` stripped; POSIX
+`lib<name>.dylib`/`.tbd`/`.a` on macOS and `lib<name>.so`/`.a` on Linux,
+Windows `<name>.lib`), while the Windows runtime DLL check keeps its
+version-suffix wildcard. A header-only entry (`libraries` empty) may leave
+`libraryDir` (and `runtimeDir` on Windows) empty; a configured directory
+must still exist. Registry changes are reported through
 `LibraryRegistry::setChangeHandler` and counted by `LibraryRegistry::revision()`.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner
@@ -197,9 +203,11 @@ nothing changed. Store revisions advance on every text change, save and
 build-state transition, and the change handler runs once after each completed
 change, never mid-change. `modified` compares the live text with the kept
 save baseline (lengths first, then bytes), so undoing back to the saved text
-clears it. Saves are atomic: a temporary file in the destination directory is
-written and then renamed over the destination, and a failed save leaves the
-old file untouched with no temporary file behind. Every document carries the
+clears it. Saves are atomic: symlinks are followed to the real target, a
+temporary file in the target's directory is written (on POSIX with an existing
+target's permission bits, applied before the content) and then renamed over
+the target, never replacing a link itself; a failed save leaves the target
+untouched with no temporary file behind. Every document carries the
 workspace dialect (`dialect().editing` unless the host supplies one).
 
 Script build: `buildScript` plans, writes and compiles one script on the
@@ -228,6 +236,23 @@ the block, so these errors map to the parameter's variable name. clangd is
 unaffected because LSP positions and the source map use physical lines. The
 golden comparison removes exactly these directives, checking each number,
 before comparing with the Playground output.
+
+Only a declaration whose default is a numeric literal (decimal, hex, binary
+or octal, with digit separators and suffixes; true/false/1/0 for bool)
+becomes a parameter, and only that line is replaced by the generated
+declaration. Any other `@interactive` line (a `const` declaration, an
+expression or name default) stays in the generated source as ordinary code
+with no slider. For `int`, the literal must also fit in `int` after
+truncation, and the parameter bounds are clamped to the `int` range, so the
+generated `static_cast<int>` conversion can never go out of range.
+The default has the value the compiler gives the written declaration: a
+literal is rounded to the type its suffix names, and a `float` declaration
+to `float`. A default this cannot reproduce, such as a negated unsigned
+literal in a `double`, stays ordinary code.
+Generated defaults round-trip exactly: the emitted text is the smallest
+`%g` precision from 6 to 17 that parses back to the same
+double. With `@init`, the declarations are emitted before the preamble
+(everything before `@init`), so preamble code can use the parameters.
 
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <sstream>
 
 #if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
 #include <dlfcn.h>
@@ -216,17 +217,17 @@ void registryKeepsLinkAndRuntimeSearchSeparate() {
 
 #if defined(_WIN32)
     const std::string secondName = "second.LiB";
-    const std::string firstLinkFile = "first-1.lib";
-    const std::string secondLinkFile = "libsecond.LiB";
+    const std::string firstLinkFile = "first.lib";
+    const std::string secondLinkFile = "second.LiB";
     const std::string wrongLinkFile = "libsecond-other.LiB";
 #elif defined(__APPLE__)
     const std::string secondName = "second";
-    const std::string firstLinkFile = "libfirst-1.dylib";
+    const std::string firstLinkFile = "libfirst.dylib";
     const std::string secondLinkFile = "libsecond.a";
     const std::string wrongLinkFile = "libsecond.dll";
 #else
     const std::string secondName = "second";
-    const std::string firstLinkFile = "libfirst-1.so";
+    const std::string firstLinkFile = "libfirst.so";
     const std::string secondLinkFile = "libsecond.a";
     const std::string wrongLinkFile = "libsecond.dll";
 #endif
@@ -287,6 +288,257 @@ void registryKeepsLinkAndRuntimeSearchSeparate() {
 #else
     CHECK(validateLibrary(library).ok);
 #endif
+
+    fs::remove_all(scratch);
+}
+
+void linkLibraryValidationNormalizesAndMatchesExactly() {
+    const fs::path scratch = makeTempDir("link-exact");
+    const fs::path includeDir = scratch / "include";
+    const fs::path libraryDir = scratch / "lib";
+    const fs::path runtimeDir = scratch / "bin";
+    fs::create_directories(includeDir);
+    fs::create_directories(libraryDir);
+    fs::create_directories(runtimeDir);
+#if defined(_WIN32)
+    createEmptyFile(libraryDir / "foo.lib");
+    createEmptyFile(runtimeDir / "foo.dll");
+    const fs::path platformLinkFile = libraryDir / "foo.lib";
+#elif defined(__APPLE__)
+    createEmptyFile(libraryDir / "libfoo.dylib");
+    const fs::path platformLinkFile = libraryDir / "libfoo.dylib";
+#else
+    createEmptyFile(libraryDir / "libfoo.so");
+    const fs::path platformLinkFile = libraryDir / "libfoo.so";
+#endif
+
+    Library base;
+    base.id = "Demo";
+    base.displayName = "Demo";
+    base.includeDir = utf8Path(includeDir);
+    base.libraryDir = utf8Path(libraryDir);
+    base.runtimeDir = utf8Path(runtimeDir);
+
+    const auto validateEntry = [&](const char* entry) {
+        Library library = base;
+        library.libraries = {entry};
+        return validateLinkLibraries(library);
+    };
+    const auto validateFullEntry = [&](const char* entry) {
+        Library library = base;
+        library.libraries = {entry};
+        return validateLibrary(library);
+    };
+
+    // Exact names and the -l flag spelling denote the same link library.
+    CHECK(validateEntry("foo").ok);
+    CHECK(validateFullEntry("foo").ok);
+    CHECK(validateEntry("-lfoo").ok);
+    CHECK(validateFullEntry("-lfoo").ok);
+
+#if defined(_WIN32)
+    CHECK(validateEntry("foo.lib").ok);
+    CHECK(validateEntry("-lfoo.lib").ok);
+    CHECK(validateFullEntry("-lfoo.lib").ok);
+    // The build passes "<name>.lib" to the linker, so a lib-prefixed file
+    // satisfies only an entry that itself carries the prefix.
+    createEmptyFile(libraryDir / "libbar.lib");
+    createEmptyFile(runtimeDir / "libbar.dll");
+    CHECK(!validateEntry("bar").ok);
+    CHECK(validateEntry("libbar").ok);
+    CHECK(validateFullEntry("libbar").ok);
+#endif
+
+    // A prefix of the real name is not a library the linker would find,
+    // and wildcard characters in an entry are literal characters.
+    const auto prefix = validateEntry("fo");
+    CHECK(!prefix.ok);
+    CHECK(contains(prefix.errorDetail, "fo"));
+    CHECK(!validateEntry("fooo").ok);
+    CHECK(!validateEntry("f*o").ok);
+    CHECK(!validateEntry("f?o").ok);
+
+#if !defined(_WIN32)
+    // A symlink to the exact library file is accepted; a broken symlink
+    // is not a library file.
+    const fs::path target = libraryDir / "foo-target.bin";
+    createEmptyFile(target);
+    fs::remove(platformLinkFile);
+    std::error_code ec;
+    fs::create_symlink(target, platformLinkFile, ec);
+    CHECK(!ec);
+    CHECK(validateEntry("foo").ok);
+    CHECK(validateEntry("-lfoo").ok);
+    fs::remove(platformLinkFile);
+    fs::create_symlink(libraryDir / "missing-target", platformLinkFile, ec);
+    CHECK(!ec);
+    CHECK(!validateEntry("foo").ok);
+#endif
+
+    fs::remove_all(scratch);
+}
+
+void headerOnlyLibraryIsValidWithoutLinkDirectories() {
+    const fs::path scratch = makeTempDir("header-only");
+    const fs::path includeDir = scratch / "include";
+    fs::create_directories(includeDir);
+    writeFile(includeDir / "demo.h", "#pragma once\n");
+
+    Library headerOnly;
+    headerOnly.id = "HeaderOnly";
+    headerOnly.displayName = "Header Only";
+    headerOnly.includeDir = utf8Path(includeDir);
+    headerOnly.signatureHeaders = {"demo.h"};
+    // libraries, libraryDir and runtimeDir stay empty.
+
+    CHECK(validateLibraryPaths(headerOnly).ok);
+    CHECK(validateLinkLibraries(headerOnly).ok);
+    CHECK(validateRuntimeLibraries(headerOnly).ok);
+    CHECK(validateLibrary(headerOnly).ok);
+
+    // A configured-but-missing library directory is still rejected.
+    headerOnly.libraryDir = utf8Path(scratch / "missing-lib");
+    const auto missingLibraryDir = validateLibraryPaths(headerOnly);
+    CHECK(!missingLibraryDir.ok);
+    CHECK(contains(missingLibraryDir.errorDetail, "does not exist"));
+    CHECK(validateLibrary(headerOnly).errorDetail == missingLibraryDir.errorDetail);
+    headerOnly.libraryDir.clear();
+
+#if defined(_WIN32)
+    headerOnly.runtimeDir = utf8Path(scratch / "missing-runtime");
+    const auto missingRuntimeDir = validateRuntimeLibraries(headerOnly);
+    CHECK(!missingRuntimeDir.ok);
+    CHECK(contains(missingRuntimeDir.errorDetail, "does not exist"));
+    CHECK(validateLibrary(headerOnly).errorDetail == missingRuntimeDir.errorDetail);
+    headerOnly.runtimeDir.clear();
+#endif
+
+    // With link libraries present, the empty directories are rejected again.
+    Library linked = headerOnly;
+    linked.libraries = {"foo"};
+    const auto emptyLibraryDir = validateLibraryPaths(linked);
+    CHECK(!emptyLibraryDir.ok);
+    CHECK(contains(emptyLibraryDir.errorDetail, "Library directory is empty."));
+#if defined(_WIN32)
+    const auto emptyRuntimeDir = validateRuntimeLibraries(linked);
+    CHECK(!emptyRuntimeDir.ok);
+    CHECK(contains(emptyRuntimeDir.errorDetail, "Runtime directory is empty."));
+#endif
+    linked.libraryDir = utf8Path(scratch / "missing-lib");
+    CHECK(!validateLibraryPaths(linked).ok);
+    CHECK(!validateLibrary(linked).ok);
+
+    fs::remove_all(scratch);
+}
+
+void buildArgumentsNormalizeDashL(const char* argv0) {
+    const fs::path scratch = makeTempDir("link-args");
+    const fs::path includeDir = scratch / "include";
+    const fs::path libraryDir = scratch / "lib";
+    const fs::path runtimeDir = scratch / "bin";
+    fs::create_directories(includeDir);
+    fs::create_directories(libraryDir);
+    fs::create_directories(runtimeDir);
+    writeFile(scratch / "unit.cpp", "extern \"C\" int probe() { return 0; }\n");
+#if defined(_WIN32)
+    createEmptyFile(libraryDir / "foo.lib");
+    createEmptyFile(runtimeDir / "foo.dll");
+#elif defined(__APPLE__)
+    createEmptyFile(libraryDir / "libfoo.dylib");
+#else
+    createEmptyFile(libraryDir / "libfoo.so");
+#endif
+
+    const auto makeEntry = [&](const char* entry) {
+        Library library;
+        library.id = "Demo";
+        library.displayName = "Demo";
+        library.includeDir = utf8Path(includeDir);
+        library.libraryDir = utf8Path(libraryDir);
+        library.runtimeDir = utf8Path(runtimeDir);
+        library.libraries = {entry};
+        library.available = true;
+        return library;
+    };
+    const auto prepareWith = [&](const Library& entry, bool msvcLike) {
+        BuildEnvironment env;
+        if (msvcLike) {
+            env.compilerPath = "cl";
+            env.compilerId = "MSVC";
+            env.sharedLibrarySuffix = ".dll";
+        } else {
+            env.compilerPath = utf8Path(fs::absolute(pathFromUtf8(argv0)));
+            env.compilerId = "Clang";
+            env.sharedLibrarySuffix = ".dylib";
+        }
+        env.libraries = {entry};
+        std::string error;
+        auto plan = prepareCompile(env, {utf8Path(scratch), "unit.cpp", {}}, &error);
+        CHECK(plan.has_value());
+        if (!plan) std::cerr << "prepareCompile failed: " << error << "\n";
+        return plan;
+    };
+    const auto gnuLinkArgs = [](const std::optional<CompilePlan>& plan) {
+        std::vector<std::string> result;
+        if (plan) {
+            for (const std::string& argument : plan->arguments) {
+                if (startsWith(argument, "-l")) result.push_back(argument);
+            }
+        }
+        return result;
+    };
+    const auto msvcLinkArgs = [](const std::optional<CompilePlan>& plan) {
+        std::vector<std::string> result;
+        if (!plan) return result;
+        if (plan->compilerPath == "cmd.exe") {
+            std::istringstream stream(readFile(pathFromUtf8(plan->arguments.back())));
+            std::string token;
+            while (stream >> token) {
+                if (endsWith(token, ".lib")) result.push_back(token);
+            }
+        } else {
+            for (const std::string& argument : plan->arguments) {
+                if (endsWith(argument, ".lib")) result.push_back(argument);
+            }
+        }
+        return result;
+    };
+
+    // "-lfoo" and "foo" build the same linker arguments on both dialects.
+    const auto gnuPlain = gnuLinkArgs(prepareWith(makeEntry("foo"), false));
+    const auto gnuDashed = gnuLinkArgs(prepareWith(makeEntry("-lfoo"), false));
+    CHECK(gnuPlain == gnuDashed);
+    CHECK(gnuPlain == std::vector<std::string>{"-lfoo"});
+
+    const auto msvcPlain = msvcLinkArgs(prepareWith(makeEntry("foo"), true));
+    const auto msvcDashed = msvcLinkArgs(prepareWith(makeEntry("-lfoo"), true));
+    CHECK(msvcPlain == msvcDashed);
+    CHECK(msvcPlain == std::vector<std::string>{"foo.lib"});
+#if defined(_WIN32)
+    CHECK(msvcLinkArgs(prepareWith(makeEntry("-lfoo.lib"), true))
+          == std::vector<std::string>{"foo.lib"});
+#endif
+
+    // A header-only entry (no libraries, no library directory) plans
+    // without empty link-search arguments.
+    Library headerOnly;
+    headerOnly.id = "HeaderOnly";
+    headerOnly.displayName = "Header Only";
+    headerOnly.includeDir = utf8Path(includeDir);
+    headerOnly.available = true;
+    for (const bool msvcLike : {false, true}) {
+        const auto plan = prepareWith(headerOnly, msvcLike);
+        if (!plan) continue;
+        if (plan->compilerPath == "cmd.exe") {
+            CHECK(!contains(readFile(pathFromUtf8(plan->arguments.back())), "/LIBPATH:"));
+            continue;
+        }
+        for (const std::string& argument : plan->arguments) {
+            CHECK(argument != "-L");
+            CHECK(!startsWith(argument, "-Wl,-rpath,"));
+            CHECK(!startsWith(argument, "/LIBPATH:"));
+        }
+    }
 
     fs::remove_all(scratch);
 }
@@ -818,6 +1070,9 @@ int main(int argc, char* argv[]) {
     registryIgnoresPredecessorKeys();
     registryWithoutSettingsPathRemainsInMemory();
     registryKeepsLinkAndRuntimeSearchSeparate();
+    linkLibraryValidationNormalizesAndMatchesExactly();
+    headerOnlyLibraryIsValidWithoutLinkDirectories();
+    buildArgumentsNormalizeDashL(argv0);
     compilePlanUsesCompilerSpecificStandardFlag(argv0);
     toolPathsDoNotAssumeConsumerLayout(argv0);
     changeHandlerAndRevisionFireExactlyOnRealChanges();

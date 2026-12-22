@@ -280,40 +280,6 @@ std::optional<std::size_t> guardedIncludeEnd(
     return std::nullopt;
 }
 
-// Matches the unanchored, case-insensitive `//\s*@interactive` search.
-bool containsInteractiveComment(std::string_view line) {
-    using namespace builder::script::detail;
-    const std::string_view marker = "@interactive";
-    for (std::size_t pos = line.find('/'); pos != std::string_view::npos; pos = line.find('/', pos + 1)) {
-        if (pos + 1 >= line.size() || line[pos + 1] != '/') {
-            continue;
-        }
-        std::size_t cursor = pos + 2;
-        std::size_t len = 0;
-        while (isRegexWhitespaceAt(line, cursor, &len)) {
-            cursor += len;
-        }
-        if (cursor + marker.size() > line.size()) {
-            return false;
-        }
-        bool equal = true;
-        for (std::size_t i = 0; i < marker.size(); ++i) {
-            char c = line[cursor + i];
-            if (c >= 'A' && c <= 'Z') {
-                c = static_cast<char>(c - 'A' + 'a');
-            }
-            if (c != marker[i]) {
-                equal = false;
-                break;
-            }
-        }
-        if (equal) {
-            return true;
-        }
-    }
-    return false;
-}
-
 } // namespace
 
 namespace builder::script {
@@ -399,6 +365,7 @@ GeneratedSource generateUnifiedSource(
     source += "#include <mutex>\n";
     source += "#include <numeric>\n";
     source += "#include <optional>\n";
+    source += "#include <ostream>\n";
     source += "#include <sstream>\n";
     source += "#include <stdexcept>\n";
     source += "#include <string>\n";
@@ -492,7 +459,18 @@ GeneratedSource generateUnifiedSource(
     source += "void checkpoint(const std::string& label) {\n";
     source += "    checkpoint(label.c_str());\n";
     source += "}\n\n";
-    source += "struct DynamicFilterLogEndl {};\n";
+    source += "struct DynamicFilterLogEndl {\n";
+    source += "    template <typename CharT, typename Traits>\n";
+    source += "    std::basic_ostream<CharT, Traits>& operator()(std::basic_ostream<CharT, Traits>& stream) const {\n";
+    source += "        stream.put(stream.widen('\\n'));\n";
+    source += "        stream.flush();\n";
+    source += "        return stream;\n";
+    source += "    }\n";
+    source += "    template <typename CharT, typename Traits>\n";
+    source += "    friend std::basic_ostream<CharT, Traits>& operator<<(std::basic_ostream<CharT, Traits>& stream, DynamicFilterLogEndl) {\n";
+    source += "        return DynamicFilterLogEndl{}(stream);\n";
+    source += "    }\n";
+    source += "};\n";
     source += "class DynamicFilterLogStream {\n";
     source += "public:\n";
     source += "    explicit DynamicFilterLogStream(bool isError) : _isError(isError) {}\n";
@@ -550,7 +528,17 @@ GeneratedSource generateUnifiedSource(
         source += std::to_string(userScriptBaseLine + lines.front().lineNumber);
         source += " \"dynamic_filter.cpp\"\n";
         for (const ScriptSourceLine& sourceLine : lines) {
-            const bool isInteractiveParameter = containsInteractiveComment(sourceLine.text);
+            // Only a line a parsed parameter actually came from is commented
+            // out; its generated declaration replaces it. Every other line
+            // (a const or expression default the parser rejected, a manually
+            // supplied parameter with sourceLine == -1) stays live code.
+            bool isInteractiveParameter = false;
+            for (const Parameter& parameter : parameters) {
+                if (parameter.sourceLine == sourceLine.lineNumber - 1) {
+                    isInteractiveParameter = true;
+                    break;
+                }
+            }
             const std::string emittedPrefix = isInteractiveParameter
                 ? "// [interactive parameter] "
                 : "";
@@ -742,8 +730,10 @@ static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
 )GEN";
-        emitUserLines(sections.preamble, "    ");
+        // Declarations first, so preamble code (everything before @init)
+        // can already use the parameters it names.
         emitParameterDeclarations("    ", true);
+        emitUserLines(sections.preamble, "    ");
         emitUserLines(sections.init, "    ");
         source += "    while (true) {\n";
         source += "        co_await std::suspend_always{};\n";

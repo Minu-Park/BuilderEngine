@@ -531,7 +531,15 @@ void buildLogGoldens() {
         {"mapped", &mapped}, {"unknown", &unknown}, {"raw", &raw},
     };
     for (const char* logName : {"clang", "msvc"}) {
-        const std::string log = readFile(testDir() + "/fixtures/logs/" + logName + ".log");
+        const std::string lfLog = readFile(testDir() + "/fixtures/logs/" + logName + ".log");
+        CHECK(lfLog.find('\r') == std::string::npos);
+        // Compilers on Windows end lines in CRLF; the mapped log is the same.
+        std::string crlfLog;
+        for (const char c : lfLog) {
+            if (c == '\n') crlfLog += '\r';
+            crlfLog += c;
+        }
+        for (const std::string& log : {lfLog, crlfLog})
         for (const auto& mode : modes) {
             const MappedLog mappedLog = mapBuildLog(log, kUnifiedSourceFileName,
                                                     generated.userScriptStartLine, *mode.second);
@@ -1211,6 +1219,418 @@ void numbersIgnoreCLocale() {
 }
 
 
+std::size_t countOccurrences(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    for (std::size_t pos = text.find(needle); pos != std::string::npos;
+         pos = text.find(needle, pos + needle.size())) {
+        ++count;
+    }
+    return count;
+}
+
+// The default text emitted for a manually supplied parameter (sourceLine -1,
+// so the non-lifecycle declaration in process_frame is used). The caller
+// parses it back independently with strtod as the oracle.
+std::string emittedDefaultFor(double value, bool intDeclaration) {
+    Parameter probe;
+    probe.varName = "probe";
+    probe.decimals = intDeclaration ? 0 : 2;
+    probe.defaultValue = value;
+    const std::string script = "auto img = get().image();\nif (img.isValid()) show(img);\n";
+    const std::string text = generateUnifiedSource(script, {probe}).text;
+    const std::string marker = "params[0] : ";
+    const std::size_t begin = text.find(marker);
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t valueBegin = begin + marker.size();
+    const std::size_t end = text.find(';', valueBegin);
+    if (end == std::string::npos) {
+        return {};
+    }
+    std::string emitted = text.substr(valueBegin, end - valueBegin);
+    if (!emitted.empty() && emitted.back() == ')') {
+        emitted.pop_back(); // the int declaration's static_cast<int>(...)
+    }
+    return emitted;
+}
+
+bool emittedTextParsesTo(const std::string& text, double expected) {
+    if (text.empty()) {
+        return false;
+    }
+    char* end = nullptr;
+    const double parsed = std::strtod(text.c_str(), &end);
+    return end != nullptr && *end == '\0' && parsed == expected;
+}
+
+void generatedDefaultsRoundTrip() {
+    const struct {
+        double value;
+        const char* exactText; // nullptr: oracle equality is the check
+    } cases[] = {
+        {1234567.0, "1234567"},
+        {0.123456789, "0.123456789"},
+        {0.1, "0.1"},
+        {-1234567.0, "-1234567"},
+        {1.2345678901234567e100, nullptr},
+        {1.2345678901234567e-100, nullptr},
+        {1000000.0, "1e+06"}, // already exact at 6 digits: text unchanged
+    };
+    for (const auto& testCase : cases) {
+        const std::string emitted = emittedDefaultFor(testCase.value, false);
+        if (!emittedTextParsesTo(emitted, testCase.value)) {
+            std::fprintf(stderr, "round-trip: value %.17g emitted '%s'\n",
+                         testCase.value, emitted.c_str());
+        }
+        CHECK(emittedTextParsesTo(emitted, testCase.value));
+        if (testCase.exactText != nullptr) {
+            CHECK(emitted == testCase.exactText);
+        }
+        const std::string emittedInt = emittedDefaultFor(testCase.value, true);
+        if (!emittedTextParsesTo(emittedInt, testCase.value)) {
+            std::fprintf(stderr, "round-trip int: value %.17g emitted '%s'\n",
+                         testCase.value, emittedInt.c_str());
+        }
+        CHECK(emittedTextParsesTo(emittedInt, testCase.value));
+    }
+    // The same values through the real parse + lifecycle (@init) path.
+    const std::string script =
+        "double big = 1234567; // @interactive\n"
+        "double frac = 0.123456789; // @interactive\n"
+        "@init\n"
+        "    (void)big; (void)frac;\n"
+        "@endinit\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    const std::string text = generateUnifiedSource(script, parseParameters(script)).text;
+    CHECK(text.find("double big = 1234567;") != std::string::npos);
+    CHECK(text.find("double frac = 0.123456789;") != std::string::npos);
+}
+
+void interactiveLiteralDefaults() {
+    const auto expectParam = [](const char* line, double expected) {
+        const std::vector<Parameter> params = parseParameters(std::string(line) + "\n");
+        CHECK(params.size() == 1);
+        if (params.size() == 1) {
+            CHECK(params[0].defaultValue == expected);
+        }
+    };
+    const auto expectNoParam = [](const char* line) {
+        const std::vector<Parameter> params = parseParameters(std::string(line) + "\n");
+        if (!params.empty()) {
+            std::fprintf(stderr, "unexpected parameter from line: %s\n", line);
+        }
+        CHECK(params.empty());
+    };
+
+    // Integer bases and signs; `0x10f` pins that `f` is a hex digit there.
+    expectParam("int probe = 0xFF; // @interactive", 255.0);
+    expectParam("int probe = 0X1a; // @interactive", 26.0);
+    expectParam("int probe = -0x10; // @interactive", -16.0);
+    expectParam("int probe = +0x10; // @interactive", 16.0);
+    expectParam("double probe = 0x10; // @interactive", 16.0);
+    expectParam("int probe = 0x10f; // @interactive", 271.0);
+    expectParam("int probe = 0b1010; // @interactive", 10.0);
+    expectParam("int probe = 0B11; // @interactive", 3.0);
+    expectParam("int probe = 010; // @interactive", 8.0);
+    expectParam("int probe = 077; // @interactive", 63.0);
+    expectParam("int probe = 0; // @interactive", 0.0);
+    // Digit separators and integer suffixes.
+    expectParam("int probe = 1'000'000; // @interactive", 1000000.0);
+    expectParam("int probe = 0xFF'FF; // @interactive", 65535.0);
+    expectParam("int probe = 10u; // @interactive", 10.0);
+    expectParam("int probe = 10ll; // @interactive", 10.0);
+    expectParam("int probe = 10UL; // @interactive", 10.0);
+    expectParam("int probe = 10lu; // @interactive", 10.0);
+    expectParam("int probe = 10ull; // @interactive", 10.0);
+    expectParam("int probe = 10z; // @interactive", 10.0);
+    expectParam("int probe = 10uz; // @interactive", 10.0);
+    expectParam("int probe = -5L; // @interactive", -5.0);
+    // Decimal floating literals and their suffixes.
+    expectParam("double probe = 2.5f; // @interactive", 2.5);
+    expectParam("double probe = 2.5F; // @interactive", 2.5);
+    expectParam("double probe = 2.5l; // @interactive", 2.5);
+    expectParam("double probe = 1.5e2f; // @interactive", 150.0);
+    expectParam("double probe = 1'000.5; // @interactive", 1000.5);
+    expectParam("double probe = .5; // @interactive", 0.5);
+    expectParam("double probe = 5.; // @interactive", 5.0);
+    expectParam("double probe = 1e2; // @interactive", 100.0);
+    // A suffixed literal has the value of its own type before conversion.
+    expectParam("double probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = -16777217.0F; // @interactive", -16777216.0);
+    expectParam("int probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("double probe = 0.1L; // @interactive", static_cast<double>(0.1L));
+    expectParam("float probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 0.1; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 16777217; // @interactive", 16777216.0);
+    expectNoParam("float probe = 1e300; // @interactive");
+    expectNoParam("double probe = 1e39f; // @interactive");
+    // Negating an unsigned literal wraps, so the line stays ordinary code.
+    expectNoParam("double probe = -5u; // @interactive");
+    expectNoParam("double probe = -5ull; // @interactive");
+    expectNoParam("double probe = -0x80000000; // @interactive");
+    expectNoParam("double probe = -0xFFFFFFFF; // @interactive");
+    expectParam("double probe = -2147483648; // @interactive", -2147483648.0);
+    expectParam("int probe = -5u; // @interactive", -5.0);
+    expectParam("double probe = -0x7FFFFFFF; // @interactive", -2147483647.0);
+    // bool keeps exactly its true/false/1/0 forms.
+    expectParam("bool probe = true; // @interactive", 1.0);
+    expectParam("bool probe = false; // @interactive", 0.0);
+    expectParam("bool probe = TRUE; // @interactive", 1.0);
+    expectParam("bool probe = 1; // @interactive", 1.0);
+    expectParam("bool probe = 0; // @interactive", 0.0);
+
+    // Anything that is not such a literal is not a parameter at all.
+    expectNoParam("int probe = 08; // @interactive");
+    expectNoParam("int probe = 0b12; // @interactive");
+    expectNoParam("int probe = 0x; // @interactive");
+    expectNoParam("int probe = 100'; // @interactive");
+    expectNoParam("int probe = 1''000; // @interactive");
+    expectNoParam("int probe = 1 + 2; // @interactive");
+    expectNoParam("int probe = other; // @interactive");
+    expectNoParam("double probe = compute(); // @interactive");
+    expectNoParam("double probe = inf; // @interactive");
+    expectNoParam("double probe = nan; // @interactive");
+    expectNoParam("double probe = -inf; // @interactive");
+    expectNoParam("double probe = 1e; // @interactive");
+    expectNoParam("double probe = 1.5e999; // @interactive");
+    expectNoParam("const int probe = 3; // @interactive");
+    expectNoParam("bool probe = 2; // @interactive");
+    expectNoParam("bool probe = yes; // @interactive");
+    expectNoParam("bool probe = 1 == 1; // @interactive");
+
+    // An unparseable range falls back to the default-range heuristic
+    // (negative default: [2*default, 0]) instead of 0-based bounds.
+    const std::vector<Parameter> badRange =
+        parseParameters("double probe = -4; // @interactive-range(--5, 10)\n");
+    CHECK(badRange.size() == 1);
+    if (badRange.size() == 1) {
+        CHECK(badRange[0].minValue == -8.0);
+        CHECK(badRange[0].maxValue == 0.0);
+    }
+    const std::vector<Parameter> badRange2 =
+        parseParameters("double probe = -4; // @interactive-range(1.5.5, 10)\n");
+    CHECK(badRange2.size() == 1);
+    if (badRange2.size() == 1) {
+        CHECK(badRange2[0].minValue == -8.0);
+        CHECK(badRange2[0].maxValue == 0.0);
+    }
+    const std::vector<Parameter> goodRange =
+        parseParameters("double probe = 5; // @interactive-range(2, 8)\n");
+    CHECK(goodRange.size() == 1);
+    if (goodRange.size() == 1) {
+        CHECK(goodRange[0].minValue == 2.0);
+        CHECK(goodRange[0].maxValue == 8.0);
+    }
+
+    // For int, a literal that does not fit after truncation is not a
+    // parameter (its generated static_cast<int> would be out of range);
+    // both int limits themselves still are. Other types are unaffected.
+    expectNoParam("int probe = 0xFFFFFFFF; // @interactive");
+    expectNoParam("int probe = 2147483648; // @interactive");
+    expectNoParam("int probe = -2147483649; // @interactive");
+    expectParam("int probe = 2147483647; // @interactive", 2147483647.0);
+    expectParam("int probe = -2147483648; // @interactive", -2147483648.0);
+    expectParam("double probe = 0xFFFFFFFF; // @interactive", 4294967295.0);
+
+    // Int bounds are clamped to the int range, from the heuristic and
+    // from an explicit range alike.
+    const std::vector<Parameter> clampedHeuristic =
+        parseParameters("int probe = 2000000000; // @interactive\n");
+    CHECK(clampedHeuristic.size() == 1);
+    if (clampedHeuristic.size() == 1) {
+        CHECK(clampedHeuristic[0].minValue == 0.0);
+        CHECK(clampedHeuristic[0].maxValue == 2147483647.0);
+    }
+    const std::vector<Parameter> clampedNegative =
+        parseParameters("int probe = -2000000000; // @interactive\n");
+    CHECK(clampedNegative.size() == 1);
+    if (clampedNegative.size() == 1) {
+        CHECK(clampedNegative[0].minValue == -2147483648.0);
+        CHECK(clampedNegative[0].maxValue == 0.0);
+    }
+    const std::vector<Parameter> clampedRange =
+        parseParameters("int probe = 5; // @interactive-range(-3000000000, 3000000000)\n");
+    CHECK(clampedRange.size() == 1);
+    if (clampedRange.size() == 1) {
+        CHECK(clampedRange[0].minValue == -2147483648.0);
+        CHECK(clampedRange[0].maxValue == 2147483647.0);
+    }
+}
+
+void nonParameterLinesStayLive() {
+    const std::string script =
+        "const int gain = 3; // @interactive\n"
+        "int other = 2;\n"
+        "int expr = other + 1; // @interactive\n"
+        "int mask = 0xFF; // @interactive\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    const std::vector<Parameter> params = parseParameters(script);
+    CHECK(params.size() == 1);
+    if (params.size() == 1) {
+        CHECK(params[0].varName == "mask");
+        CHECK(params[0].defaultValue == 255.0);
+        CHECK(params[0].sourceLine == 3);
+    }
+    const std::string text = generateUnifiedSource(script, params).text;
+    // Lines that produced no parameter stay as ordinary live code.
+    CHECK(text.find("    const int gain = 3; // @interactive") != std::string::npos);
+    CHECK(text.find("    int expr = other + 1; // @interactive") != std::string::npos);
+    CHECK(text.find("// [interactive parameter] const int gain") == std::string::npos);
+    CHECK(text.find("// [interactive parameter] int expr") == std::string::npos);
+    CHECK(countOccurrences(text, "const int gain = 3;") == 1);
+    CHECK(text.find("int gain = static_cast") == std::string::npos);
+    CHECK(text.find("int expr = static_cast") == std::string::npos);
+    // The real parameter line is commented out and declared exactly once
+    // (the commented line plus the generated declaration).
+    CHECK(text.find("// [interactive parameter] int mask = 0xFF; // @interactive") != std::string::npos);
+    CHECK(text.find("int mask = static_cast<int>((paramCount > 0) ? params[0] : 255);") != std::string::npos);
+    CHECK(countOccurrences(text, "int mask =") == 2);
+
+    // A parameter-shaped line inside a block comment is still parsed as a
+    // parameter (the parser is line-based), its line stays inside the block
+    // comment, and the generated declaration stands as before.
+    const std::string blockedScript =
+        "/*\n"
+        "int blocked = 3; // @interactive\n"
+        "*/\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    const std::vector<Parameter> blockedParams = parseParameters(blockedScript);
+    CHECK(blockedParams.size() == 1);
+    const std::string blockedText = generateUnifiedSource(blockedScript, blockedParams).text;
+    CHECK(blockedText.find("// [interactive parameter] int blocked = 3; // @interactive") != std::string::npos);
+    CHECK(blockedText.find("int blocked = static_cast<int>((paramCount > 0) ? params[0] : 3);") != std::string::npos);
+
+    // A caller-supplied parameter with sourceLine == -1 still gets its
+    // declaration, and no script line is commented out for it.
+    Parameter external;
+    external.varName = "external";
+    external.decimals = 2;
+    external.defaultValue = 1.5;
+    const std::string externalScript = "auto img = get().image();\nif (img.isValid()) show(img);\n";
+    const std::string externalText = generateUnifiedSource(externalScript, {external}).text;
+    CHECK(countOccurrences(externalText, "double external =") == 1);
+    CHECK(externalText.find("[interactive parameter]") == std::string::npos);
+
+    // Int literals outside the int range are rejected as parameters and
+    // their lines stay live (0xFFFFFFFF keeps its ordinary -1 meaning).
+    const std::string overflowScript =
+        "int overflow = 0xFFFFFFFF; // @interactive\n"
+        "int overflowDec = 2147483648; // @interactive\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    CHECK(parseParameters(overflowScript).empty());
+    const std::string overflowText =
+        generateUnifiedSource(overflowScript, parseParameters(overflowScript)).text;
+    CHECK(overflowText.find("    int overflow = 0xFFFFFFFF; // @interactive") != std::string::npos);
+    CHECK(overflowText.find("    int overflowDec = 2147483648; // @interactive") != std::string::npos);
+    CHECK(overflowText.find("[interactive parameter] int overflow") == std::string::npos);
+    CHECK(overflowText.find("int overflow = static_cast") == std::string::npos);
+    CHECK(overflowText.find("int overflowDec = static_cast") == std::string::npos);
+}
+
+void preambleParameterOrderAndMapping() {
+    const std::string script =
+        "int shared = 10; // @interactive\n"
+        "int doubled = shared * 2;\n"
+        "@init\n"
+        "    int initLocal = doubled;\n"
+        "@endinit\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    const GeneratedSource generated = generateUnifiedSource(script, parseParameters(script));
+    const std::size_t declarationPos = generated.text.find("int shared = static_cast<int>(10);");
+    const std::size_t preambleUsePos = generated.text.find("int doubled = shared * 2;");
+    CHECK(declarationPos != std::string::npos);
+    CHECK(preambleUsePos != std::string::npos);
+    CHECK(declarationPos < preambleUsePos);
+
+    // The clangd-facing source map still points at the physical lines that
+    // carry each script line (parameter declaration for the parameter line).
+    const std::vector<std::string> lines = splitLines(generated.text);
+    const auto mappedLineContains = [&](std::size_t scriptLine, const char* needle) {
+        if (scriptLine >= generated.sourceMap.size()) {
+            return false;
+        }
+        const int wrapperLine = generated.sourceMap[scriptLine].wrapperLine;
+        return wrapperLine >= 0 && static_cast<std::size_t>(wrapperLine) < lines.size()
+            && lines[static_cast<std::size_t>(wrapperLine)].find(needle) != std::string::npos;
+    };
+    CHECK(mappedLineContains(0, "int shared = static_cast<int>(10);"));
+    CHECK(mappedLineContains(1, "int doubled = shared * 2;"));
+    CHECK(mappedLineContains(3, "int initLocal = doubled;"));
+    CHECK(mappedLineContains(5, "auto img = get().image();"));
+
+    // Compiler errors in preamble, @init and process code beside a
+    // parameter still map back to their script lines.
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "preamble mapping")) {
+        return;
+    }
+    const fs::path dir = unicodeTempDir("script-preamble-mapping");
+    const fs::path scratch = dir / "build scratch";
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{49};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{13}, 6};
+    request.source =
+        "int gain = 5; // @interactive\n"
+        "int preambleBad = undefinedInPreamble;\n"
+        "@init\n"
+        "    int initBad = undefinedInInit;\n"
+        "@endinit\n"
+        "int processBad = undefinedInProcess;\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    request.scratchDir = utf8Path(scratch);
+    request.timeout = std::chrono::milliseconds(300000);
+    const contracts::BuildResult result = buildScript(environment, request);
+    const bool preambleOk = hasExactDiagnostic(result, request.source, "undefinedInPreamble",
+                                               contracts::Severity::Error, request.document);
+    const bool initOk = hasExactDiagnostic(result, request.source, "undefinedInInit",
+                                           contracts::Severity::Error, request.document);
+    const bool processOk = hasExactDiagnostic(result, request.source, "undefinedInProcess",
+                                              contracts::Severity::Error, request.document);
+    if (!preambleOk || !initOk || !processOk) {
+        dumpBuildResult("preambleParameterMapping", result, request.source);
+    }
+    CHECK(result.status == contracts::BuildStatus::Failed);
+    CHECK(preambleOk);
+    CHECK(initOk);
+    CHECK(processOk);
+    fs::remove_all(dir);
+}
+
+void compilesForInteractiveFixes() {
+    // A const declaration rejected by the parameter parser stays live code.
+    compileAndLoad("script-const-interactive", {},
+                   "const int gain = 3; // @interactive\n"
+                   "int mirror = gain;\n"
+                   "(void)mirror; (void)gain;\n"
+                   "auto img = get().image();\n"
+                   "if (img.isValid()) show(img);\n");
+    // An expression default stays live code with the written meaning.
+    compileAndLoad("script-expr-interactive", {},
+                   "int base = 2;\n"
+                   "int expr = base + 1; // @interactive\n"
+                   "(void)expr;\n"
+                   "auto img = get().image();\n"
+                   "if (img.isValid()) show(img);\n");
+    // Code before @init can use a parameter.
+    compileAndLoad("script-preamble-param", {},
+                   "int shared = 10; // @interactive\n"
+                   "int doubled = shared * 2;\n"
+                   "@init\n"
+                   "    int initLocal = doubled + shared;\n"
+                   "    (void)initLocal;\n"
+                   "@endinit\n"
+                   "auto img = get().image();\n"
+                   "if (img.isValid()) show(img);\n");
+}
+
 int main() {
     numbersIgnoreCLocale();
     generatedSourceGoldens();
@@ -1221,7 +1641,12 @@ int main() {
     analysisBuilderMatchesGenerator();
     scriptEnvironmentDetection();
     configurationIds();
+    generatedDefaultsRoundTrip();
+    interactiveLiteralDefaults();
+    nonParameterLinesStayLive();
+    preambleParameterOrderAndMapping();
     realCompiles();
+    compilesForInteractiveFixes();
     buildScriptSucceeded();
     buildScriptPreservesLeadingConditionalIncludes();
     buildScriptFailedMapping();

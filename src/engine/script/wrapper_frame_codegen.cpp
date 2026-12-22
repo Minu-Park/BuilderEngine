@@ -234,25 +234,40 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
         heapImages.resize(static_cast<std::size_t>(count));
         images=heapImages.data();
     }
+    std::vector<Image> emitSnapshots;
     for (int index=0; index<count; ++index) {
         const auto* resource=frame._dynamicFilterResourceAt(index);
         const auto& image=resource->value;
-        images[index]={image.data(),image.width(),image.height(),image.channels(),image.step(),image.pixelFormatValue(),
-            image.bitsPerPixel(),image.sourceFormat(),image.bitAlignment(),
+        const Image* published=&image;
+        if (image._dynamicFilterNeedsEmitSnapshot()) {
+            emitSnapshots.push_back(image.clone());
+            published=&emitSnapshots.back();
+        }
+        // The view stores the allocation pointer, not the Image object, so a
+        // snapshot stays valid for the callback even if the vector grows.
+        images[index]={published->data(),published->width(),published->height(),published->channels(),published->step(),published->pixelFormatValue(),
+            published->bitsPerPixel(),published->sourceFormat(),published->bitAlignment(),
             resource->id.c_str(),resource->displayName.c_str(),resource->groupId.c_str(),resource->registeredResourceId.c_str(),
             resource->registration};
     }
     DynamicFilterFrameView view;
     if (count>0) { view.presentMask|=1U; view.images=images; view.imageCount=count; }
     if (frame.range().isValid()) { view.presentMask|=2U; view.range=_dynamicFilterRangeViewFor(frame.range(),frame.rangeId(),frame.rangeName(),frame.rangeGroupId()); }
+    else if (frame.range()._dynamicFilterHasZChannel()) { view.presentMask|=2U; }
     if (frame.pointCloud().isValid()) { view.presentMask|=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(frame.pointCloud(),frame.pointCloudId(),frame.pointCloudName(),frame.pointCloudGroupId()); }
     _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
     if (!_dynamicFilterFrameOutputCallback) return;
-    DynamicFilterImageResourceView imageView{value.data(),value.width(),value.height(),value.channels(),value.step(),
-        value.pixelFormatValue(),value.bitsPerPixel(),value.sourceFormat(),value.bitAlignment(),
+    Image snapshot;
+    const Image* published=&value;
+    if (value._dynamicFilterNeedsEmitSnapshot()) {
+        snapshot=value.clone();
+        published=&snapshot;
+    }
+    DynamicFilterImageResourceView imageView{published->data(),published->width(),published->height(),published->channels(),published->step(),
+        published->pixelFormatValue(),published->bitsPerPixel(),published->sourceFormat(),published->bitAlignment(),
         "image","Image","script.output",nullptr,0};
     DynamicFilterFrameView view;
     view.presentMask=1U;
@@ -268,6 +283,7 @@ static void _dynamicFilterEmitRange(const Range& value,const DynamicFilterOutput
     if (!_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
     if (value.isValid()) { view.presentMask=2U; view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output"); }
+    else if (value._dynamicFilterHasZChannel()) { view.presentMask=2U; }
     _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
 }
 void show(const Range& value) { _dynamicFilterEmitRange(value,_dynamicFilterAnonymousDestination()); }

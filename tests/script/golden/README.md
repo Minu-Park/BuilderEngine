@@ -1,8 +1,10 @@
 # Script equivalence goldens
 
-These files are the expected outputs of the original Playground script
-sources, recorded byte-for-byte. `tests/engine/script_tests.cpp` compares
-the Qt-free BuilderEngine implementation against every file here.
+These files record the expected outputs of the original Playground script
+sources, recorded byte-for-byte, except that the `.gen.txt` files hold
+BuilderEngine's current generated text (see the intentional differences
+below). `tests/engine/script_tests.cpp` compares the Qt-free
+BuilderEngine implementation against every file here.
 
 - Source: `Minu-Park/Playground` at `42edb7220c7c9b5fbfb60e5acc355193d94e2017`
   (the PG checkout the port was taken from), plus BuilderEngine's
@@ -23,6 +25,10 @@ cmake --build /tmp/builder-engine-script-golden-build --parallel 4
 On machines where Qt 6 is found without help, drop `-DCMAKE_PREFIX_PATH`.
 The generator overwrites the `.txt` goldens; this README is not touched.
 Only regenerate when the PG sources at the recorded commit change.
+Rerunning the old generator would drop the intentional differences below
+from the `.gen.txt` goldens; refresh those files from the test's own
+serialized comparable output (`serializeGenerated` over the normalized
+generated source) after intentional wrapper-text changes instead.
 
 ## Intentional differences checked by the test
 
@@ -34,7 +40,26 @@ Only regenerate when the PG sources at the recorded commit change.
   are a BuilderEngine fix (parameter-line compiler errors map to the script
   line). `BuilderEngineScriptTests` verifies each directive's number, removes exactly
   those lines and shifts the source map back before comparing with the
-  `.gen.txt` goldens, which stay the unmodified Playground output.
+  `.gen.txt` goldens.
+- Payload-safety and `endl` changes in the wrapper library text: the RGB
+  byte count survives `PointCloud::clone()`, copies from borrowed padded
+  images stop at the readable row extent and zero the tail,
+  `Range::isValid()` requires matching channel dimensions (and frames
+  carrying an inconsistent range are refused instead of silently dropping
+  it), and `DynamicFilterLogEndl` works with any `std::basic_ostream` as
+  well as the log streams. These change the generated wrapper text and its
+  line numbers, so the `.gen.txt` goldens record BuilderEngine's output.
+- Only parsed parameter lines are commented out: a line becomes an
+  `@interactive` parameter only when its default is a numeric (or bool)
+  literal in range; only those lines are commented out and replaced by the
+  generated declaration, while other `@interactive` lines stay in the
+  generated source as ordinary code with no slider.
+- Lifecycle parameter declarations come before the preamble: with `@init`,
+  the generated declarations are emitted before everything before `@init`,
+  so preamble code can use the parameters.
+- Round-trip defaults: generated parameter defaults round-trip exactly,
+  emitted at the smallest `%g` precision from 6 to 17 that parses back to
+  the same double.
 
 ## Formats
 
@@ -43,7 +68,8 @@ Only regenerate when the PG sources at the recorded commit change.
   `userScriptStartLine=`, `sourceMap=<count>`, one
   `wrapperLine<TAB>wrapperColumnOffset<TAB>sourceColumnStart<TAB>sourceColumnLength`
   row per script line (columns converted to UTF-8 bytes by the generator),
-  then `---TEXT---` and the generated source verbatim.
+  then `---TEXT---` and the generated source verbatim (BuilderEngine's
+  current wrapper text, including the intentional differences above).
 - `parameters.<fixture>.txt` — `ParameterParser::parseCode` rows:
   `varName<TAB>displayName<TAB>min<TAB>max<TAB>default<TAB>decimals<TAB>isBool<TAB>sourceLine<TAB>variableColumn`
   with doubles at `%.17g` and the variable column in UTF-8 bytes.
@@ -67,7 +93,7 @@ Only regenerate when the PG sources at the recorded commit change.
   per mapped line. `mapped` uses the column offsets of the
   `buildlog-script` fixture generated source; `unknown` uses same-size
   all-nullopt offsets; `raw` uses none. The logged generated line numbers
-  are built around `userScriptStartLine=1524` for that fixture.
+  are built around `userScriptStartLine=1587` for that fixture.
 - `document.txt` — `ScriptDocument` extension/filter values, both templates
   between `<<<`/`>>>` markers, `ensureDefaultExtension`/`displayBaseName`
   cases, and `load` results for the BOM/CRLF fixture, a missing relative

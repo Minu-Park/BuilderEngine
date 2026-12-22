@@ -362,9 +362,52 @@ WorkspaceResult<DocumentState> ScriptWorkspace::save(std::string_view id, const 
     Entry& entry = entries_[index];
     const std::string bytes(documents_.findDocument(entry.documentId)->textView());
 
-    // Atomic write: a temporary file in the destination directory (the path
-    // with a suffix appended stays in that directory), then replace.
-    const fs::path temporary = detail::pathFromUtf8(std::string(path) + ".tmp-" + newUuidText());
+    // Follow symlinks to the real target so the rename replaces the target
+    // file itself, never the link. A relative link target resolves against
+    // the link's own directory; the chain is bounded, and a dangling link
+    // simply resolves to its (not yet existing) target.
+    fs::path resolvedTarget = destination;
+    {
+        constexpr int kMaxSymlinkHops = 40;
+        for (int hop = 0;; ++hop) {
+            std::error_code linkEc;
+            const fs::file_status linkStatus = fs::symlink_status(resolvedTarget, linkEc);
+            if (linkEc || linkStatus.type() != fs::file_type::symlink) {
+                break;
+            }
+            if (hop >= kMaxSymlinkHops) {
+                return failure<DocumentState>(WorkspaceErrorCode::Unavailable,
+                                              "The script file could not be saved: "
+                                              "too many levels of symbolic links");
+            }
+            const fs::path linkTarget = fs::read_symlink(resolvedTarget, linkEc);
+            if (linkEc) {
+                return failure<DocumentState>(WorkspaceErrorCode::Unavailable,
+                                              "The script file could not be saved: " + linkEc.message());
+            }
+            if (linkTarget.is_absolute()) {
+                resolvedTarget = linkTarget;
+            } else {
+                const fs::path parent = resolvedTarget.parent_path();
+                resolvedTarget = parent.empty() ? linkTarget : parent / linkTarget;
+            }
+        }
+    }
+#if !defined(_WIN32)
+    // An existing target keeps its permission bits: the temporary file is
+    // given them below, before any content is written to it.
+    std::error_code statusEc;
+    const fs::file_status targetStatus = fs::status(resolvedTarget, statusEc);
+    const bool hasTargetPermissions = !statusEc && fs::exists(targetStatus);
+    const fs::perms targetPermissions =
+        hasTargetPermissions ? targetStatus.permissions() : fs::perms::none;
+#endif
+
+    // Atomic write: a temporary file in the real target's directory (the
+    // resolved path with a suffix appended stays in that directory), then
+    // replace the target.
+    fs::path temporary = resolvedTarget;
+    temporary += detail::pathFromUtf8(".tmp-" + newUuidText());
     const auto failSave = [&temporary](const std::string& reason) {
         std::error_code removeEc;
         fs::remove(temporary, removeEc);
@@ -378,6 +421,16 @@ WorkspaceResult<DocumentState> ScriptWorkspace::save(std::string_view id, const 
         return failSave(errorNumber != 0 ? std::strerror(errorNumber)
                                          : "could not create the temporary file");
     }
+#if !defined(_WIN32)
+    if (hasTargetPermissions) {
+        std::error_code permissionsEc;
+        fs::permissions(temporary, targetPermissions, fs::perm_options::replace, permissionsEc);
+        if (permissionsEc) {
+            out.close();
+            return failSave(permissionsEc.message());
+        }
+    }
+#endif
     out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     out.flush();
     if (!out) {
@@ -389,7 +442,8 @@ WorkspaceResult<DocumentState> ScriptWorkspace::save(std::string_view id, const 
     if (!out) {
         return failSave("could not finish writing the temporary file");
     }
-    fs::rename(temporary, destination, ec);
+    ec.clear();
+    fs::rename(temporary, resolvedTarget, ec);
     if (ec) {
         return failSave(ec.message());
     }
