@@ -139,7 +139,10 @@ dispatcher thread, never on the caller's thread and never under a service
 lock; hosts marshal to their UI thread. Destruction first completes pending
 requests with `Unavailable`, then closes clangd and joins its threads; a
 clangd crash completes pending requests with `Unavailable` and moves the
-service to `Failed`. The service keeps no timers (the legacy 20 ms
+service to `Failed`. State transitions are decided and their callbacks
+enqueued under the same critical section, so callback order always equals
+state order; a process that dies during `start()` makes `start()` fail
+instead of reporting `Ready`. The service keeps no timers (the legacy 20 ms
 semantic-token timer and every debounce were dropped): debouncing is the
 editor's job, and `requestSemanticTokens` sends immediately.
 

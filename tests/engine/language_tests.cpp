@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -658,6 +659,155 @@ void completionFilterAndCrashChecks() {
     fs::remove_all(root);
 }
 
+// Smallest fake LSP server (python3): answers `initialize`, then behaves by
+// the mode in `fake-mode.txt` in its working directory (the service scratch
+// directory). `die-after-init` exits right after the initialize response,
+// racing the service's Ready transition in LanguageService::start.
+const char* fakeLspScript() {
+    return "#!/usr/bin/env python3\n"
+           "import sys, json, os\n"
+           "def read_msg(f):\n"
+           "    n = None\n"
+           "    while True:\n"
+           "        line = f.readline()\n"
+           "        if not line:\n"
+           "            return None\n"
+           "        line = line.strip()\n"
+           "        if not line:\n"
+           "            if n is not None:\n"
+           "                break\n"
+           "            continue\n"
+           "        if line.lower().startswith(b'content-length:'):\n"
+           "            n = int(line.split(b':', 1)[1].strip())\n"
+           "    body = f.read(n) if n else b''\n"
+           "    return json.loads(body.decode('utf-8')) if body else {}\n"
+           "def send(o):\n"
+           "    b = json.dumps(o).encode('utf-8')\n"
+           "    sys.stdout.buffer.write(b'Content-Length: %d\\r\\n\\r\\n' % len(b) + b)\n"
+           "    sys.stdout.buffer.flush()\n"
+           "mode = ''\n"
+           "try:\n"
+           "    with open('fake-mode.txt', 'r', encoding='utf-8') as fh:\n"
+           "        mode = fh.read().strip()\n"
+           "except OSError:\n"
+           "    pass\n"
+           "caps = {'positionEncoding': 'utf-8'}\n"
+           "if mode == 'die-after-init':\n"
+           "    # A multi-megabyte capabilities payload stretches the service's\n"
+           "    # post-initialize parsing so the exit is handled (Failed) before\n"
+           "    # the Ready transition on every scheduling outcome that matters.\n"
+           "    caps = {'positionEncoding': 'utf-8', 'experimental': {'blob': 'x' * 4000000}}\n"
+           "while True:\n"
+           "    msg = read_msg(sys.stdin.buffer)\n"
+           "    if msg is None:\n"
+           "        break\n"
+           "    method = msg.get('method', '')\n"
+           "    mid = msg.get('id')\n"
+           "    if method == 'initialize':\n"
+           "        send({'jsonrpc': '2.0', 'id': mid, 'result': {'capabilities': caps}})\n"
+           "        if mode == 'die-after-init':\n"
+           "            sys.stdout.buffer.flush()\n"
+           "            os._exit(3)\n"
+           "    elif mid is not None:\n"
+           "        result = {'data': []} if method == 'textDocument/semanticTokens/full' else None\n"
+           "        send({'jsonrpc': '2.0', 'id': mid, 'result': result})\n";
+}
+
+bool writeFakeLsp(const fs::path& scriptPath) {
+    std::ofstream out(scriptPath, std::ios::binary | std::ios::trunc);
+    out << fakeLspScript();
+    out.close();
+    if (!out) return false;
+    std::error_code ec;
+    fs::permissions(scriptPath,
+                    fs::perms::owner_read | fs::perms::owner_write | fs::perms::owner_exec
+                        | fs::perms::group_read | fs::perms::group_exec
+                        | fs::perms::others_read | fs::perms::others_exec,
+                    fs::perm_options::replace, ec);
+    return !ec;
+}
+
+// A clangd that dies during start must never be reported Ready. The exit
+// races the Ready transition, so the assertion is the ordering invariant
+// (callbacks in state order, never Ready after Failed, never a live Ready
+// service over a dead process), repeated so the losing interleaving for the
+// defect cannot hide behind a single lucky race.
+void startFailureNeverReadyChecks() {
+#if defined(_WIN32)
+    std::cout << "startFailureNeverReadyChecks: skipped on Windows (fake LSP needs a python3 script)\n";
+    return;
+#else
+    if (std::system("command -v python3 >/dev/null 2>&1") != 0) {
+        std::cout << "startFailureNeverReadyChecks: skipped (python3 not found)\n";
+        return;
+    }
+    const fs::path root = unicodeTempDir("langfakefail");
+    const fs::path script = root / "fake-lsp.py";
+    const bool fakeWritten = writeFakeLsp(script);
+    CHECK(fakeWritten);
+    if (!fakeWritten) {
+        fs::remove_all(root);
+        return;
+    }
+    writeFile(root / "fake-mode.txt", "die-after-init");
+    for (int attempt = 0; attempt < 5; ++attempt) {
+        DiagInbox inbox;
+        LanguageService::Options options;
+        options.tools.languageServer = utf8Path(script);
+        options.environment = makeEnvironment();
+        options.scratchDir = utf8Path(root);
+        options.analysisFileName = "analysis.cpp";
+        options.onDiagnostics = [&inbox](std::uint64_t revision,
+                                         std::vector<builder::contracts::Diagnostic> diagnostics) {
+            inbox.addDiagnostics(revision, std::move(diagnostics));
+        };
+        options.onStateChanged = [&inbox](LanguageServiceState state, const std::string& detail) {
+            inbox.addState(state, detail);
+        };
+        std::string error;
+        auto service = LanguageService::start(std::move(options), &error);
+        const auto hasFailed = [&inbox] {
+            std::lock_guard<std::mutex> lock(inbox.mutex);
+            for (const auto& entry : inbox.states) {
+                if (entry.state == LanguageServiceState::Failed) return true;
+            }
+            return false;
+        };
+        if (service) {
+            // The process died either way; its Failed must follow promptly.
+            CHECK(waitUntil(hasFailed, 5000));
+        }
+        // Let the dispatcher drain any callback posted just behind Failed.
+        const auto snapshotStates = [&inbox] {
+            std::vector<LanguageServiceState> states;
+            std::lock_guard<std::mutex> lock(inbox.mutex);
+            for (const auto& entry : inbox.states) states.push_back(entry.state);
+            return states;
+        };
+        std::vector<LanguageServiceState> states = snapshotStates();
+        for (int i = 0; i < 50; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::vector<LanguageServiceState> drained = snapshotStates();
+            if (drained.size() == states.size()) break;
+            states = std::move(drained);
+        }
+        bool sawFailed = false;
+        bool readyAfterFailed = false;
+        for (const LanguageServiceState state : states) {
+            if (state == LanguageServiceState::Failed) sawFailed = true;
+            if (state == LanguageServiceState::Ready && sawFailed) readyAfterFailed = true;
+        }
+        CHECK(sawFailed);
+        CHECK(!readyAfterFailed);
+        if (service) {
+            CHECK(service->state() == LanguageServiceState::Failed);
+            service.reset();
+        }
+    }
+    fs::remove_all(root);
+#endif
+}
+
 void destroyWithPendingChecks() {
     const fs::path root = unicodeTempDir("langdestroy");
     ServiceFixture fixture;
@@ -705,6 +855,7 @@ int main() {
     identityChecks();
     sourceMapChecks();
     completionFilterAndCrashChecks();
+    startFailureNeverReadyChecks();
     destroyWithPendingChecks();
     if (g_failures == 0) {
         std::cout << "language_tests: ALL PASSED\n";

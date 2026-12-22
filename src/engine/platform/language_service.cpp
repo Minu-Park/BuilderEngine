@@ -765,6 +765,16 @@ struct State {
         post([callback, state, detail]() mutable { callback(state, detail); });
     }
 
+    // Enqueues a state callback while `mutex` is held, so callback order
+    // always equals the order in which transitions were decided under the
+    // lock. `post()` cannot be used there: it locks the same mutex.
+    void postStateChangedLocked(LanguageServiceState state, const std::string& detail) {
+        auto callback = options.onStateChanged;
+        if (!callback || dispatchExited) return;
+        queue.push_back([callback, state, detail]() mutable { callback(state, detail); });
+        dispatchCv.notify_one();
+    }
+
     void postAnalysisInvalidated(std::uint64_t revision) {
         auto callback = options.onAnalysisInvalidated;
         if (!callback) return;
@@ -872,6 +882,13 @@ struct State {
     }
 
     void handleExit(ProcessStatus status, int exitCode) {
+        std::string detail = "clangd exited";
+        if (status == ProcessStatus::Crashed) {
+            detail += " (crashed";
+        } else {
+            detail += " (code " + std::to_string(exitCode);
+        }
+        detail += ")";
         std::optional<PendingCompletion> completionPending;
         std::optional<PendingSignature> signaturePending;
         std::optional<PendingHover> hoverPending;
@@ -880,6 +897,9 @@ struct State {
             std::lock_guard<std::mutex> lock(mutex);
             if (closing) return;
             serviceState = LanguageServiceState::Failed;
+            // Enqueue under the same critical section that decided the
+            // transition, so a Ready decided afterwards cannot overtake it.
+            postStateChangedLocked(LanguageServiceState::Failed, detail);
             completionPending = std::move(completion);
             completion.reset();
             signaturePending = std::move(signature);
@@ -893,14 +913,6 @@ struct State {
         deliverSignature(std::move(signaturePending), ResultStatus::Unavailable);
         deliverHover(std::move(hoverPending), ResultStatus::Unavailable, QString{});
         deliverSemantic(std::move(semanticPending), ResultStatus::Unavailable, std::vector<SemanticToken>{});
-        std::string detail = "clangd exited";
-        if (status == ProcessStatus::Crashed) {
-            detail += " (crashed";
-        } else {
-            detail += " (code " + std::to_string(exitCode);
-        }
-        detail += ")";
-        postStateChanged(LanguageServiceState::Failed, detail);
     }
 
     void deliverCompletion(std::optional<PendingCompletion> pending, ResultStatus status,
@@ -1338,11 +1350,23 @@ std::unique_ptr<LanguageService> LanguageService::start(Options options, std::st
         state->documentOpen = true;
     }
     sendDocumentSync(*session, state->sourceUri, true, 1, state->analysis.text);
+    bool alreadyFailed = false;
     {
+        // Decide and enqueue under one critical section: if the process
+        // already died during start, handleExit has moved the service to
+        // Failed and this start must fail instead of reporting Ready.
         std::lock_guard<std::mutex> lock(state->mutex);
-        state->serviceState = LanguageServiceState::Ready;
+        if (state->serviceState == LanguageServiceState::Failed || state->closing) {
+            alreadyFailed = true;
+        } else {
+            state->serviceState = LanguageServiceState::Ready;
+            state->postStateChangedLocked(LanguageServiceState::Ready, "");
+        }
     }
-    state->postStateChanged(LanguageServiceState::Ready, "");
+    if (alreadyFailed) {
+        cleanupFailedStart(state, session);
+        return fail("clangd exited during startup");
+    }
 
     auto impl = std::make_unique<Impl>();
     impl->state = state;
