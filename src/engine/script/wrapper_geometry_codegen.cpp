@@ -83,6 +83,8 @@ public:
         _dynamicFilterRequireBorrow(_maskEpoch);
         return _mask;
     }
+    bool _dynamicFilterHasData() const { return _data != nullptr; }
+    bool _dynamicFilterHasMask() const { return _mask != nullptr; }
 )GEN";
         out += R"GEN(    RangeChannel _dynamicFilterCloneOwned() const {
         _dynamicFilterRequireValidBorrow();
@@ -332,7 +334,17 @@ public:
         return result;
     }
     PointCloud toPointCloud() const;
-    bool isValid() const { return _z.isValid(); }
+    bool _dynamicFilterHasZChannel() const { return _z._dynamicFilterHasData() || _z._dynamicFilterHasMask(); }
+    bool isValid() const {
+        if (!_z.isValid() || _z.width() != _width || _z.height() != _height) return false;
+        const auto channelOk = [&](const RangeChannel& channel) {
+            const bool hasData = channel._dynamicFilterHasData();
+            if (!hasData && !channel._dynamicFilterHasMask()) return true;
+            if (channel.width() != _width || channel.height() != _height) return false;
+            return !hasData || channel.isValid();
+        };
+        return channelOk(_x) && channelOk(_y) && channelOk(_intensity) && channelOk(_confidence);
+    }
     int width() const { return _width; }
     int height() const { return _height; }
     RangeChannel& z() { return _z; }
@@ -492,7 +504,8 @@ public:
             rgb = _dynamicFilterAllocUninitialized<unsigned char>(static_cast<std::size_t>(_rgbByteCount));
             std::memcpy(rgb.get(), _rgb, static_cast<std::size_t>(_rgbByteCount));
         }
-        return _dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), _count, rgb ? _rgbByteCount : 0, _coordinateUnit);
+        const int clonedRgbByteCount = rgb ? _rgbByteCount : 0;
+        return _dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), _count, clonedRgbByteCount, _coordinateUnit);
     }
     bool isValid() const {
         return _xyz && _count > 0 && _step >= static_cast<int>(sizeof(float) * 3U) &&

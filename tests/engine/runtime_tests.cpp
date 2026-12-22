@@ -2132,6 +2132,248 @@ void generatedEchoInputs() {
     cleanupDir(dir);
 }
 
+const char* kWrapperSafetyScript = R"SCRIPT(
+#include <stdexcept>
+int mode = 0; // @interactive-range(0, 8)
+if (mode == 0) {
+    float xyz[6] = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F};
+    unsigned char rgb[6] = {10U, 20U, 30U, 40U, 50U, 60U};
+    PointCloud cloud(xyz, 2, rgb, 6);
+    PointCloud cloned = cloud.clone();
+    cout << "clonedValid=" << (cloned.isValid() ? 1 : 0) << " rgbBytes=" << cloned.rgbByteCount() << endl;
+    show(cloned);
+} else if (mode == 1) {
+    unsigned char parent[16];
+    for (int i = 0; i < 16; ++i) parent[i] = 0xEEU;
+    parent[0] = 10U; parent[1] = 11U; parent[2] = 12U;
+    parent[8] = 20U; parent[9] = 21U; parent[10] = 22U;
+    Image image(parent, 3, 2, 1, 8, ImagePixelFormat::Mono8, 8);
+    show(image);
+} else if (mode == 2) {
+    unsigned char parent[16];
+    for (int i = 0; i < 16; ++i) parent[i] = 0xEEU;
+    parent[0] = 10U; parent[1] = 11U; parent[2] = 12U;
+    parent[8] = 20U; parent[9] = 21U; parent[10] = 22U;
+    Image image(parent, 3, 2, 1, 8, ImagePixelFormat::Mono8, 8);
+    Image cloned = image.clone();
+    cout << "cloneValid=" << (cloned.isValid() ? 1 : 0) << endl;
+    show(cloned);
+} else if (mode == 3) {
+    unsigned char parent[16];
+    for (int i = 0; i < 16; ++i) parent[i] = 0xEEU;
+    parent[0] = 10U; parent[1] = 11U; parent[2] = 12U;
+    parent[8] = 20U; parent[9] = 21U; parent[10] = 22U;
+    Image image(parent, 3, 2, 1, 8, ImagePixelFormat::Mono8, 8);
+    image.mutableAt(0, 0) = 99U;
+    show(image);
+} else if (mode == 4) {
+    float z[16];
+    for (int i = 0; i < 16; ++i) z[i] = static_cast<float>(i + 1);
+    float intensity[16];
+    for (int i = 0; i < 16; ++i) intensity[i] = 777.0F;
+    intensity[0] = 5.0F; intensity[1] = 6.0F; intensity[2] = 7.0F; intensity[3] = 8.0F;
+    Range range(z, 4, 4);
+    range.intensity() = RangeChannel(intensity, nullptr, 2, 2, LengthUnit::Mm, 1.0, 0.0);
+    cout << "rangeValid=" << (range.isValid() ? 1 : 0) << endl;
+    show(range);
+} else if (mode == 5) {
+    float z[16];
+    for (int i = 0; i < 16; ++i) z[i] = static_cast<float>(i + 1);
+    float intensity[16];
+    for (int i = 0; i < 16; ++i) intensity[i] = 777.0F;
+    intensity[0] = 5.0F; intensity[1] = 6.0F; intensity[2] = 7.0F; intensity[3] = 8.0F;
+    Range range(z, 4, 4);
+    range.intensity() = RangeChannel(intensity, nullptr, 2, 2, LengthUnit::Mm, 1.0, 0.0);
+    Frame frame;
+    Image image = Image::create(2, 1, ImagePixelFormat::Mono8);
+    image.mutableAt(0, 0) = 42U;
+    image.mutableAt(0, 1) = 43U;
+    frame.setImage(image);
+    frame.setRange(range);
+    cout << "frameRangeValid=" << (frame.range().isValid() ? 1 : 0) << endl;
+    show(frame);
+} else if (mode == 6) {
+    float z[4] = {1.0F, 2.0F, 3.0F, 4.0F};
+    float intensity[4] = {5.0F, 6.0F, 7.0F, 8.0F};
+    Range range(z, 2, 2);
+    range.intensity() = RangeChannel(intensity, nullptr, 2, 2, LengthUnit::Mm, 1.0, 0.0);
+    cout << "rangeValid=" << (range.isValid() ? 1 : 0) << endl;
+    show(range);
+} else if (mode == 7) {
+    Frame frame;
+    Image image = Image::create(2, 1, ImagePixelFormat::Mono8);
+    image.mutableAt(0, 0) = 42U;
+    image.mutableAt(0, 1) = 43U;
+    frame.setImage(image);
+    show(frame);
+} else {
+    unsigned char parent[16];
+    for (int i = 0; i < 16; ++i) parent[i] = 0xEEU;
+    parent[0] = 10U; parent[1] = 11U; parent[2] = 12U;
+    parent[8] = 20U; parent[9] = 21U; parent[10] = 22U;
+    Frame frame(parent, 3, 2, 1, 8, ImagePixelFormat::Mono8, 8);
+    show(frame);
+}
+)SCRIPT";
+
+const char* kWrapperEndlScript = R"SCRIPT(
+#include <sstream>
+#include <stdexcept>
+std::ostringstream stream;
+stream << "a" << std::endl << "b";
+std::ostringstream bare;
+bare << "y" << endl;
+std::ostringstream other;
+other << "x";
+endl(other);
+std::endl(other);
+cout << "ostr=[" << stream.str() << "]" << endl;
+cout << "ostr2=[" << other.str() << "]" << endl;
+cout << "bare=[" << bare.str() << "]" << endl;
+cout << "log-line" << endl;
+std::cout << "std-log" << std::endl;
+cerr << "err-line" << endl;
+if (stream.str() != "a\nb") throw std::runtime_error("ostream endl mismatch");
+if (other.str() != "x\n\n") throw std::runtime_error("callable endl mismatch");
+if (bare.str() != "y\n") throw std::runtime_error("bare endl mismatch");
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT";
+
+void generatedWrapperPayloadSafety() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-wrapper-safety", kWrapperSafetyScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(kWrapperSafetyScript)));
+    CHECK(runtime.initialize());
+
+    std::vector<RuntimeFrame> outputs;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) { outputs.push_back(std::move(frame)); };
+    const auto invoke = [&](double mode, bool* failed, ProcessFailureCode* code) {
+        runtime.setParameter(0, mode);
+        outputs.clear();
+        logs.clear();
+        return runtime.process(RuntimeInput{}, callbacks, failed, code);
+    };
+    const auto shownImage = [&]() -> const RuntimeImage* {
+        if (outputs.size() != 1U) return nullptr;
+        if (!outputs[0].images.empty()) return &outputs[0].images[0].image;
+        return outputs[0].image ? &*outputs[0].image : nullptr;
+    };
+    const auto checkPaddedImage = [&](unsigned char firstPixel) {
+        const RuntimeImage* image = shownImage();
+        CHECK(image && image->isValid() && image->width == 3 && image->height == 2 && image->stride == 8);
+        CHECK(image && image->size == 16U);
+        if (image && image->size >= 16U && image->data()) {
+            const unsigned char* data = image->data();
+            CHECK(data[0] == firstPixel && data[1] == 11U && data[2] == 12U);
+            CHECK(data[8] == 20U && data[9] == 21U && data[10] == 22U);
+            // The readable extent ends at (height-1)*step + minRowBytes = 11;
+            // published tail bytes must be zero, not the 0xEE sentinel that
+            // follows the last row inside the test-owned parent allocation.
+            CHECK(data[11] == 0U && data[12] == 0U && data[13] == 0U && data[14] == 0U && data[15] == 0U);
+        }
+    };
+
+    bool failed = true;
+    ProcessFailureCode code = ProcessFailureCode::OutputRefused;
+
+    // Coloured PointCloud clone: valid, RGB preserved, and publishes.
+    CHECK(invoke(0.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "clonedValid=1"));
+    CHECK(logContains(logs, "rgbBytes=6"));
+    CHECK(outputs.size() == 1U && outputs[0].pointCloud.has_value());
+    if (outputs.size() == 1U && outputs[0].pointCloud) {
+        CHECK(outputs[0].pointCloud->xyz.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F}));
+        CHECK(outputs[0].pointCloud->rgb.toVector() == std::vector<unsigned char>({10U, 20U, 30U, 40U, 50U, 60U}));
+    }
+
+    // Padded borrowed image shown directly.
+    CHECK(invoke(1.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    checkPaddedImage(10U);
+
+    // Padded borrowed image through clone().
+    CHECK(invoke(2.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "cloneValid=1"));
+    checkPaddedImage(10U);
+
+    // Padded borrowed image through mutableAt() detach.
+    CHECK(invoke(3.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    checkPaddedImage(99U);
+
+    // Mismatched intensity channel: range invalid, show(Range) refused.
+    CHECK(!invoke(4.0, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::OutputRefused);
+    CHECK(outputs.empty());
+    CHECK(logContains(logs, "rangeValid=0"));
+    CHECK(logContains(logs, "show() rejected an invalid frame payload"));
+
+    // Mismatched range inside a Frame: whole frame refused, not dropped.
+    CHECK(!invoke(5.0, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::OutputRefused);
+    CHECK(outputs.empty());
+    CHECK(logContains(logs, "frameRangeValid=0"));
+    CHECK(logContains(logs, "show() rejected an invalid frame payload"));
+
+    // Matching channels still publish.
+    CHECK(invoke(6.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "rangeValid=1"));
+    CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+    if (outputs.size() == 1U && outputs[0].range) {
+        CHECK(outputs[0].range->zValues.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F}));
+        CHECK(outputs[0].range->intensity.toVector() == std::vector<float>({5.0F, 6.0F, 7.0F, 8.0F}));
+    }
+
+    // A Frame with no range at all still publishes as before.
+    CHECK(invoke(7.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(outputs.size() == 1U);
+    if (outputs.size() == 1U) {
+        const RuntimeImage* image = shownImage();
+        CHECK(image && image->size == 2U && image->data()[0] == 42U && image->data()[1] == 43U);
+    }
+
+    // Padded borrowed image shown through a directly constructed Frame.
+    CHECK(invoke(8.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    checkPaddedImage(10U);
+
+    runtime.release();
+    cleanupDir(dir);
+
+    // std::endl into an ostringstream compiles and behaves alongside cout << endl.
+    fs::path endlDir;
+    const std::optional<std::string> endlLib = buildGenerated("runtime-wrapper-endl", kWrapperEndlScript, &endlDir);
+    if (!endlLib) return;
+    Runtime endlRuntime;
+    std::vector<std::string> endlLogs;
+    endlRuntime.setLogCallback([&](const std::string& message, bool) { endlLogs.push_back(message); });
+    CHECK(loadOk(endlRuntime, *endlLib, kProcessSymbolName));
+    CHECK(endlRuntime.initialize());
+    int endlOutputs = 0;
+    RuntimeProcessCallbacks endlCallbacks;
+    endlCallbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++endlOutputs; };
+    CHECK(endlRuntime.process(RuntimeInput{}, endlCallbacks));
+    CHECK(endlOutputs == 1);
+    CHECK(logContains(endlLogs, "ostr=[a\nb]"));
+    CHECK(logContains(endlLogs, "ostr2=[x\n\n]"));
+    CHECK(logContains(endlLogs, "bare=[y\n]"));
+    CHECK(logContains(endlLogs, "log-line"));
+    CHECK(logContains(endlLogs, "std-log"));
+    CHECK(logContains(endlLogs, "err-line"));
+    endlRuntime.release();
+    cleanupDir(endlDir);
+}
+
 const char* kInitFailureScript = R"SCRIPT(
 #include <stdexcept>
 @init
@@ -2235,6 +2477,7 @@ int main() {
     unicodePathAndDependency();
     generatedPublishOnlyCompleted();
     generatedEchoInputs();
+    generatedWrapperPayloadSafety();
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
     generatedLifecycleSurvivesException();
