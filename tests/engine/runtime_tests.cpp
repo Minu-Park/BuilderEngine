@@ -1690,8 +1690,10 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
             };
             const auto logCallback = [&](const std::string& message, bool isError) {
                 if (isError && message.find("Script frame callback exception") != std::string::npos) {
-                    callbackFailures.fetch_add(1);
+                    // The count is the test's wake-up signal, so it follows the
+                    // value the woken thread reads.
                     leasesAtFailure.store(fixtureCounter(libPath, "fixture_lease_releases"));
+                    callbackFailures.fetch_add(1);
                 }
             };
             const auto outputConsumer = [&](RuntimeOutput&&) { consumerDelivered.fetch_add(1); };
