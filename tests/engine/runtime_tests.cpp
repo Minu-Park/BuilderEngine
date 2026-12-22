@@ -1516,6 +1516,251 @@ void sampleStorageFactoryCases() {
         CHECK(delivered == 0);
         runtime.release();
     }
+
+    // Throwing sample storage factory. The hand fixture has no
+    // range-with-lease emitter and no range emission from a script
+    // thread, so compile a small local fixture for those shapes here.
+    {
+        const fs::path localDir = fixtureBuild().dir / "throwing-sample-fixture";
+        const char* localSource = R"LOCALFIXTURE(
+#include "builder/script/runtime.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <thread>
+
+using namespace builder::script;
+
+#ifndef FIXTURE_VERSION_VALUE
+#define FIXTURE_VERSION_VALUE "0.0.0"
+#endif
+#ifndef FIXTURE_IDENTITY_VALUE
+#define FIXTURE_IDENTITY_VALUE "0.0.0+fixture"
+#endif
+
+#if defined(_WIN32)
+#define LOCAL_EXPORT __declspec(dllexport)
+#else
+#define LOCAL_EXPORT __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+using FrameCallback = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*, std::uint64_t, void*);
+
+FrameCallback frameCallback = nullptr;
+void* frameUserData = nullptr;
+std::atomic<int> leaseReleases{0};
+const unsigned char kPixels[] = {1U, 2U, 3U, 4U};
+const float kZ[] = {1.0F, 2.0F, 3.0F, 4.0F};
+
+RuntimeOutputDestinationView anonymousDest() {
+    return RuntimeOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U};
+}
+
+void emitRange(std::uint64_t lease, bool withImage) {
+    RuntimeFrameView frame{};
+    frame.presentMask = withImage ? 3U : 2U;
+    if (withImage) {
+        frame.image.data = kPixels;
+        frame.image.width = 2;
+        frame.image.height = 2;
+        frame.image.channels = 1;
+        frame.image.stride = 2;
+        frame.image.pixelFormat = 1;
+        frame.image.bitsPerPixel = 8;
+    }
+    frame.range.width = 2;
+    frame.range.height = 2;
+    frame.range.zValues = kZ;
+    const RuntimeOutputDestinationView dest = anonymousDest();
+    if (frameCallback) frameCallback(&dest, &frame, lease, frameUserData);
+}
+
+} // namespace
+
+extern "C" {
+
+LOCAL_EXPORT const char* builder_engine_version() { return FIXTURE_VERSION_VALUE; }
+LOCAL_EXPORT const char* builder_engine_build_identity() { return FIXTURE_IDENTITY_VALUE; }
+
+LOCAL_EXPORT void set_script_frame_output_callback(FrameCallback callback, void* userData) {
+    frameCallback = callback;
+    frameUserData = userData;
+}
+
+LOCAL_EXPORT void release_script_image_output(std::uint64_t leaseId) {
+    if (leaseId == 77U) ++leaseReleases;
+}
+
+LOCAL_EXPORT int fixture_lease_releases() { return leaseReleases.load(); }
+
+LOCAL_EXPORT std::int32_t initialize_script() { return 0; }
+LOCAL_EXPORT std::int32_t release_script() { return 0; }
+
+LOCAL_EXPORT std::int32_t process_range_lease(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    emitRange(77U, true);
+    return 0;
+}
+
+LOCAL_EXPORT std::int32_t process_spawn_range(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        emitRange(77U, false);
+    }).detach();
+    return 0;
+}
+
+} // extern "C"
+)LOCALFIXTURE";
+        const auto planIsMsvc = [](const engine::CompilePlan& plan) {
+            return plan.compilerPath.find("cl.exe") != std::string::npos
+                || plan.compilerPath.find("clang-cl") != std::string::npos;
+        };
+        const auto localTweak = [&planIsMsvc](engine::CompilePlan& plan) {
+            insertDefine(plan, "FIXTURE_VERSION_VALUE=\"" + std::string(builder::kVersion) + "\"", planIsMsvc(plan));
+            insertDefine(plan, "FIXTURE_IDENTITY_VALUE=\"" + std::string(builder::kBuildIdentity) + "\"", planIsMsvc(plan));
+        };
+        std::string localReason;
+        const auto localLib = compileFixture(localDir, "throwing_sample_fixture.cpp", localSource,
+                                             localTweak, &localReason);
+        CHECK(localLib.has_value());
+        if (localLib) {
+            const std::string& libPath = *localLib;
+            std::atomic<int> factoryCalls{0};
+            std::atomic<int> delivered{0};
+            std::atomic<int> consumerDelivered{0};
+            std::atomic<int> callbackFailures{0};
+            std::atomic<int> leasesAtFailure{-1};
+            const auto throwingFactory = [&factoryCalls](std::size_t, bool) -> RuntimeSampleStorage {
+                factoryCalls.fetch_add(1);
+                throw std::runtime_error("sample storage failed");
+            };
+            const auto workingFactory = [](std::size_t bytes, bool) -> RuntimeSampleStorage {
+                RuntimeSampleStorage block;
+                auto storage = std::shared_ptr<void>(new std::uint8_t[bytes], std::default_delete<std::uint8_t[]>());
+                block.owner = storage;
+                block.data = static_cast<std::uint8_t*>(storage.get());
+                block.bytes = bytes;
+                return block;
+            };
+            const auto logCallback = [&](const std::string& message, bool isError) {
+                if (isError && message.find("Script frame callback exception") != std::string::npos) {
+                    callbackFailures.fetch_add(1);
+                    leasesAtFailure.store(fixtureCounter(libPath, "fixture_lease_releases"));
+                }
+            };
+            const auto outputConsumer = [&](RuntimeOutput&&) { consumerDelivered.fetch_add(1); };
+            {
+                Runtime runtime;
+                runtime.setLogCallback(logCallback);
+                runtime.setOutputConsumer(outputConsumer);
+                runtime.setSampleStorageFactory(throwingFactory);
+                CHECK(loadOk(runtime, libPath, "process_range_lease"));
+                CHECK(runtime.initialize());
+
+                std::vector<RuntimeFrame> outputs;
+                RuntimeProcessCallbacks callbacks;
+                callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+                    delivered.fetch_add(1);
+                    outputs.push_back(std::move(frame));
+                };
+
+                // Synchronous invocation: the throw is contained at the
+                // frame boundary and refuses the whole invocation.
+                const int leasesBefore = fixtureCounter(libPath, "fixture_lease_releases");
+                CHECK(leasesBefore >= 0);
+                bool failed = false;
+                ProcessFailureCode code = ProcessFailureCode::None;
+                bool escaped = false;
+                bool produced = false;
+                try {
+                    produced = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+                } catch (...) {
+                    escaped = true;
+                }
+                CHECK(!escaped && !produced);
+                CHECK(failed && code == ProcessFailureCode::OutputRefused);
+                CHECK(delivered.load() == 0 && outputs.empty());
+                CHECK(factoryCalls.load() == 1);
+                CHECK(callbackFailures.load() == 1);
+                CHECK(leasesAtFailure.load() == leasesBefore + 1);
+                CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBefore + 1);
+
+                // The next invocation works with a working factory.
+                runtime.setSampleStorageFactory(workingFactory);
+                failed = true;
+                code = ProcessFailureCode::RuntimeFailed;
+                CHECK(runtime.process(RuntimeInput{}, callbacks, &failed, &code));
+                CHECK(!failed && code == ProcessFailureCode::None);
+                CHECK(delivered.load() == 1 && outputs.size() == 1U);
+                if (outputs.size() == 1U && outputs[0].range) {
+                    CHECK(outputs[0].range->zValues.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F}));
+                }
+                // The delivered image still holds its lease until the
+                // consumer drops the frame storage.
+                CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBefore + 1);
+                outputs.clear();
+                CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBefore + 2);
+
+                runtime.release();
+            }
+
+            // Script-thread emission, on a fresh Runtime bound to the
+            // spawning entry point (after the synchronous Runtime above
+            // was destroyed, releasing the library path reservation):
+            // contained, logged, nothing published, the process survives,
+            // lease released once.
+            {
+                Runtime runtime;
+                runtime.setLogCallback(logCallback);
+                runtime.setOutputConsumer(outputConsumer);
+                runtime.setSampleStorageFactory(throwingFactory);
+                CHECK(loadOk(runtime, libPath, "process_spawn_range"));
+                CHECK(runtime.initialize());
+                factoryCalls.store(0);
+                callbackFailures.store(0);
+                leasesAtFailure.store(-1);
+                consumerDelivered.store(0);
+                const int leasesBeforeThread = fixtureCounter(libPath, "fixture_lease_releases");
+                CHECK(leasesBeforeThread >= 0);
+                bool failed = true;
+                ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+                CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed, &code));
+                CHECK(!failed); // the synchronous call completed; the thread emission is independent
+                CHECK(waitUntil([&] { return callbackFailures.load() >= 1; }, 5000));
+                CHECK(callbackFailures.load() == 1);
+                CHECK(factoryCalls.load() == 1);
+                CHECK(consumerDelivered.load() == 0);
+                CHECK(leasesAtFailure.load() == leasesBeforeThread + 1);
+                CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBeforeThread + 1);
+
+                // The next thread emission works with a working factory
+                // and reaches the output consumer.
+                runtime.setSampleStorageFactory(workingFactory);
+                failed = true;
+                code = ProcessFailureCode::RuntimeFailed;
+                CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed, &code));
+                CHECK(!failed);
+                CHECK(waitUntil([&] { return consumerDelivered.load() >= 1; }, 5000));
+                CHECK(consumerDelivered.load() == 1);
+                CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBeforeThread + 2);
+                runtime.release();
+            }
+            fs::remove_all(localDir);
+        }
+    }
 }
 
 void asyncOutputsBothPaths() {

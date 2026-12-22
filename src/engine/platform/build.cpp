@@ -7,6 +7,7 @@
 // QCoreApplication dynamic property and no application-directory probing.
 
 #include "builder/engine/toolchain.hpp"
+#include "process_internal.hpp"
 
 #include <QDateTime>
 #include <QDir>
@@ -455,10 +456,13 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
         QStringList linkArgs;
         for (const Library& library : environment.libraries) {
             for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
-                linkArgs << QStringLiteral("/LIBPATH:") + libraryDir.trimmed();
+                const QString trimmedDir = libraryDir.trimmed();
+                if (!trimmedDir.isEmpty()) {
+                    linkArgs << QStringLiteral("/LIBPATH:") + trimmedDir;
+                }
             }
             for (const std::string& libraryNameStd : library.libraries) {
-                const QString libraryName = toQt(libraryNameStd);
+                const QString libraryName = toQt(detail::normalizedLinkLibraryName(libraryNameStd));
                 linkArgs << (libraryName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)
                     ? libraryName
                     : libraryName + QStringLiteral(".lib"));
@@ -482,13 +486,15 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
                 arguments << QStringLiteral("-I") + includeDir.trimmed();
             }
             for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
-                arguments << QStringLiteral("-L") + libraryDir.trimmed();
-                arguments << QStringLiteral("-Wl,-rpath,") + libraryDir.trimmed();
+                const QString trimmedDir = libraryDir.trimmed();
+                if (!trimmedDir.isEmpty()) {
+                    arguments << QStringLiteral("-L") + trimmedDir;
+                    arguments << QStringLiteral("-Wl,-rpath,") + trimmedDir;
+                }
             }
             for (const std::string& libraryNameStd : library.libraries) {
-                const QString libraryName = toQt(libraryNameStd);
-                linkLibraries << (libraryName.startsWith(QStringLiteral("-l"))
-                    ? libraryName : QStringLiteral("-l") + libraryName);
+                linkLibraries << QStringLiteral("-l")
+                    + toQt(detail::normalizedLinkLibraryName(libraryNameStd));
             }
         }
         // Resolve references from the translation unit before one-pass linkers

@@ -6,6 +6,7 @@
 // CodeEditor keys are neither read nor migrated.
 
 #include "builder/engine/toolchain.hpp"
+#include "process_internal.hpp"
 
 #include <QDir>
 #include <QFileInfo>
@@ -48,6 +49,21 @@ bool hasMatchingLibraryFile(const QStringList& directories, const QStringList& p
     for (const QString& rawPath : directories) {
         if (!QDir(rawPath.trimmed()).entryList(patterns, QDir::Files).isEmpty()) {
             return true;
+        }
+    }
+    return false;
+}
+
+// Exact file-name check (no entryList patterns), so characters in a
+// library name are never treated as wildcards. QFileInfo::isFile
+// follows symlinks, so a symlinked library counts as the file.
+bool hasExactLibraryFile(const QStringList& directories, const QStringList& fileNames) {
+    for (const QString& rawPath : directories) {
+        const QDir dir(rawPath.trimmed());
+        for (const QString& fileName : fileNames) {
+            if (QFileInfo(dir.filePath(fileName)).isFile()) {
+                return true;
+            }
         }
     }
     return false;
@@ -187,6 +203,13 @@ LibraryValidation validateLibraryPaths(const Library& library) {
         return result;
     }
 
+    // A header-only entry (no link libraries) needs no library directory,
+    // but a configured one must still exist (checked below).
+    if (library.libraries.empty() && toQt(library.libraryDir).trimmed().isEmpty()) {
+        result.ok = true;
+        return result;
+    }
+
     if (toQt(library.libraryDir).trimmed().isEmpty()) {
         result.errorDetail = "Library directory is empty.";
         return result;
@@ -214,29 +237,32 @@ LibraryValidation validateLinkLibraries(const Library& library) {
     const QStringList libraryDirs = splitPipe(library.libraryDir);
 
     for (const std::string& libNameStd : library.libraries) {
-        const QString libName = toQt(libNameStd);
-        // Generate name patterns depending on the OS
+        const QString libName = toQt(detail::normalizedLinkLibraryName(libNameStd));
+        // Accept exactly the files the linker would find for this name:
+        // the same names the build passes to the linker ("-l<name>" on
+        // POSIX, "<name>.lib" on Windows). A "lib<name>.lib" file cannot
+        // satisfy "<name>" on Windows, because the build never passes
+        // that file name to the linker.
 #if defined(Q_OS_WIN)
-        const QString linkLibraryName = libName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)
-            ? libName
-            : libName + QStringLiteral("*.lib");
-        const QStringList patterns = {
-            linkLibraryName,
-            QStringLiteral("lib") + linkLibraryName
+        const QStringList candidates = {
+            libName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)
+                ? libName
+                : libName + QStringLiteral(".lib")
         };
 #elif defined(Q_OS_MACOS)
-        const QStringList patterns = {
-            QStringLiteral("lib") + libName + QStringLiteral("*.dylib"),
-            QStringLiteral("lib") + libName + QStringLiteral("*.a")
+        const QStringList candidates = {
+            QStringLiteral("lib") + libName + QStringLiteral(".dylib"),
+            QStringLiteral("lib") + libName + QStringLiteral(".tbd"),
+            QStringLiteral("lib") + libName + QStringLiteral(".a")
         };
 #else // Linux
-        const QStringList patterns = {
-            QStringLiteral("lib") + libName + QStringLiteral("*.so"),
-            QStringLiteral("lib") + libName + QStringLiteral("*.a")
+        const QStringList candidates = {
+            QStringLiteral("lib") + libName + QStringLiteral(".so"),
+            QStringLiteral("lib") + libName + QStringLiteral(".a")
         };
 #endif
 
-        if (!hasMatchingLibraryFile(libraryDirs, patterns)) {
+        if (!hasExactLibraryFile(libraryDirs, candidates)) {
             result.errorDetail = toStd(QStringLiteral("Library binary for '%1' not found in library directories.")
                                            .arg(libName));
             return result;
@@ -251,6 +277,13 @@ LibraryValidation validateRuntimeLibraries(const Library& library) {
     LibraryValidation result;
 
 #ifdef Q_OS_WIN
+    // A header-only entry (no link libraries) needs no runtime
+    // directory, but a configured one must still exist (checked below).
+    if (library.libraries.empty() && toQt(library.runtimeDir).trimmed().isEmpty()) {
+        result.ok = true;
+        return result;
+    }
+
     if (toQt(library.runtimeDir).trimmed().isEmpty()) {
         result.errorDetail = "Runtime directory is empty.";
         return result;
@@ -270,10 +303,12 @@ LibraryValidation validateRuntimeLibraries(const Library& library) {
     }
 
     for (const std::string& libNameStd : library.libraries) {
-        QString runtimeLibraryName = toQt(libNameStd);
+        QString runtimeLibraryName = toQt(detail::normalizedLinkLibraryName(libNameStd));
         if (runtimeLibraryName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)) {
             runtimeLibraryName.chop(4);
         }
+        // Unlike link libraries, runtime DLL names often carry a version
+        // suffix, so the wildcard stays here.
         const QStringList patterns = {
             runtimeLibraryName + QStringLiteral("*.dll"),
             QStringLiteral("lib") + runtimeLibraryName + QStringLiteral("*.dll")

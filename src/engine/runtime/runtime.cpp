@@ -346,6 +346,57 @@ private:
     return storage;
 }
 
+// Owns one script image lease until it is released exactly once or
+// transferred (to makeRuntimeImage, or from there to the image storage
+// deleter). The destructor never unwinds into the script.
+class ImageLeaseGuard final
+{
+public:
+    using ReleaseFunction = void (*)(std::uint64_t);
+
+    ImageLeaseGuard(const std::uint64_t leaseId, ReleaseFunction release) noexcept
+        : _leaseId(leaseId), _release(release)
+    {}
+
+    ~ImageLeaseGuard() { releaseNow(); }
+
+    ImageLeaseGuard(const ImageLeaseGuard&) = delete;
+    ImageLeaseGuard& operator=(const ImageLeaseGuard&) = delete;
+
+    ImageLeaseGuard(ImageLeaseGuard&& other) noexcept
+        : _leaseId(other._leaseId), _release(other._release)
+    {
+        other.dismiss();
+    }
+    ImageLeaseGuard& operator=(ImageLeaseGuard&&) = delete;
+
+    [[nodiscard]] std::uint64_t leaseId() const noexcept { return _leaseId; }
+    [[nodiscard]] ReleaseFunction releaseFunction() const noexcept { return _release; }
+
+    void releaseNow() noexcept
+    {
+        if (_leaseId != 0U && _release) {
+            const auto release = _release;
+            const std::uint64_t leaseId = _leaseId;
+            dismiss();
+            try {
+                release(leaseId);
+            } catch (...) {
+            }
+        }
+    }
+
+    void dismiss() noexcept
+    {
+        _leaseId = 0U;
+        _release = nullptr;
+    }
+
+private:
+    std::uint64_t _leaseId;
+    ReleaseFunction _release;
+};
+
 [[nodiscard]] RuntimeImage makeRuntimeImage(
     const unsigned char* data,
     const int width,
@@ -354,40 +405,46 @@ private:
     const int pixelFormat,
     const int bitsPerPixel,
     const int sourceFormat,
-    const std::uint64_t leaseId,
+    ImageLeaseGuard leaseGuard,
     const std::shared_ptr<detail::LibraryLoader>& leaseLoader,
-    void (*leaseRelease)(std::uint64_t),
     const ImageSnapshotFactory& snapshotFactory,
     const bool independent)
 {
     RuntimeImage image;
     const std::size_t size = imageByteSize(height, stride);
     if (!data || width <= 0 || height <= 0 || stride <= 0 || size == 0 || pixelFormat == 0) {
-        if (leaseId != 0 && leaseRelease) {
-            leaseRelease(leaseId);
-        }
+        leaseGuard.releaseNow();
         return image;
     }
 
     if (snapshotFactory) {
         try { image.storage = snapshotFactory(data, size, independent); }
         catch (...) { image.storage.reset(); }
-        if (leaseId != 0 && leaseRelease) leaseRelease(leaseId);
-    } else if (leaseId != 0 && leaseRelease && leaseLoader) {
+        leaseGuard.releaseNow();
+    } else if (leaseGuard.leaseId() != 0U && leaseGuard.releaseFunction() && leaseLoader) {
         const auto loader = leaseLoader;
-        const auto release = leaseRelease;
-        image.storage = std::shared_ptr<const std::uint8_t>(
-            reinterpret_cast<const std::uint8_t*>(data),
-            [loader, release, leaseId](const std::uint8_t*) {
-                release(leaseId);
-            });
-    } else {
-        image.storage = copyImageStorage(data, size);
-        if (leaseId != 0 && leaseRelease) {
-            // Copy when the runtime lease cannot keep the generated library
-            // mapped until the consumer releases it.
-            leaseRelease(leaseId);
+        const auto release = leaseGuard.releaseFunction();
+        const std::uint64_t leaseId = leaseGuard.leaseId();
+        try {
+            image.storage = std::shared_ptr<const std::uint8_t>(
+                reinterpret_cast<const std::uint8_t*>(data),
+                [loader, release, leaseId](const std::uint8_t*) {
+                    release(leaseId);
+                });
+        } catch (...) {
+            // A failed shared_ptr construction invokes the deleter, which
+            // already released the lease; do not release it again.
+            leaseGuard.dismiss();
+            throw;
         }
+        leaseGuard.dismiss(); // ownership transferred to the storage deleter
+    } else {
+        // May throw (bad_alloc); the guard releases the lease exactly once
+        // while unwinding out of this function.
+        image.storage = copyImageStorage(data, size);
+        // Copy when the runtime lease cannot keep the generated library
+        // mapped until the consumer releases it.
+        leaseGuard.releaseNow();
     }
     image.size = size;
     image.width = width;
@@ -1025,54 +1082,71 @@ void Runtime::dispatchScriptFrame(
     bool malformed = (view->presentMask & ~7U) != 0U
         || (view->imageCount > 0 && (view->presentMask & 1U) == 0U);
     RuntimeFrame outputFrame;
-    if(view->imageCount<0 || view->imageCount>1024 || (view->imageCount && !view->images)) malformed=true;
-    if ((view->presentMask & 1U) != 0U && view->imageCount>0 && !malformed) {
-        std::vector<std::string> ids;
-        std::size_t copiedBytes=0;
-        for(std::int32_t index=0;index<view->imageCount;++index) {
-            const auto& value=view->images[index];
-            RuntimeImageResource resource;
-            if(value.height<=0 || value.stride<=0 || static_cast<std::size_t>(value.height)>512U*1024U*1024U/static_cast<std::size_t>(value.stride)) { malformed=true; break; }
-            const auto byteCount=static_cast<std::size_t>(value.height)*value.stride;
-            if(copiedBytes>512U*1024U*1024U-byteCount) { malformed=true; break; }
-            copiedBytes+=byteCount;
-            if(!value.id || !*value.id || value.bitAlignment<0 || value.bitAlignment>2 || value.registration<0 || value.registration>3
-                || std::find(ids.begin(),ids.end(),value.id)!=ids.end()) { malformed=true; break; }
-            resource.descriptor={value.id,value.displayName?value.displayName:"",value.groupId?value.groupId:"",value.registeredResourceId?value.registeredResourceId:"",value.registration};
-            ids.push_back(resource.descriptor.id); resource.bitAlignment=value.bitAlignment;
-            resource.image = makeRuntimeImage(
-                value.data, value.width, value.height, value.stride, value.pixelFormat, value.bitsPerPixel,
-                value.sourceFormat, 0, loader, releaseImage, snapshotFactory, independent);
-            if(!resource.image.isValid()) { malformed=true; break; }
-            outputFrame.images.push_back(std::move(resource));
-        }
-        if(leaseId && releaseImage) releaseImage(leaseId);
-    } else if ((view->presentMask & 1U) != 0U && view->imageCount==0) {
-        outputFrame.image = makeRuntimeImage(view->image.data, view->image.width, view->image.height,
-            view->image.stride, view->image.pixelFormat, view->image.bitsPerPixel,
-            view->image.sourceFormat, leaseId, loader, releaseImage, snapshotFactory, independent);
-        if (!outputFrame.image->isValid()) {
-            outputFrame.image.reset();
-            malformed = true;
-        }
-    } else if (leaseId && releaseImage) {
-        releaseImage(leaseId);
-    }
-    if ((view->presentMask & 2U) != 0U) {
-        auto range = makeRuntimeRange(view->range, sampleStorageFactory, independent);
-        if (range.isValid()) {
-            outputFrame.range = std::move(range);
+    ImageLeaseGuard frameLeaseGuard(leaseId, releaseImage);
+    // Building the owned frame can throw (a sample storage factory, or
+    // bad_alloc in a copy). Contain it at this boundary like the view-sink
+    // path: refuse the output, publish nothing partial, and never unwind
+    // into the script (on a script thread that would terminate).
+    try {
+        if(view->imageCount<0 || view->imageCount>1024 || (view->imageCount && !view->images)) malformed=true;
+        if ((view->presentMask & 1U) != 0U && view->imageCount>0 && !malformed) {
+            std::vector<std::string> ids;
+            std::size_t copiedBytes=0;
+            for(std::int32_t index=0;index<view->imageCount;++index) {
+                const auto& value=view->images[index];
+                RuntimeImageResource resource;
+                if(value.height<=0 || value.stride<=0 || static_cast<std::size_t>(value.height)>512U*1024U*1024U/static_cast<std::size_t>(value.stride)) { malformed=true; break; }
+                const auto byteCount=static_cast<std::size_t>(value.height)*value.stride;
+                if(copiedBytes>512U*1024U*1024U-byteCount) { malformed=true; break; }
+                copiedBytes+=byteCount;
+                if(!value.id || !*value.id || value.bitAlignment<0 || value.bitAlignment>2 || value.registration<0 || value.registration>3
+                    || std::find(ids.begin(),ids.end(),value.id)!=ids.end()) { malformed=true; break; }
+                resource.descriptor={value.id,value.displayName?value.displayName:"",value.groupId?value.groupId:"",value.registeredResourceId?value.registeredResourceId:"",value.registration};
+                ids.push_back(resource.descriptor.id); resource.bitAlignment=value.bitAlignment;
+                resource.image = makeRuntimeImage(
+                    value.data, value.width, value.height, value.stride, value.pixelFormat, value.bitsPerPixel,
+                    value.sourceFormat, ImageLeaseGuard(0, releaseImage), loader, snapshotFactory, independent);
+                if(!resource.image.isValid()) { malformed=true; break; }
+                outputFrame.images.push_back(std::move(resource));
+            }
+            frameLeaseGuard.releaseNow();
+        } else if ((view->presentMask & 1U) != 0U && view->imageCount==0) {
+            outputFrame.image = makeRuntimeImage(view->image.data, view->image.width, view->image.height,
+                view->image.stride, view->image.pixelFormat, view->image.bitsPerPixel,
+                view->image.sourceFormat, std::move(frameLeaseGuard), loader, snapshotFactory, independent);
+            if (!outputFrame.image->isValid()) {
+                outputFrame.image.reset();
+                malformed = true;
+            }
         } else {
-            malformed = true;
+            frameLeaseGuard.releaseNow();
         }
-    }
-    if ((view->presentMask & 4U) != 0U) {
-        auto cloud = makeRuntimePointCloud(view->pointCloud, sampleStorageFactory, independent);
-        if (cloud.isValid()) {
-            outputFrame.pointCloud = std::move(cloud);
-        } else {
-            malformed = true;
+        if ((view->presentMask & 2U) != 0U) {
+            auto range = makeRuntimeRange(view->range, sampleStorageFactory, independent);
+            if (range.isValid()) {
+                outputFrame.range = std::move(range);
+            } else {
+                malformed = true;
+            }
         }
+        if ((view->presentMask & 4U) != 0U) {
+            auto cloud = makeRuntimePointCloud(view->pointCloud, sampleStorageFactory, independent);
+            if (cloud.isValid()) {
+                outputFrame.pointCloud = std::move(cloud);
+            } else {
+                malformed = true;
+            }
+        }
+    } catch (const std::exception& exception) {
+        frameLeaseGuard.releaseNow();
+        outputFrame = RuntimeFrame{}; // discard any partial frame (releases a transferred lease)
+        reportCallbackFailure(exception.what());
+        return;
+    } catch (...) {
+        frameLeaseGuard.releaseNow();
+        outputFrame = RuntimeFrame{};
+        reportCallbackFailure(nullptr);
+        return;
     }
     if (malformed || !outputFrame.isValid()) {
         if (invocation) {
