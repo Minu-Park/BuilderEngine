@@ -2,8 +2,8 @@ userScriptStartLine=1521
 sourceMap=6
 1560	4	0	-1
 1561	4	0	-1
-1562	31	0	-1
-1563	31	0	-1
+1562	4	0	-1
+1563	4	0	-1
 1564	4	0	-1
 1565	4	0	-1
 ---TEXT---
@@ -1569,8 +1569,8 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
 #line 1522 "dynamic_filter.cpp"
     // 한국어 주석 😀 이모지
     auto img = get().image(); // 처리 완료 🎉
-    // [interactive parameter] int 카운트 = 1; // @interactive
-    // [interactive parameter]  int nbspParam = 4; // @interactive
+    int 카운트 = 1; // @interactive
+     int nbspParam = 4; // @interactive
     show(img);
     
     // USER SCRIPT END
