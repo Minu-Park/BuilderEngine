@@ -1,9 +1,10 @@
 #include "script/script_internal.hpp"
 
 #include "builder/script/language.hpp"
+#include "builder/script/output_destination.hpp"
 
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <system_error>
 
 namespace builder::script::document {
@@ -105,17 +106,49 @@ bool load(const std::string& path, std::string* text, std::string* error) {
         return false;
     }
 
+    const std::filesystem::path nativePath = detail::pathFromUtf8(path);
     std::error_code ec;
-    const bool isDirectory = std::filesystem::is_directory(detail::pathFromUtf8(path), ec);
-    std::ifstream file(detail::pathFromUtf8(path), std::ios::binary);
-    if (isDirectory || !file) {
+    std::FILE* file = nullptr;
+    if (!std::filesystem::is_directory(nativePath, ec)) {
+#if defined(_WIN32)
+        if (_wfopen_s(&file, nativePath.c_str(), L"rb") != 0) {
+            file = nullptr;
+        }
+#else
+        file = std::fopen(nativePath.c_str(), "rb");
+#endif
+    }
+    if (!file) {
         if (error) {
             *error = "Failed to open file for reading: " + path;
         }
         return false;
     }
 
-    std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    // stdio, because a stream reports a read error as the end of the file.
+    // Saving text shortened that way would destroy the rest of the script.
+    std::string contents;
+    char buffer[16384];
+    std::size_t count = 0;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        contents.append(buffer, count);
+    }
+    const bool complete = std::ferror(file) == 0;
+    std::fclose(file);
+    if (!complete) {
+        if (error) {
+            *error = "Failed to read the whole file: " + path;
+        }
+        return false;
+    }
+    // Another encoding would show replacement characters, and edits would be
+    // saved into the original bytes at wrong offsets.
+    if (!script::detail::isValidUtf8(contents)) {
+        if (error) {
+            *error = "The file is not UTF-8 text. Save it as UTF-8 and open it again: " + path;
+        }
+        return false;
+    }
     if (text) {
         // QTextStream readAll(): a leading UTF-8 BOM is stripped and line
         // endings are normalized (CRLF becomes LF, a lone CR is dropped).

@@ -83,7 +83,10 @@ public:
     // Replaces memory state with the persisted entries, then resolves them.
     void load();
     // Persists current entries (no-op for an in-memory registry).
-    void save() const;
+    void save();
+    // Why the entries of the last write are not in the settings file; empty
+    // when it succeeded. Memory keeps the entries either way.
+    const std::string& saveError() const noexcept;
     // Recomputes availability; reports entries whose availability changed.
     void resolveAll();
 
@@ -205,7 +208,7 @@ struct CompileOutcome {
     std::string log;  // stdout, then stderr; maxLogBytes in total
     bool logTruncated = false;
     std::string libraryPath;  // plan.outputPath when the compile succeeded
-    std::string error;        // start failure detail
+    std::string error;        // start failure or crash detail
     bool succeeded() const { return status == ProcessStatus::Exited && exitCode == 0; }
 };
 

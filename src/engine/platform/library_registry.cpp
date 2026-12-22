@@ -126,10 +126,11 @@ void resolveAllEntries(LibraryMap& libraries) {
     }
 }
 
-// Persists the entries under the BuilderEngine INI keys.
-void writeSettings(const std::string& settingsPath, const LibraryMap& libraries) {
+// Persists the entries under the BuilderEngine INI keys. Returns why it
+// failed, or an empty string.
+std::string writeSettings(const std::string& settingsPath, const LibraryMap& libraries) {
     if (settingsPath.empty()) {
-        return;
+        return {};
     }
     QSettings settings = librarySettings(toQt(settingsPath));
     settings.remove(QStringLiteral("BuilderEngine/Libraries"));
@@ -149,6 +150,15 @@ void writeSettings(const std::string& settingsPath, const LibraryMap& libraries)
 
     settings.setValue(QStringLiteral("BuilderEngine/Libraries/List"), ids);
     settings.sync();
+    switch (settings.status()) {
+    case QSettings::NoError:
+        return {};
+    case QSettings::AccessError:
+        return "The library settings could not be written: " + settingsPath;
+    case QSettings::FormatError:
+        break;
+    }
+    return "The library settings file is malformed: " + settingsPath;
 }
 
 void notify(const LibraryRegistry::ChangeHandler& handler, const std::vector<std::string>& ids) {
@@ -342,6 +352,7 @@ struct LibraryRegistry::Impl {
     std::string settingsPath;
     LibraryMap libraries; // ordered by id
     std::uint64_t revision = 0;
+    std::string saveError;
     ChangeHandler handler;
 };
 
@@ -378,7 +389,7 @@ void LibraryRegistry::load() {
         // canonical List key exists from now on.
         const bool changed = !impl_->libraries.empty();
         impl_->libraries.clear();
-        writeSettings(impl_->settingsPath, impl_->libraries);
+        save();
         if (changed) {
             ++impl_->revision;
             notify(impl_->handler, {});
@@ -418,8 +429,12 @@ void LibraryRegistry::load() {
     }
 }
 
-void LibraryRegistry::save() const {
-    writeSettings(impl_->settingsPath, impl_->libraries);
+void LibraryRegistry::save() {
+    impl_->saveError = writeSettings(impl_->settingsPath, impl_->libraries);
+}
+
+const std::string& LibraryRegistry::saveError() const noexcept {
+    return impl_->saveError;
 }
 
 void LibraryRegistry::resolveAll() {

@@ -53,7 +53,7 @@ struct ProcessResult {
     bool standardOutputTruncated = false;
     bool standardErrorTruncated = false;
     long long processId = 0;
-    std::string error;            // start/OS failure description
+    std::string error;            // start failure, or signal/exception of a crash
 };
 
 // Runs the process to completion on the calling (worker) thread. Never call

@@ -1197,6 +1197,42 @@ void buildScriptToolchainUnavailable() {
     fs::remove_all(dir);
 }
 
+#if !defined(_WIN32)
+// A compiler that dies or fails without a message still leaves a reason.
+void buildScriptCompilerFailureReason() {
+    const fs::path dir = unicodeTempDir("script-build-crash");
+    const auto logOf = [&dir](const char* body) {
+        const fs::path compiler = dir / "fake-clang++";
+        {
+            std::ofstream out(compiler, std::ios::binary);
+            out << "#!/bin/sh\n" << body << "\n";
+        }
+        fs::permissions(compiler, fs::perms::owner_all);
+        ScriptEnvironment environment;
+        environment.build.compilerPath = utf8Path(compiler);
+        environment.build.compilerId = "Clang";
+        environment.build.sharedLibrarySuffix = ".so";
+        ScriptBuildRequest request;
+        request.id = contracts::BuildId{49};
+        request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 6};
+        request.source = "show(get());";
+        request.scratchDir = utf8Path(dir / "build scratch");
+        const contracts::BuildResult result = buildScript(environment, request);
+        CHECK(result.status == contracts::BuildStatus::Failed);
+        checkBuildEcho(result, request, environment);
+        CHECK(result.artifactPathUtf8.empty());
+        return result.logUtf8;
+    };
+    checkBytesEqual("crash log", "error: The compiler was stopped by signal 9.\npartial output\n",
+                    logOf("echo partial output; kill -KILL $$"));
+    checkBytesEqual("silent failure log", "error: The compiler failed with exit code 3 and no message.\n",
+                    logOf("exit 3"));
+    checkBytesEqual("reported failure log", "fatal: no space left\n",
+                    logOf("echo 'fatal: no space left' >&2; exit 1"));
+    fs::remove_all(dir);
+}
+#endif
+
 // Parsing and code generation must not follow LC_NUMERIC (Qt hosts set it
 // from the environment). Uses a decimal-comma locale when one is installed.
 void numbersIgnoreCLocale() {
@@ -1906,6 +1942,9 @@ int main() {
     buildScriptCancelled();
     buildScriptTimedOut();
     buildScriptToolchainUnavailable();
+#if !defined(_WIN32)
+    buildScriptCompilerFailureReason();
+#endif
     if (g_failures == 0) {
         std::printf("script_tests: all checks passed\n");
         return 0;

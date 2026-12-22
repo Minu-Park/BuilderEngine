@@ -170,10 +170,12 @@ void crashAndFailedStart() {
     runSpec.program = utf8Path(exe);
     auto crashed = runProcess(runSpec);
     CHECK(crashed.status == ProcessStatus::Crashed);
+    CHECK(crashed.error == "stopped with exception code 0xC0000005");
     fs::remove_all(dir);
 #else
     auto crashed = runProcess(sh("kill -SEGV $$"));
     CHECK(crashed.status == ProcessStatus::Crashed);
+    CHECK(crashed.error == "stopped by signal 11");
 #endif
     ProcessSpec missing;
 #if defined(_WIN32)
