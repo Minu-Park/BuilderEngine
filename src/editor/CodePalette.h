@@ -47,6 +47,8 @@ class CodePalette : public QObject {
     Q_PROPERTY(QColor occurrence READ occurrence NOTIFY paletteChanged)
     Q_PROPERTY(QColor errorLine READ errorLine NOTIFY paletteChanged)
     Q_PROPERTY(QColor errorUnderline READ errorUnderline NOTIFY paletteChanged)
+    Q_PROPERTY(QColor warningUnderline READ warningUnderline NOTIFY paletteChanged)
+    Q_PROPERTY(QColor noteUnderline READ noteUnderline NOTIFY paletteChanged)
     Q_PROPERTY(QColor gutterCurrent READ gutterCurrent NOTIFY paletteChanged)
     Q_PROPERTY(QColor gutterLineNumber READ gutterLineNumber NOTIFY paletteChanged)
     Q_PROPERTY(QColor gutterContinuation READ gutterContinuation NOTIFY paletteChanged)
@@ -114,6 +116,9 @@ public:
     QColor occurrence() const { return occurrence_; }
     QColor errorLine() const { return errorLine_; }
     QColor errorUnderline() const { return error_; }
+    QColor warningUnderline() const { return warning_; }
+    // Information and hint diagnostics.
+    QColor noteUnderline() const { return secondaryText_; }
     QColor gutterCurrent() const { return gutterCurrent_; }
     QColor gutterLineNumber() const { return secondaryText_; }
     QColor gutterContinuation() const { return disabledText_; }

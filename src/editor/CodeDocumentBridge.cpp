@@ -858,15 +858,17 @@ QVariantMap CodeDocumentBridge::diagnosticAt(int utf16Position) const {
         return {};
     }
     const size_t position = static_cast<size_t>(utf16Position);
+    const DiagnosticPresentation* found = nullptr;
     for (const DiagnosticPresentation& diagnostic : diagnostics_) {
         const bool contains = position >= diagnostic.utf16Start
             && (position < diagnostic.utf16End
                 || (diagnostic.utf16Start == diagnostic.utf16End && position == diagnostic.utf16Start));
-        if (contains) {
-            return diagnosticMap(diagnostic);
+        // Lower values are more severe; the first one wins a tie.
+        if (contains && (found == nullptr || diagnostic.severity < found->severity)) {
+            found = &diagnostic;
         }
     }
-    return {};
+    return found != nullptr ? diagnosticMap(*found) : QVariantMap{};
 }
 
 QVariantList CodeDocumentBridge::diagnostics() const {
@@ -919,11 +921,12 @@ void CodeDocumentBridge::flushDiagnosticsToHighlighter() {
     if (!highlighter_) {
         return;
     }
-    std::vector<CodeHighlighter::Range> ranges;
+    std::vector<CodeHighlighter::DiagnosticRange> ranges;
     ranges.reserve(diagnostics_.size());
     for (const DiagnosticPresentation& diagnostic : diagnostics_) {
-        ranges.push_back(CodeHighlighter::Range{static_cast<int>(diagnostic.utf16Start),
-                                                static_cast<int>(diagnostic.utf16End)});
+        ranges.push_back(CodeHighlighter::DiagnosticRange{
+            static_cast<int>(diagnostic.utf16Start), static_cast<int>(diagnostic.utf16End),
+            static_cast<builder::contracts::Severity>(diagnostic.severity)});
     }
     highlighter_->setDiagnostics(std::move(ranges));
 }

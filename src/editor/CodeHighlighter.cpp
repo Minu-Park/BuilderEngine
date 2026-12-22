@@ -69,9 +69,8 @@ void CodeHighlighter::rebuildFormats() {
         markerFormats_[i] = coloredFormat(palette.markerAccent(static_cast<int>(i)), true);
     }
     directiveFormat_ = coloredFormat(palette.comment(), true);
-    diagnosticFormat_ = QTextCharFormat();
-    diagnosticFormat_.setUnderlineStyle(QTextCharFormat::WaveUnderline);
-    diagnosticFormat_.setUnderlineColor(palette.errorUnderline());
+    diagnosticColors_ = {palette.errorUnderline(), palette.warningUnderline(),
+                         palette.noteUnderline(), palette.noteUnderline()};
     semanticClassFormat_ = coloredFormat(palette.semanticClass(), true);
     semanticFunctionFormat_ = coloredFormat(palette.semanticFunction(), true);
     semanticEmphasizedFormat_ = coloredFormat(palette.emphasizedCall(), true);
@@ -128,17 +127,17 @@ void CodeHighlighter::rehighlightBlocksForRanges(const std::vector<std::pair<int
     }
 }
 
-void CodeHighlighter::setDiagnostics(std::vector<Range> ranges) {
+void CodeHighlighter::setDiagnostics(std::vector<DiagnosticRange> ranges) {
     std::vector<std::pair<int, int>> changed;
     changed.reserve(diagnostics_.size() + ranges.size());
-    for (const Range& range : diagnostics_) {
+    for (const DiagnosticRange& range : diagnostics_) {
         changed.emplace_back(range.start, range.end);
     }
-    for (const Range& range : ranges) {
+    for (const DiagnosticRange& range : ranges) {
         changed.emplace_back(range.start, range.end);
     }
     std::sort(ranges.begin(), ranges.end(),
-              [](const Range& a, const Range& b) { return a.start < b.start; });
+              [](const DiagnosticRange& a, const DiagnosticRange& b) { return a.start < b.start; });
     diagnostics_ = std::move(ranges);
     rehighlightBlocksForRanges(changed);
 }
@@ -192,23 +191,6 @@ void CodeHighlighter::highlightBlock(const QString& text) {
     const int blockStart = currentBlock().position();
     const int blockEnd = blockStart + static_cast<int>(text.size());
 
-    // Diagnostic wave underlines intersecting this block.
-    if (usable(diagnosticFormat_) || diagnosticFormat_.underlineStyle() != QTextCharFormat::NoUnderline) {
-        for (const Range& range : diagnostics_) {
-            if (range.end <= blockStart) {
-                continue;
-            }
-            if (range.start >= blockEnd) {
-                break;
-            }
-            const int start = std::max(0, range.start - blockStart);
-            const int length = std::min(blockEnd, range.end) - blockStart - start;
-            if (length > 0) {
-                setFormat(start, length, diagnosticFormat_);
-            }
-        }
-    }
-
     // Semantic-token overlay (legacy CppHighlighter rules): only the listed
     // types override the lexical highlighting; variables stay as lexed.
     if (!semanticTokens_.empty()) {
@@ -240,5 +222,38 @@ void CodeHighlighter::highlightBlock(const QString& text) {
         }
     }
 
+    underlineDiagnostics(blockStart, blockEnd);
+
     setCurrentBlockState(ends ? 1 : 0);
+}
+
+void CodeHighlighter::underlineDiagnostics(int blockStart, int blockEnd) {
+    // Least severe first, so the most severe one wins where ranges overlap.
+    for (size_t severity = diagnosticColors_.size(); severity-- > 0;) {
+        const QColor& color = diagnosticColors_[severity];
+        if (!color.isValid()) {
+            continue;
+        }
+        for (const DiagnosticRange& range : diagnostics_) {
+            if (range.start >= blockEnd) {
+                break;
+            }
+            if (static_cast<size_t>(range.severity) != severity) {
+                continue;
+            }
+            const int end = std::min(blockEnd, range.end) - blockStart;
+            int runStart = std::max(0, range.start - blockStart);
+            while (runStart < end) {
+                QTextCharFormat runFormat = format(runStart);
+                int runEnd = runStart + 1;
+                while (runEnd < end && format(runEnd) == runFormat) {
+                    ++runEnd;
+                }
+                runFormat.setUnderlineStyle(QTextCharFormat::WaveUnderline);
+                runFormat.setUnderlineColor(color);
+                setFormat(runStart, runEnd - runStart, runFormat);
+                runStart = runEnd;
+            }
+        }
+    }
 }

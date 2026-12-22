@@ -1,7 +1,9 @@
 #pragma once
 
+#include "builder/contracts/diagnostic.hpp"
 #include "builder/engine/tokenizer.hpp"
 
+#include <QColor>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QSyntaxHighlighter>
@@ -17,14 +19,16 @@ class CodePalette;
 
 // Viewport-agnostic lexical projection: QSyntaxHighlighter drives which
 // blocks are (re)formatted; the native core classifies each presented line.
-// Colors come from CodePalette; diagnostics (wave underlines) and semantic
-// tokens overlay the lexical formats, rehighlighting only changed blocks.
+// Colors come from CodePalette. Semantic tokens replace the lexical formats;
+// diagnostics only add a wave underline in their severity color, so the text
+// keeps its syntax colors. Only changed blocks are rehighlighted.
 class CodeHighlighter final : public QSyntaxHighlighter {
     Q_OBJECT
 public:
-    struct Range {
+    struct DiagnosticRange {
         int start = 0;
         int end = 0;
+        builder::contracts::Severity severity = builder::contracts::Severity::Error;
     };
     struct SemanticTokenRange {
         int start = 0;
@@ -38,7 +42,7 @@ public:
     void setDialect(std::shared_ptr<const builder::engine::EditingDialect> dialect);
     // Replaces diagnostic ranges (UTF-16 document offsets); only blocks whose
     // ranges changed (old or new) are rehighlighted.
-    void setDiagnostics(std::vector<Range> ranges);
+    void setDiagnostics(std::vector<DiagnosticRange> ranges);
     void clearDiagnostics() { setDiagnostics({}); }
     // Replaces semantic tokens (UTF-16 document offsets, sorted by start).
     void setSemanticTokens(std::vector<SemanticTokenRange> tokens);
@@ -50,6 +54,7 @@ protected:
 
 private:
     void rebuildFormats();
+    void underlineDiagnostics(int blockStart, int blockEnd);
     void rehighlightBlocksForRanges(const std::vector<std::pair<int, int>>& ranges);
 
     QPointer<CodePalette> palette_;
@@ -57,7 +62,8 @@ private:
         formats_;
     std::array<QTextCharFormat, 32> markerFormats_;
     QTextCharFormat directiveFormat_;
-    QTextCharFormat diagnosticFormat_;
+    // Wave-underline colors indexed by contracts::Severity.
+    std::array<QColor, 4> diagnosticColors_;
     QTextCharFormat semanticClassFormat_;
     QTextCharFormat semanticFunctionFormat_;
     QTextCharFormat semanticEmphasizedFormat_;
@@ -66,7 +72,7 @@ private:
     std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::EditingDialect emptyDialect_;
     std::vector<builder::engine::TokenSpan> spans_;
-    std::vector<Range> diagnostics_;
+    std::vector<DiagnosticRange> diagnostics_;
     std::vector<SemanticTokenRange> semanticTokens_;
     QByteArray utf8_;
     qint64 highlightedBlocks_ = 0;

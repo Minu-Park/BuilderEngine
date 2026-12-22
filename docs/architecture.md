@@ -517,8 +517,8 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineBridgeTests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
 | `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
-| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, clangd-crash restart recovery (resync without an edit, old-service results dropped, attempt limit, no retry when clangd is missing, destruction during a pending restart), and off-GUI-thread teardown with in-flight requests |
-| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
+| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, severity underline colors over unchanged syntax colors, member-access and directive keys, clangd-crash restart recovery (resync without an edit, old-service results dropped, attempt limit, no retry when clangd is missing, destruction during a pending restart), and off-GUI-thread teardown with in-flight requests |
+| `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (error and warning diagnostics, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
 | `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
@@ -581,10 +581,12 @@ change, so diagnostics and tokens return without an edit. Requests made
 while the service is down complete as `Unavailable`. Destroying the
 client cancels a pending restart.
 
-Presentation follows the legacy editor: a red wave underline over each
-diagnostic range (a `QSyntaxHighlighter` format, never a document edit,
-in the palette error color) plus a soft error-line background and the
-error color in the gutter, semantic tokens overlaid on the lexical
+Presentation follows the legacy editor: a wave underline over each
+diagnostic range in its severity color (a `QSyntaxHighlighter` format,
+never a document edit) that keeps the syntax and semantic colors of the
+text below it, the most severe diagnostic winning where ranges overlap,
+plus a soft error-line background and the error color in the gutter for
+errors only, semantic tokens overlaid on the lexical
 highlighting by the `CppHighlighter` type rules, and `CodeDecorations`
 (full-width backgrounds for the visible rows behind the text) for
 block-marker regions (native `lineMarkerRegion`, earlier markers win),
@@ -622,6 +624,8 @@ Semantic tokens use the marker semantic anchors noted below.
 | Word occurrence | `selection` at 35% alpha |
 | Error line background | `surface` tinted 16% toward `error` |
 | Error underline, gutter error number | `error` |
+| Warning underline | `warning` |
+| Information and hint underline | `secondaryText` |
 | Gutter current number | `selectionAccent`, bold |
 | Gutter continuation `\|` | `disabledText` |
 
@@ -711,7 +715,9 @@ wrapped text and which flips above the anchor and clamps inside the code
 editor viewport when it would overflow (60 s maximum, hidden on typing,
 caret moves and focus loss). Cursor hover fires after 500 ms of caret idle (and never
 while the completion popup is open): a diagnostic at the caret first
-(`Error: <message>` in the error-underline color), then the signature comma
+(the most severe one, as `Error: <message>` in the error-underline color,
+`Warning: <message>` in `warningText`, or `Note:`/`Hint:` in the text
+color), then the signature comma
 boundary, then built-in help from `script::helpHtml` for the word token
 (including a preceding `'@'`), then the language-client hover with the
 legacy suppression rules (mouse requests are dropped inside the 2 s
