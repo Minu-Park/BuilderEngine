@@ -440,6 +440,53 @@ private slots:
         QVERIFY(v.bridge->diagnosticCount() > 0);
     }
 
+    void completionNotificationsDoNotAdmitAnotherBuild() {
+        auto environment = detectEnvironment();
+        if (!environment) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        v.useEnvironment(*environment);
+        QVERIFY(v.setCurrentSource(kFailingSource));
+
+        bool observed = false;
+        bool allowedDuringCompletion = false;
+        bool startedDuringCompletion = false;
+        QObject::connect(v.model->console(), &QAbstractItemModel::rowsInserted,
+                         v.model.get(), [&] {
+            const auto lines = v.model->consoleLines();
+            if (observed || lines.isEmpty()
+                || lines.last().toMap().value(QStringLiteral("text")).toString()
+                    != QStringLiteral("Compilation failed.")) {
+                return;
+            }
+            observed = true;
+            allowedDuringCompletion = v.model->canBuild();
+            v.model->build();
+            startedDuringCompletion = v.model->building();
+        });
+
+        BuildWatcher failed;
+        failed.watch(v.model.get());
+        v.model->build();
+        QVERIFY(failed.wait());
+        QCOMPARE(failed.result.status, builder::contracts::BuildStatus::Failed);
+        QVERIFY(observed);
+        QVERIFY(!startedDuringCompletion);
+        QVERIFY(!allowedDuringCompletion);
+        QVERIFY(v.model->canBuild());
+        QVERIFY(v.bridge->diagnosticCount() > 0);
+
+        QVERIFY(v.setCurrentSource(kValidSource));
+        BuildWatcher retry;
+        retry.watch(v.model.get());
+        v.model->build();
+        QVERIFY(retry.wait());
+        QCOMPARE(retry.result.status, builder::contracts::BuildStatus::Succeeded);
+        QCOMPARE(v.bridge->diagnosticCount(), 0);
+    }
+
     void cancelYieldsCancelled() {
         auto environment = detectEnvironment();
         if (!environment) {

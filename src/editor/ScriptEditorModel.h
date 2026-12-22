@@ -62,7 +62,7 @@ class ScriptEditorModel : public QObject {
     Q_PROPERTY(QString saveStatus READ saveStatus NOTIFY documentsChanged)
     Q_PROPERTY(bool building READ building NOTIFY buildStateChanged)
     // The current document is dirty since its last successful build, no
-    // build is running and an environment is set.
+    // build is running or applying its result, and an environment is set.
     Q_PROPERTY(bool canBuild READ canBuild NOTIFY buildStateChanged)
     Q_PROPERTY(bool environmentAvailable READ environmentAvailable NOTIFY buildStateChanged)
     // Host-owned execution state (Stage 1: the host sets it).
@@ -221,6 +221,7 @@ private:
     std::string scratchRoot_;
     BuildAdmission buildAdmission_;
     bool admitting_ = false;
+    bool completingBuild_ = false;
     std::uint64_t nextBuildId_ = 1;
     bool loaded_ = false;
     QVariantList parameters_;

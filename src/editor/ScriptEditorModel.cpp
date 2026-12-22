@@ -160,7 +160,7 @@ QString ScriptEditorModel::saveStatus() const {
 bool ScriptEditorModel::building() const { return buildClient_->building(); }
 
 bool ScriptEditorModel::canBuild() const {
-    if (building() || !environmentAvailable()) {
+    if (completingBuild_ || building() || !environmentAvailable()) {
         return false;
     }
     const std::string current = workspace_.currentId();
@@ -523,6 +523,9 @@ void ScriptEditorModel::onBridgeEdited() {
 }
 
 void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& result) {
+    // The worker is idle, but applying this result emits synchronous model
+    // signals. Do not admit a new build until these presentation updates finish.
+    completingBuild_ = true;
     const std::optional<PendingBuild> pending = pending_;
     const bool matches = pending.has_value() && pending->id == result.id;
     if (matches) {
@@ -585,6 +588,7 @@ void ScriptEditorModel::onBuildFinished(const builder::contracts::BuildResult& r
             }
         }
     }
+    completingBuild_ = false;
     emit buildStateChanged();
     emit buildFinished(result);
 }
