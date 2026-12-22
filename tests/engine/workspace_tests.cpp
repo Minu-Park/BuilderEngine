@@ -672,6 +672,21 @@ void importFileNormalization() {
     CHECK(ws.importFile(utf8Path(dir)).error().code == WorkspaceErrorCode::Unavailable);
     CHECK(ws.currentId() == selected);
     CHECK(ws.documents().size() == count);
+
+    // Neither does a file in another encoding: CP949 and UTF-16 "\uD55C\uAE00".
+    for (const std::string& other : {std::string("// \xC7\xD1\xB1\xDB\n"),
+                                     std::string("\xFF\xFE\x5C\xD5\x00\xAE", 6)}) {
+        {
+            std::ofstream out(file, std::ios::binary);
+            out << other;
+        }
+        const auto refused = ws.importFile(utf8Path(file));
+        CHECK(refused.isErr());
+        CHECK(refused.error().code == WorkspaceErrorCode::Unavailable);
+        CHECK(refused.error().message.find("not UTF-8") != std::string::npos);
+        CHECK(ws.currentId() == selected);
+        CHECK(ws.documents().size() == count);
+    }
 }
 
 void dialectAssignment() {

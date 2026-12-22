@@ -91,6 +91,30 @@ Library makePortableLibrary(const fs::path& root, const char* id, const char* na
     return library;
 }
 
+void registryReportsFailedWrites() {
+    const fs::path dir = makeTempDir("write-failure");
+    const fs::path blocker = dir / "not-a-directory";
+    { std::ofstream(blocker) << "file"; }
+    const Library library = makePortableLibrary(dir, "Demo", "Demo Library");
+
+    LibraryRegistry registry(utf8Path(blocker / "editor.ini"));
+    registry.addOrUpdate(library);
+    CHECK(contains(registry.saveError(), "editor.ini"));
+    CHECK(registry.isAvailable("Demo")); // memory keeps the entry
+
+    // The next successful write clears the reason.
+    fs::remove(blocker);
+    fs::create_directories(blocker);
+    registry.save();
+    CHECK(registry.saveError().empty());
+    CHECK(LibraryRegistry(utf8Path(blocker / "editor.ini")).library("Demo").has_value());
+
+    LibraryRegistry inMemory;
+    inMemory.addOrUpdate(library);
+    CHECK(inMemory.saveError().empty());
+    fs::remove_all(dir);
+}
+
 void registryPersistsConfiguredEntries() {
     const fs::path dir = makeTempDir("persist");
     const fs::path settingsPath = dir / "editor.ini";
@@ -1076,6 +1100,58 @@ void realCompileBuildsSharedLibrary() {
     fs::remove_all(dir);
 }
 
+#if defined(_WIN32)
+// cl.exe runs from a batch file: non-ASCII library paths must reach it and its
+// log must come back as UTF-8, whatever the console code page is.
+void msvcCompileKeepsUnicodePathsAndLog() {
+    const fs::path msvcInclude = pathFromUtf8(detectWindowsToolchain(ToolPaths{}).msvcIncludeDir);
+    const fs::path cl = msvcInclude.parent_path() / "bin" / "Hostx64" / "x64" / "cl.exe";
+    if (!fs::exists(cl)) {
+        std::cerr << "skip msvcCompileKeepsUnicodePathsAndLog: no " << utf8Path(cl) << "\n";
+        return;
+    }
+    const fs::path dir = unicodeTempDir("msvc-unicode");
+    const std::string korean = "\xED\x95\x9C\xEA\xB8\x80";
+    const fs::path include = dir / pathFromUtf8(korean + " include");
+    fs::create_directories(include);
+    writeFile(include / "probe_value.h", "#pragma once\nconstexpr int kProbe = 42;\n");
+
+    Library library;
+    library.id = "Unicode";
+    library.displayName = "Unicode";
+    library.includeDir = utf8Path(include);
+    LibraryRegistry registry;
+    registry.addOrUpdate(library);
+    CHECK(registry.isAvailable("Unicode"));
+    ToolPaths tools;
+    tools.compiler = utf8Path(cl);
+    const BuildEnvironment env = detectBuildEnvironment(tools, ToolchainDefaults{}, registry);
+    CHECK(env.isMsvc() && !env.isClangCl());
+
+    const auto build = [&](const std::string& source) {
+        writeFile(dir / "unit.cpp", source);
+        std::string error;
+        const auto plan = prepareCompile(env, {utf8Path(dir), "unit.cpp", {}}, &error);
+        CHECK(plan.has_value());
+        if (!plan) {
+            std::cerr << "prepare error: " << error << "\n";
+            return CompileOutcome{};
+        }
+        return compile(*plan, CancelToken(), std::chrono::seconds(120));
+    };
+    const CompileOutcome good = build("#include <probe_value.h>\n"
+                                      "extern \"C\" __declspec(dllexport) int probe() { return kProbe; }\n");
+    CHECK(good.succeeded());
+    if (!good.succeeded()) std::cerr << good.error << "\n" << good.log << "\n";
+
+    const CompileOutcome bad = build("int probe() { return " + korean + "; }\n");
+    CHECK(bad.status == ProcessStatus::Exited && bad.exitCode != 0);
+    CHECK(contains(bad.log, "'" + korean + "'"));
+    if (!contains(bad.log, korean)) std::cerr << bad.log << "\n";
+    fs::remove_all(dir);
+}
+#endif
+
 #if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
 void realCompileLinksConfiguredStaticLibrary() {
     const fs::path dir = makeTempDir("link-archive");
@@ -1233,6 +1309,7 @@ void windowsToolchainDetectionIsComplete() {
 int main(int argc, char* argv[]) {
     const char* argv0 = argc > 0 ? argv[0] : "";
     registryPersistsConfiguredEntries();
+    registryReportsFailedWrites();
     registryIgnoresPredecessorKeys();
     registryWithoutSettingsPathRemainsInMemory();
     registryKeepsLinkAndRuntimeSearchSeparate();
@@ -1252,6 +1329,7 @@ int main(int argc, char* argv[]) {
     cancelLongCompileTerminatesCompiler();
 #if defined(_WIN32)
     windowsToolchainDetectionIsComplete();
+    msvcCompileKeepsUnicodePathsAndLog();
 #endif
     if (g_failures == 0) {
         std::cout << "toolchain_tests: ALL PASSED\n";

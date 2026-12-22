@@ -130,7 +130,10 @@ bool writeMsvcCompileBatch(
     }
 
     QTextStream out(&file);
+    // This file is UTF-8, but cmd.exe reads it in the console code page, and
+    // cl.exe writes its log in that code page too.
     out << "@echo off\n"
+        << "chcp 65001 >nul\n"
         << "call " << quoteWindowsBatchArgument(QDir::toNativeSeparators(vcVarsBatch)) << " >nul\n"
         << "if errorlevel 1 exit /b %errorlevel%\n"
         << quoteWindowsBatchArgument(QDir::toNativeSeparators(compilerPath));

@@ -335,7 +335,9 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
             }
             break;
         case engine::ProcessStatus::Crashed:
+            // First, so that log truncation keeps it.
             status = contracts::BuildStatus::Failed;
+            log.insert(0, "error: The compiler was " + outcome.error + ".\n");
             break;
         case engine::ProcessStatus::Exited:
             if (outcome.exitCode == 0) {
@@ -350,6 +352,9 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
                     log += "Compiler exited successfully but did not produce the expected artifact: "
                         + candidate + "\n";
                 }
+            } else if (outcome.log.empty()) {
+                log.insert(0, "error: The compiler failed with exit code "
+                                  + std::to_string(outcome.exitCode) + " and no message.\n");
             }
             break;
         }

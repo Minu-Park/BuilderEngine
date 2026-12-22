@@ -94,7 +94,10 @@ clang-cl environment with no system include directories and no recorded
 error keeps the fixed generic message. `toolchainError` is not part of
 `environmentFingerprint`: an environment carrying it is never compiled, and
 installing the missing component changes the detected include and library
-directories, so the fingerprint changes with the repair.
+directories, so the fingerprint changes with the repair. `cl.exe` runs from a
+generated UTF-8 batch file that selects code page 65001, so non-ASCII paths
+reach the compiler and its log is UTF-8. A compiler started from a console
+leaves that console on 65001.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
@@ -104,7 +107,9 @@ Settings keys: persistence uses the BuilderEngine INI keys
 (`BuilderEngine/Libraries/List`, `BuilderEngine/Libraries/<id>/...`,
 `BuilderEngine/LastBrowseDirectory`, same `;`/`|` separators). The legacy
 CodeEditor keys are neither read nor migrated; before 1.0 there are no
-legacy compatibility paths.
+legacy compatibility paths. A failed write leaves the entries in memory and
+its reason in `LibraryRegistry::saveError()`, which the host should show; the
+next successful write clears it.
 
 ## Language service
 
@@ -238,14 +243,18 @@ clears it. Saves are atomic: symlinks are followed to the real target, a
 temporary file in the target's directory is written (on POSIX with an existing
 target's permission bits, applied before the content) and then renamed over
 the target, never replacing a link itself; a failed save leaves the target
-untouched with no temporary file behind. Every document carries the
+untouched with no temporary file behind. Import refuses a file that is not
+valid UTF-8 or cannot be read to its end, because editing and saving it would
+damage the script. Every document carries the
 workspace dialect (`dialect().editing` unless the host supplies one).
 
 Script build: `buildScript` plans, writes and compiles one script on the
 calling worker thread and returns exactly one `BuildResult` carrying the
 request id and document version and `configurationId(environment)`.
 `Succeeded` requires exit 0 with an existing artifact (its path is then the
-only `artifactPathUtf8`); compiler errors or a crash are `Failed`,
+only `artifactPathUtf8`); compiler errors or a crash are `Failed` (after a
+crash or a failure without output, the first line of `logUtf8` gives the
+signal, exception code or exit code),
 cancellation and timeout map to `Cancelled` and `TimedOut`. A request
 already cancelled at admission returns without touching its scratch directory.
 Environment validation, planning or compiler-start failures are

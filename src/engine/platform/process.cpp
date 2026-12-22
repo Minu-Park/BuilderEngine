@@ -16,6 +16,7 @@
 #include <optional>
 #include <QProcessEnvironment>
 
+#include <cstdio>
 #include <cstdlib>
 #include <memory>
 #include <string>
@@ -422,6 +423,15 @@ ProcessResult runProcess(const ProcessSpec& spec, const CancelToken& cancel) {
     containment.killRemaining(); // descendants left behind by an exited leader
     if (process.exitStatus() == QProcess::CrashExit) {
         result.status = ProcessStatus::Crashed;
+#if defined(_WIN32)
+        char reason[48];
+        std::snprintf(reason, sizeof(reason), "stopped with exception code 0x%08X",
+                      static_cast<unsigned int>(process.exitCode()));
+        result.error = reason;
+#else
+        // QProcess reports the signal number as the exit code of a crash.
+        result.error = "stopped by signal " + std::to_string(process.exitCode());
+#endif
     } else {
         result.status = ProcessStatus::Exited;
         result.exitCode = process.exitCode();

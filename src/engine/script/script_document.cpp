@@ -1,6 +1,7 @@
 #include "script/script_internal.hpp"
 
 #include "builder/script/language.hpp"
+#include "builder/script/output_destination.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -115,7 +116,28 @@ bool load(const std::string& path, std::string* text, std::string* error) {
         return false;
     }
 
+    const std::uintmax_t size = std::filesystem::is_regular_file(detail::pathFromUtf8(path), ec)
+        ? std::filesystem::file_size(detail::pathFromUtf8(path), ec)
+        : 0;
+    const std::uintmax_t expected = ec ? 0 : size;
+
     std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    // A read error can look like the end of the file; saving the shortened
+    // text would then destroy the rest of the script.
+    if (file.bad() || contents.size() < expected) {
+        if (error) {
+            *error = "Failed to read the whole file: " + path;
+        }
+        return false;
+    }
+    // Another encoding would show replacement characters, and edits would be
+    // saved into the original bytes at wrong offsets.
+    if (!script::detail::isValidUtf8(contents)) {
+        if (error) {
+            *error = "The file is not UTF-8 text. Save it as UTF-8 and open it again: " + path;
+        }
+        return false;
+    }
     if (text) {
         // QTextStream readAll(): a leading UTF-8 BOM is stripped and line
         // endings are normalized (CRLF becomes LF, a lone CR is dropped).
