@@ -250,6 +250,19 @@ Generated defaults round-trip exactly: the emitted text is the smallest
 double. With `@init`, the declarations are emitted before the preamble
 (everything before `@init`), so preamble code can use the parameters.
 
+An `@interactive` line with code before its `// @interactive` comment that
+does not become a parameter is reported instead of silently staying
+ordinary code: `findParameterIssues` (sharing the one classification with
+`parseParameters`, so a line is never both) names the reason — unsupported
+type or qualifier, a non-ASCII variable name, a non-literal default, an
+`int` value out of range, a missing `;`, or an unrecognized declaration —
+and `buildScript` turns each issue into a `Warning` diagnostic with source
+`"script"` over the whole script line plus one mapped-style log line, on
+succeeding and failing builds alike, bounded by `maxLogBytes` and without
+changing the build status. A line that is only a comment, lies inside a
+block comment, or carries the marker inside a string literal is not an
+issue.
+
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
 are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
@@ -322,7 +335,8 @@ and such a library is then rejected by older-major runtimes. This
 contract governs loading an already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
-  `initialize()` runs `@init`; a failure status or exception logs
+  `initialize()` runs `@init` once with the defaults written in the
+  script, unaffected by slider values; a failure status or exception logs
   through the log callback, returns false, and `isLoaded()` stays
   false until a later successful load/initialize.
 - `process` is one output transaction: borrowed input views
@@ -366,7 +380,17 @@ processing on the calling thread. They go to the output view sink when one is
 set (again a single copy, no owned intermediate), otherwise as owned
 `RuntimeOutput`s to the output consumer. Log callbacks receive UTF-8
 text and may arrive from script threads; hosts marshal to their UI
-thread. Optional factories change storage, never semantics: the image
+thread. The generated script's `cout`/`cerr` keep one buffer per thread
+behind a recursive mutex (never `thread_local`, so hot reload still
+unloads the library): `endl` flushes only the calling thread's buffer,
+so one line from one thread is one message, and the end-of-invocation
+flush drains every thread's buffer as its own message — text a joined
+worker wrote without `endl` is delivered there, other threads' entries
+are dropped, and the calling thread's entry (with its format flags,
+such as `std::hex`) persists. The callback pair behind the log streams,
+`checkpoint` and exception reporting is read and written together under
+a mutex, and the host callback runs after the text is taken out under
+the lock. Optional factories change storage, never semantics: the image
 snapshot factory copies callback images (releasing any image lease
 immediately), the sample storage factory supplies one-copy shared
 blocks for range/point-cloud arrays and a refused block rejects that
