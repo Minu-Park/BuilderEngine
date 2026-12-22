@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace playground::script::codegen {
+namespace builder::script::codegen {
 
 void emitGeometryTypes(std::string& out) {
     // Neutral organized range and point-cloud wrappers. Input views are borrowed for the
@@ -649,4 +649,4 @@ inline PointCloud Range::toPointCloud() const {
     }
 }
 
-} // namespace playground::script::codegen
+} // namespace builder::script::codegen

@@ -66,6 +66,29 @@ std::vector<ScriptLineSpan> scriptLineSpans(std::string_view source) {
     return spans;
 }
 
+// Byte spans split like the parameter parser (CRLF, CR and LF), excluding
+// the break: ParameterIssue line numbers follow that split, unlike the
+// LF-based scriptLineSpans above used for compiler-log mapping.
+std::vector<ScriptLineSpan> scriptIssueLineSpans(std::string_view source) {
+    std::vector<ScriptLineSpan> spans;
+    std::size_t start = 0;
+    std::size_t i = 0;
+    while (i < source.size()) {
+        if (source[i] == '\r' || source[i] == '\n') {
+            spans.push_back({start, i});
+            if (source[i] == '\r' && i + 1 < source.size() && source[i + 1] == '\n') {
+                ++i;
+            }
+            ++i;
+            start = i;
+        } else {
+            ++i;
+        }
+    }
+    spans.push_back({start, source.size()});
+    return spans;
+}
+
 bool isIdentifierStart(std::uint32_t cp) {
     return cp == '_' || cp == '$' || (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || cp >= 0x80;
 }
@@ -260,8 +283,33 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
                 std::string(), diagnostic.message, std::string("compiler")});
         }
 
+        // @interactive lines that cannot become sliders warn on success and
+        // failure alike (the status below is unchanged): one diagnostic over
+        // the whole script line and one mapped-style log line per issue.
+        const std::vector<ParameterIssue> issues = findParameterIssues(request.source);
+        const std::vector<ScriptLineSpan> issueLines = scriptIssueLineSpans(request.source);
+        std::vector<std::string> issueLogLines;
+        issueLogLines.reserve(issues.size());
+        for (const ParameterIssue& issue : issues) {
+            if (issue.sourceLine < 0
+                || issue.sourceLine >= static_cast<int>(issueLines.size())) {
+                continue;
+            }
+            const ScriptLineSpan span = issueLines[static_cast<std::size_t>(issue.sourceLine)];
+            result.diagnostics.push_back(contracts::Diagnostic{
+                request.document, contracts::ByteRange{span.start, span.end},
+                contracts::Severity::Warning, std::string(), issue.message,
+                std::string("script")});
+            issueLogLines.push_back(std::string(kUnifiedSourceFileName) + ":"
+                + std::to_string(issue.sourceLine + 1) + ": warning: " + issue.message);
+        }
+
         std::string log;
         for (const std::string& line : mapped.lines) {
+            log += line;
+            log += '\n';
+        }
+        for (const std::string& line : issueLogLines) {
             log += line;
             log += '\n';
         }

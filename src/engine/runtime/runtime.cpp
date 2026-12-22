@@ -946,21 +946,35 @@ void Runtime::dispatchAsyncOutput(RuntimeOutput&& output)
     try {
         consumer(std::move(output));
     } catch (const std::exception& exception) {
-        dispatchLog(std::string("Asynchronous script output exception: ") + exception.what(), true);
+        dispatchLog("Asynchronous script output exception: ", exception.what(), true);
     } catch (...) {
         dispatchLog("Unknown asynchronous script output exception.", true);
     }
 }
 
-void Runtime::dispatchLog(const std::string& message, const bool isError)
+void Runtime::dispatchLog(const std::string_view message, const bool isError) noexcept
 {
-    LogCallback callback;
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        callback = _logCallback;
+    try {
+        LogCallback callback;
+        {
+            std::lock_guard<std::mutex> lock(_mutex);
+            callback = _logCallback;
+        }
+        if (callback) {
+            callback(std::string(message), isError);
+        }
+    } catch (...) {
     }
-    if (callback) {
-        callback(message, isError);
+}
+
+void Runtime::dispatchLog(const std::string_view prefix, const std::string_view detail,
+                          const bool isError) noexcept
+{
+    try {
+        std::string message(prefix);
+        message.append(detail);
+        dispatchLog(message, isError);
+    } catch (...) {
     }
 }
 
@@ -973,12 +987,9 @@ void Runtime::dispatchScriptLog(
     if (!self || !message || message[0] == '\0') {
         return;
     }
-    // Generated code calls this through a C function pointer; logging must
-    // never unwind into the script.
-    try {
-        self->dispatchLog(std::string(message), isError != 0);
-    } catch (...) {
-    }
+    // Generated code calls this through a C function pointer; dispatchLog
+    // is noexcept, so logging never unwinds into the script.
+    self->dispatchLog(std::string_view(message), isError != 0);
 }
 
 void Runtime::dispatchScriptFrame(
@@ -1033,13 +1044,12 @@ void Runtime::dispatchScriptFrame(
     }
     const auto reportCallbackFailure = [self, invocation](const char* detail) noexcept {
         if (invocation) invocation->rejected = true;
-        // Diagnostics must not replace the refusal or unwind into the script.
-        try {
-            self->dispatchLog(
-                detail ? std::string("Script frame callback exception: ") + detail
-                       : "Unknown script frame callback exception.",
-                true);
-        } catch (...) {
+        // dispatchLog is noexcept: diagnostics never replace the refusal
+        // or unwind into the script.
+        if (detail) {
+            self->dispatchLog("Script frame callback exception: ", detail, true);
+        } else {
+            self->dispatchLog("Unknown script frame callback exception.", true);
         }
     };
     const FrameViewSink& viewSink = invocation ? invocation->callbacks.frameViewOutput : asyncViewSink;

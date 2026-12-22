@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace playground::script::codegen {
+namespace builder::script::codegen {
 
 void emitFrameAndOutputs(std::string& out) {
     // A Frame owns every logical image resource of the current revision. The first
@@ -311,4 +311,4 @@ void showWindow(const Frame& value,const char* name) { publishFrame(value,_dynam
     out += "#define endl DynamicFilterLogEndl{}\n\n";
 }
 
-} // namespace playground::script::codegen
+} // namespace builder::script::codegen
