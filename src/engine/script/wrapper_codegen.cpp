@@ -564,9 +564,9 @@ GeneratedSource generateUnifiedSource(
     source += "    throw std::logic_error(\"get() requires an active frame invocation on the processing thread.\");\n";
     source += "}\n\n";
 
-    playground::script::codegen::emitImageTypes(source);
-    playground::script::codegen::emitGeometryTypes(source);
-    playground::script::codegen::emitFrameAndOutputs(source);
+    builder::script::codegen::emitImageTypes(source);
+    builder::script::codegen::emitGeometryTypes(source);
+    builder::script::codegen::emitFrameAndOutputs(source);
 
     const int userScriptBaseLine = countNewlines(source);
     result.userScriptStartLine = userScriptBaseLine;

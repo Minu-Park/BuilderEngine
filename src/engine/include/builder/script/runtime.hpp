@@ -719,8 +719,6 @@ private:
     FrameViewSink _outputViewSink;
     ImageSnapshotFactory _imageSnapshotFactory;
     SampleStorageFactory _sampleStorageFactory;
-    std::atomic<std::uint64_t> _standaloneFrameSeq{0};
-
     mutable std::mutex _mutex;
     std::mutex _executionMutex;
     bool _lifecycleNeedsRelease = false;

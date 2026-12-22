@@ -2,7 +2,7 @@
 
 #include <string>
 
-namespace playground::script::codegen {
+namespace builder::script::codegen {
 
 void emitImageTypes(std::string& out) {
     // Core Image data structure for pure C++ operations
@@ -527,4 +527,4 @@ private:
     out += "\n";
 }
 
-} // namespace playground::script::codegen
+} // namespace builder::script::codegen
