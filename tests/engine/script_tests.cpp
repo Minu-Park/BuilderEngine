@@ -1356,6 +1356,25 @@ void interactiveLiteralDefaults() {
     expectParam("double probe = .5; // @interactive", 0.5);
     expectParam("double probe = 5.; // @interactive", 5.0);
     expectParam("double probe = 1e2; // @interactive", 100.0);
+    // A suffixed literal has the value of its own type before conversion.
+    expectParam("double probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = -16777217.0F; // @interactive", -16777216.0);
+    expectParam("int probe = 16777217.0f; // @interactive", 16777216.0);
+    expectParam("double probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("double probe = 0.1L; // @interactive", static_cast<double>(0.1L));
+    expectParam("float probe = 0.1f; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 0.1; // @interactive", static_cast<double>(0.1f));
+    expectParam("float probe = 16777217; // @interactive", 16777216.0);
+    expectNoParam("float probe = 1e300; // @interactive");
+    expectNoParam("double probe = 1e39f; // @interactive");
+    // Negating an unsigned literal wraps, so the line stays ordinary code.
+    expectNoParam("double probe = -5u; // @interactive");
+    expectNoParam("double probe = -5ull; // @interactive");
+    expectNoParam("double probe = -0x80000000; // @interactive");
+    expectNoParam("double probe = -0xFFFFFFFF; // @interactive");
+    expectParam("double probe = -2147483648; // @interactive", -2147483648.0);
+    expectParam("int probe = -5u; // @interactive", -5.0);
+    expectParam("double probe = -0x7FFFFFFF; // @interactive", -2147483647.0);
     // bool keeps exactly its true/false/1/0 forms.
     expectParam("bool probe = true; // @interactive", 1.0);
     expectParam("bool probe = false; // @interactive", 0.0);
@@ -1653,6 +1672,8 @@ void parameterIssues() {
     expectIssue("int 2cool = 5; // @interactive\n", 0, "ASCII");
     expectIssue("int gain = 2147483648; // @interactive\n", 0, "does not fit in int");
     expectIssue("int gain = 0xFFFFFFFF; // @interactive\n", 0, "does not fit in int");
+    expectIssue("float gain = 1e300; // @interactive\n", 0, "does not fit in float");
+    expectIssue("double gain = -5u; // @interactive\n", 0, "unsigned");
     expectIssue("int gain = 5 // @interactive\n", 0, "add ';'");
     expectIssue("int gain {5}; // @interactive\n", 0, "not recognized");
     expectIssue("gain = 5; // @interactive\n", 0, "not recognized");
@@ -1692,6 +1713,25 @@ void parameterIssues() {
     CHECK(parseParameters("auto s = \"/*\";\nint b = 2; // @interactive\n").size() == 1U);
     expectIssue("/* note */ int gain = other; // @interactive\n", 0, "single literal");
     expectNoIssue("/* note */ // @interactive\n", 0);
+
+    // Raw strings: a comment opener inside one is text, also across lines,
+    // and the code after it is live again.
+    const auto expectOnly = [&](const std::string& source, int line, std::size_t issues) {
+        const std::vector<Parameter> live = parseParameters(source);
+        CHECK(live.size() == 1U && live[0].sourceLine == line);
+        CHECK(findParameterIssues(source).size() == issues);
+    };
+    expectOnly("auto s = R\"(\n/* text\n)\";\ndouble gain = 1.0; // @interactive\n", 3, 0);
+    expectOnly("auto s = u8R\"x(a )\" /*\r\n)x\"; int k = 1;\r\nint b = 2; // @interactive\r\n", 2, 0);
+    expectOnly("auto s = R\"(/*)\";\nint b = 2; // @interactive\nint c = b; // @interactive\n", 1, 1);
+    expectOnly("auto s = R\"(\nint text = 5; // @interactive\nint t = b; // @interactive\n)\";\n"
+               "int b = 2; // @interactive\n", 4, 0);
+    expectOnly("auto s = R\"a(\" // @interactive)a\";\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("// R\"(\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("/* R\"( */\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("auto s = \"R\\\"(\";\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("int n = 1'000 + 0xF'F; auto c = '\"';\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("auto s = R\"(\n)\"; /*\nint a = 1; // @interactive\n*/\nint b = 2; // @interactive\n", 4, 0);
 
     // The marker inside a string literal is not a line comment.
     expectNoIssue("const char* label = \"// @interactive\";\n", 0);

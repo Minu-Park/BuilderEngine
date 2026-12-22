@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -283,8 +284,37 @@ bool parseIntegerDigits(std::string_view digits, int base, double& value) {
     return std::isfinite(value);
 }
 
+// Unary minus on an unsigned literal wraps around (`-5u` is 4294967291).
+// Whether an unsuffixed literal is unsigned depends on the integer widths of
+// the platform, so every negated literal that may be unsigned counts.
+bool mayNegateUnsigned(double magnitude, int base, std::string_view suffix) {
+    if (suffix.find_first_of("uU") != std::string_view::npos) {
+        return magnitude != 0.0;
+    }
+    constexpr double maxSignedInt = 2147483647.0;
+    constexpr double beyondSignedLongLong = 9223372036854775808.0;
+    return base == 10 ? magnitude >= beyondSignedLongLong : magnitude > maxSignedInt;
+}
+
+// Converts a validated decimal floating literal in the type its suffix names,
+// so rounding matches the compiled literal (16777217.0f is 16777216).
+double floatingLiteralValue(const std::string& core, std::string_view suffix) {
+    if (suffix.empty()) {
+        return parseScriptDouble(core);
+    }
+    std::string text = core;
+    detail::replaceAll(text, ".", detail::cDecimalPoint());
+    if (suffix == "f" || suffix == "F") {
+        return static_cast<double>(std::strtof(text.c_str(), nullptr));
+    }
+    return static_cast<double>(std::strtold(text.c_str(), nullptr));
+}
+
 struct LiteralValue {
+    // The value of the C++ literal, after rounding to its own type.
     double value = 0.0;
+    // `value` ignores the wrap-around of a negated unsigned literal.
+    bool negatesUnsigned = false;
     // The numeric core with sign, suffix and digit separators removed; the
     // decimals heuristic measures this text.
     std::string core;
@@ -337,6 +367,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
             return false;
         }
         result.value = sign * magnitude;
+        result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
         result.core = clean.substr(0, i);
         return true;
     };
@@ -400,7 +431,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         }
     }
     if (isFloat) {
-        const double magnitude = parseScriptDouble(core);
+        const double magnitude = floatingLiteralValue(core, suffix);
         if (!std::isfinite(magnitude)) {
             return false;
         }
@@ -414,6 +445,7 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         return false;
     }
     result.value = sign * magnitude;
+    result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
     result.core = core;
     return true;
 }
@@ -501,7 +533,21 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
                 return false;
             }
         }
+        // An int gets the written value back modulo 2^32; other types keep
+        // the wrapped one, so such a line stays ordinary code.
+        if (typeStr != "int" && literal.negatesUnsigned) {
+            return false;
+        }
+        if (typeStr == "float"
+            && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
+            return false;
+        }
         p.defaultValue = literal.value;
+        // The generated variable is a double, so round a float default here
+        // to start from the value the written declaration has.
+        if (typeStr == "float") {
+            p.defaultValue = static_cast<double>(static_cast<float>(literal.value));
+        }
 
         // Set min/max. An explicit range whose values do not parse
         // falls back to the same heuristic as having no range.
@@ -843,6 +889,15 @@ std::string diagnoseIssue(std::string_view line, const LineLayout& layout,
     if (!parseNumericLiteral(defaultText, literal)) {
         return literalMessage();
     }
+    if (supported != "int" && literal.negatesUnsigned) {
+        return "No slider for '" + name
+            + "': negating an unsigned literal wraps around; write the value without an unsigned type.";
+    }
+    if (supported == "float"
+        && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
+        return "No slider for '" + name
+            + "': the value does not fit in float; keep it within the float range.";
+    }
     if (supported == "int") {
         const double intMin = static_cast<double>(std::numeric_limits<int>::min());
         const double intMax = static_cast<double>(std::numeric_limits<int>::max());
@@ -855,6 +910,93 @@ std::string diagnoseIssue(std::string_view line, const LineLayout& layout,
     return syntaxMessage(name);
 }
 
+// How a source line relates to multi-line constructs. The document tokenizer
+// works line by line and knows no raw strings, so a `/*` inside one would
+// comment out everything after it.
+struct LineState {
+    enum class Start { Code, BlockComment, RawString };
+    Start start = Start::Code;
+    // Byte column of the `//` that opens a line comment in code, or npos.
+    std::size_t lineComment = std::string_view::npos;
+};
+
+bool isRawStringPrefix(std::string_view word) {
+    return word == "R" || word == "LR" || word == "uR" || word == "UR" || word == "u8R";
+}
+
+// One state per splitScriptLines line.
+std::vector<LineState> scanLineStates(const std::vector<std::string_view>& lines) {
+    std::vector<LineState> states(lines.size());
+    LineState::Start current = LineState::Start::Code;
+    std::string rawEnd;  // `)delimiter"` of the open raw string
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const std::string_view line = lines[index];
+        states[index].start = current;
+        std::size_t i = 0;
+        while (i < line.size()) {
+            if (current != LineState::Start::Code) {
+                const std::string_view end =
+                    current == LineState::Start::RawString ? std::string_view(rawEnd) : "*/";
+                const std::size_t found = line.find(end, i);
+                if (found == std::string_view::npos) {
+                    break;
+                }
+                i = found + end.size();
+                current = LineState::Start::Code;
+                continue;
+            }
+            const char c = line[i];
+            if (c == '/' && line.substr(i, 2) == "//") {
+                states[index].lineComment = i;
+                break;
+            }
+            if (c == '/' && line.substr(i, 2) == "/*") {
+                current = LineState::Start::BlockComment;
+                i += 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                ++i;
+                while (i < line.size() && line[i] != c) {
+                    i += line[i] == '\\' ? 2 : 1;
+                }
+                ++i;
+                continue;
+            }
+            if (isDigitChar(c)) {
+                // A quote inside a number is a digit separator.
+                while (i < line.size()
+                       && (isNameChar(line[i]) || line[i] == '.'
+                           || (line[i] == '\'' && i + 1 < line.size() && isNameChar(line[i + 1])))) {
+                    ++i;
+                }
+                continue;
+            }
+            if (isWordByte(static_cast<unsigned char>(c))) {
+                const std::size_t begin = i;
+                while (i < line.size() && isWordByte(static_cast<unsigned char>(line[i]))) {
+                    ++i;
+                }
+                if (i < line.size() && line[i] == '"' && isRawStringPrefix(line.substr(begin, i - begin))) {
+                    const std::size_t open = line.find('(', i + 1);
+                    const std::string_view delimiter = open == std::string_view::npos
+                        ? std::string_view()
+                        : line.substr(i + 1, open - i - 1);
+                    if (open != std::string_view::npos && delimiter.size() <= 16
+                        && delimiter.find_first_of(" )\\\t\"") == std::string_view::npos) {
+                        rawEnd = ")" + std::string(delimiter) + "\"";
+                        current = LineState::Start::RawString;
+                        i = open + 1;
+                    }
+                }
+                continue;
+            }
+            ++i;
+        }
+    }
+    return states;
+}
+
 struct Classification {
     enum class Kind { None, ParameterKind, IssueKind };
     Kind kind = Kind::None;
@@ -862,18 +1004,18 @@ struct Classification {
     std::string message;
 };
 
-Classification classifyLine(std::string_view line, int lineIndex, bool startsCommented,
+Classification classifyLine(std::string_view line, int lineIndex, const LineState& state,
                             const LineLayout& layout,
                             const std::vector<engine::TokenSpan>& spans) {
     Classification result;
     // A declaration matches from the start of its line, so on a line that
-    // begins inside a block comment it is commented-out text, not code.
-    if (!startsCommented && line.find('@') != std::string_view::npos
+    // begins inside a block comment or raw string it is text, not code.
+    if (state.start == LineState::Start::Code && line.find('@') != std::string_view::npos
         && tryBuildParameter(line, lineIndex, result.parameter)) {
         result.kind = Classification::Kind::ParameterKind;
         return result;
     }
-    if (layout.hasMarker && layout.hasCodeBefore) {
+    if (layout.hasMarker && layout.hasCodeBefore && layout.commentStart == state.lineComment) {
         result.kind = Classification::Kind::IssueKind;
         result.message = diagnoseIssue(line, layout, spans);
     }
@@ -888,14 +1030,14 @@ std::vector<Classification> classifySource(std::string_view source) {
     }
     const engine::EditingDialect dialect;
     std::vector<engine::TokenSpan> spans;
-    bool inBlockComment = false;  // state at the start of the line
+    const std::vector<LineState> states = scanLineStates(lines);
     for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex) {
         const std::string_view line = lines[static_cast<std::size_t>(lineIndex)];
         spans.clear();
-        const bool startsCommented = inBlockComment;
-        inBlockComment = engine::tokenizeLineText(line, startsCommented, dialect, spans);
+        const LineState& state = states[static_cast<std::size_t>(lineIndex)];
+        engine::tokenizeLineText(line, state.start == LineState::Start::BlockComment, dialect, spans);
         results[static_cast<std::size_t>(lineIndex)] =
-            classifyLine(line, lineIndex, startsCommented, analyzeLineLayout(line, spans), spans);
+            classifyLine(line, lineIndex, state, analyzeLineLayout(line, spans), spans);
     }
     return results;
 }

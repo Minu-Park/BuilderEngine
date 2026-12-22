@@ -46,7 +46,8 @@ struct Parameter {
     int variableColumn = -1;  // UTF-8 byte column of varName
 };
 
-// Line breaks: CRLF, CR and LF. Lines inside a block comment are not parameters.
+// Line breaks: CRLF, CR and LF. Lines inside a block comment or raw
+// string are not parameters.
 std::vector<Parameter> parseParameters(std::string_view source);
 
 // One `@interactive` marker line that did not become a parameter (see

@@ -2986,6 +2986,52 @@ void generatedInitFailure() {
     cleanupDir(dir);
 }
 
+// The generated defaults equal what the compiler makes of the same literals.
+const char* kLiteralDefaultsScript = R"SCRIPT(
+double rounded = 16777217.0f; // @interactive
+double tenth = 0.1f; // @interactive
+double wide = 0.1L; // @interactive
+float single = 0.1f; // @interactive
+int whole = 16777217.0f; // @interactive
+double wrapped = -5u; // @interactive
+int wrappedInt = -5u; // @interactive
+double plain = 16777217.0; // @interactive
+@init
+const double roundedLiteral = 16777217.0f;
+const double tenthLiteral = 0.1f;
+const double wideLiteral = 0.1L;
+const float singleLiteral = 0.1f;
+const int wholeLiteral = 16777217.0f;
+const double wrappedLiteral = -5u;
+const int wrappedIntLiteral = -5u;
+const double plainLiteral = 16777217.0;
+cout << "defaults " << (rounded == roundedLiteral) << (tenth == tenthLiteral) << (wide == wideLiteral)
+     << (single == singleLiteral) << (whole == wholeLiteral) << (wrapped == wrappedLiteral)
+     << (wrappedInt == wrappedIntLiteral) << (plain == plainLiteral) << endl;
+@endinit
+show(get().pointCloud());
+)SCRIPT";
+
+void generatedLiteralDefaultsMatchCompiler() {
+    CHECK(parseParameters(kLiteralDefaultsScript).size() == 7U); // all but `wrapped`
+    fs::path dir;
+    const std::optional<std::string> lib =
+        buildGenerated("runtime-literal-defaults", kLiteralDefaultsScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+    CHECK(runtime.initialize());
+    if (!logContains(logs, "defaults 11111111")) {
+        for (const std::string& log : logs) std::fprintf(stderr, "literal defaults: %s\n", log.c_str());
+    }
+    CHECK(logContains(logs, "defaults 11111111"));
+    runtime.release();
+    cleanupDir(dir);
+}
+
 const char* kLifecycleSurvivesScript = R"SCRIPT(
 #include <stdexcept>
 int frames = 0;
@@ -3068,6 +3114,7 @@ int main() {
     generatedInitFailure();
     generatedLifecycleSurvivesException();
     generatedThreadedLogLines();
+    generatedLiteralDefaultsMatchCompiler();
 
     if (fixtureBuild().attempted) {
         cleanupDir(fixtureBuild().dir);

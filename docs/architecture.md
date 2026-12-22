@@ -258,6 +258,10 @@ expression or name default) stays in the generated source as ordinary code
 with no slider. For `int`, the literal must also fit in `int` after
 truncation, and the parameter bounds are clamped to the `int` range, so the
 generated `static_cast<int>` conversion can never go out of range.
+The default has the value the compiler gives the written declaration: a
+literal is rounded to the type its suffix names, and a `float` declaration
+to `float`. A default this cannot reproduce, such as a negated unsigned
+literal in a `double`, stays ordinary code.
 Generated defaults round-trip exactly: the emitted text is the smallest
 `%g` precision from 6 to 17 that parses back to the same
 double. With `@init`, the declarations are emitted before the preamble
@@ -274,7 +278,8 @@ and `buildScript` turns each issue into a `Warning` diagnostic with source
 succeeding and failing builds alike, bounded by `maxLogBytes` and without
 changing the build status. A line that is only a comment, lies inside a
 block comment, or carries the marker inside a string literal is not an
-issue, and a declaration inside a block comment is not a parameter.
+issue, and a declaration inside a block comment or raw string is not a
+parameter. Both are tracked across lines.
 
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
