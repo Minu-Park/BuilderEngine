@@ -1649,6 +1649,7 @@ void parameterIssues() {
     expectIssue("int gain = 5 // @interactive\n", 0, "add ';'");
     expectIssue("int gain {5}; // @interactive\n", 0, "not recognized");
     expectIssue("gain = 5; // @interactive\n", 0, "not recognized");
+    expectIssue("gain += 5; // @interactive\n", 0, "not recognized");
     // The marker match is case-insensitive, range suffix included.
     expectIssue("int gain = other; // @INTERACTIVE\n", 0, "single literal");
     expectIssue("int gain = other; // @interactive-range(0, 10)\n", 0, "single literal");

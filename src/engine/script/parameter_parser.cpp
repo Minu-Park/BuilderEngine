@@ -444,19 +444,15 @@ bool parseRangeValue(std::string_view text, double& value) {
     return std::isfinite(value);
 }
 
-} // namespace
-
-namespace {
-
 // Builds the parameter for one line, or false when the line is not one
 // (unsupported bool/numeric-literal/int-range defaults included). This is
 // the single classification parseParameters and findParameterIssues share,
 // so a line can never be both a parameter and an issue.
 bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParameter) {
-InteractiveMatch match;
-if (!matchInteractiveLine(line, match)) {
-    return false;
-}
+    InteractiveMatch match;
+    if (!matchInteractiveLine(line, match)) {
+        return false;
+    }
 
     std::string typeStr(match.type);
     const std::string varName(match.varName);
@@ -589,7 +585,7 @@ if (!matchInteractiveLine(line, match)) {
         }
     }
 
-outParameter = p;
+    outParameter = std::move(p);
     return true;
 }
 
@@ -789,7 +785,7 @@ std::string diagnoseIssue(std::string_view line, const LineLayout& layout,
         }
     }
     if (supported.empty()) {
-        if (before.size() == 1) {
+        if (before.size() == 1 || !isIdentifierLike(stripped)) {
             return syntaxMessage(isIdentifierLike(stripped) ? stripped : std::string());
         }
         const auto typeish = [](const std::string& token) {

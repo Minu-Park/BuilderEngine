@@ -180,9 +180,9 @@ private:
 };
 static DynamicFilterLogStream _dynamicFilterCout(false);
 static DynamicFilterLogStream _dynamicFilterCerr(true);
-static void _dynamicFilterFlushLogs() {
-    _dynamicFilterCout.flushAll();
-    _dynamicFilterCerr.flushAll();
+static void _dynamicFilterFlushLogs() noexcept {
+    try { _dynamicFilterCout.flushAll(); } catch (...) {}
+    try { _dynamicFilterCerr.flushAll(); } catch (...) {}
 }
 
 namespace std {

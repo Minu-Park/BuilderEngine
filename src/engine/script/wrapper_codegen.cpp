@@ -541,9 +541,9 @@ GeneratedSource generateUnifiedSource(
     source += "};\n";
     source += "static DynamicFilterLogStream _dynamicFilterCout(false);\n";
     source += "static DynamicFilterLogStream _dynamicFilterCerr(true);\n";
-    source += "static void _dynamicFilterFlushLogs() {\n";
-    source += "    _dynamicFilterCout.flushAll();\n";
-    source += "    _dynamicFilterCerr.flushAll();\n";
+    source += "static void _dynamicFilterFlushLogs() noexcept {\n";
+    source += "    try { _dynamicFilterCout.flushAll(); } catch (...) {}\n";
+    source += "    try { _dynamicFilterCerr.flushAll(); } catch (...) {}\n";
     source += "}\n\n";
     source += "namespace std {\n";
     source += "    inline DynamicFilterLogStream& _dynamicFilterCout = ::_dynamicFilterCout;\n";
