@@ -1148,7 +1148,12 @@ void msvcCompileKeepsUnicodePathsAndLog() {
     CHECK(bad.status == ProcessStatus::Exited && bad.exitCode != 0);
     CHECK(contains(bad.log, "'" + korean + "'"));
     if (!contains(bad.log, korean)) std::cerr << bad.log << "\n";
-    fs::remove_all(dir);
+    // Helpers that cl.exe started can hold the directory for a moment.
+    CHECK(waitUntil([&dir] {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+        return !ec;
+    }, 10000));
 }
 #endif
 

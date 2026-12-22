@@ -687,6 +687,13 @@ void importFileNormalization() {
         CHECK(ws.currentId() == selected);
         CHECK(ws.documents().size() == count);
     }
+#if defined(__linux__)
+    // A regular file that opens, but whose first read fails.
+    const auto unreadable = ws.importFile("/proc/self/mem");
+    CHECK(unreadable.isErr());
+    CHECK(unreadable.error().message.find("whole file") != std::string::npos);
+    CHECK(ws.documents().size() == count);
+#endif
 }
 
 void dialectAssignment() {

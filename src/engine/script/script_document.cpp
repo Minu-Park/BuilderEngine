@@ -3,8 +3,8 @@
 #include "builder/script/language.hpp"
 #include "builder/script/output_destination.hpp"
 
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <system_error>
 
 namespace builder::script::document {
@@ -106,25 +106,36 @@ bool load(const std::string& path, std::string* text, std::string* error) {
         return false;
     }
 
+    const std::filesystem::path nativePath = detail::pathFromUtf8(path);
     std::error_code ec;
-    const bool isDirectory = std::filesystem::is_directory(detail::pathFromUtf8(path), ec);
-    std::ifstream file(detail::pathFromUtf8(path), std::ios::binary);
-    if (isDirectory || !file) {
+    std::FILE* file = nullptr;
+    if (!std::filesystem::is_directory(nativePath, ec)) {
+#if defined(_WIN32)
+        if (_wfopen_s(&file, nativePath.c_str(), L"rb") != 0) {
+            file = nullptr;
+        }
+#else
+        file = std::fopen(nativePath.c_str(), "rb");
+#endif
+    }
+    if (!file) {
         if (error) {
             *error = "Failed to open file for reading: " + path;
         }
         return false;
     }
 
-    const std::uintmax_t size = std::filesystem::is_regular_file(detail::pathFromUtf8(path), ec)
-        ? std::filesystem::file_size(detail::pathFromUtf8(path), ec)
-        : 0;
-    const std::uintmax_t expected = ec ? 0 : size;
-
-    std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    // A read error can look like the end of the file; saving the shortened
-    // text would then destroy the rest of the script.
-    if (file.bad() || contents.size() < expected) {
+    // stdio, because a stream reports a read error as the end of the file.
+    // Saving text shortened that way would destroy the rest of the script.
+    std::string contents;
+    char buffer[16384];
+    std::size_t count = 0;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        contents.append(buffer, count);
+    }
+    const bool complete = std::ferror(file) == 0;
+    std::fclose(file);
+    if (!complete) {
         if (error) {
             *error = "Failed to read the whole file: " + path;
         }
