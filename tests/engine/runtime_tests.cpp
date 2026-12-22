@@ -122,7 +122,17 @@ void* frameUserData = nullptr;
 LogCallback logCallback = nullptr;
 void* logUserData = nullptr;
 std::atomic<int> leaseReleases{0};
+std::atomic<int> releaseCalls{0};
+// Owned by the fixture, never detached: joined in release_script (which
+// the Runtime calls without holding its state mutex) and before a new
+// spawned thread replaces it, so this object is never destroyed joinable
+// and no thread runs this library's code after it unmaps.
+std::thread spawnedThread;
 const unsigned char kPixels[] = {1U, 2U, 3U, 4U};
+
+void joinSpawnedThread() {
+    if (spawnedThread.joinable()) spawnedThread.join();
+}
 
 void emitLog(const char* message) {
     if (logCallback) logCallback(message, 0, logUserData);
@@ -195,6 +205,8 @@ FIXTURE_EXPORT void release_script_image_output(std::uint64_t leaseId) {
 
 FIXTURE_EXPORT int fixture_lease_releases() { return leaseReleases.load(); }
 
+FIXTURE_EXPORT int fixture_release_calls() { return releaseCalls.load(); }
+
 FIXTURE_EXPORT std::int32_t initialize_script() {
     emitLog("fixture init");
     emitImage(2);
@@ -202,6 +214,8 @@ FIXTURE_EXPORT std::int32_t initialize_script() {
 }
 
 FIXTURE_EXPORT std::int32_t release_script() {
+    joinSpawnedThread();
+    ++releaseCalls;
     emitLog("fixture release");
     return 0;
 }
@@ -417,10 +431,11 @@ FIXTURE_EXPORT std::int32_t process_spawn_async(
     const RuntimeRangeView*, const RuntimePointCloudView*,
     const RuntimeImageResourceView*, std::int32_t,
     const double*, std::int32_t) {
-    std::thread([] {
+    joinSpawnedThread();
+    spawnedThread = std::thread([] {
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
         emitImage(2);
-    }).detach();
+    });
     return 0;
 }
 
@@ -1552,6 +1567,17 @@ using FrameCallback = void (*)(const RuntimeOutputDestinationView*, const Runtim
 FrameCallback frameCallback = nullptr;
 void* frameUserData = nullptr;
 std::atomic<int> leaseReleases{0};
+std::atomic<int> releaseCalls{0};
+// Owned by the fixture, never detached: joined in release_script (which
+// the Runtime calls without holding its state mutex) and before a new
+// spawned thread replaces it, so this object is never destroyed joinable
+// and no thread runs this library's code after it unmaps.
+std::thread spawnedThread;
+
+void joinSpawnedThread() {
+    if (spawnedThread.joinable()) spawnedThread.join();
+}
+
 const unsigned char kPixels[] = {1U, 2U, 3U, 4U};
 const float kZ[] = {1.0F, 2.0F, 3.0F, 4.0F};
 
@@ -1596,8 +1622,14 @@ LOCAL_EXPORT void release_script_image_output(std::uint64_t leaseId) {
 
 LOCAL_EXPORT int fixture_lease_releases() { return leaseReleases.load(); }
 
+LOCAL_EXPORT int fixture_release_calls() { return releaseCalls.load(); }
+
 LOCAL_EXPORT std::int32_t initialize_script() { return 0; }
-LOCAL_EXPORT std::int32_t release_script() { return 0; }
+LOCAL_EXPORT std::int32_t release_script() {
+    joinSpawnedThread();
+    ++releaseCalls;
+    return 0;
+}
 
 LOCAL_EXPORT std::int32_t process_range_lease(
     const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
@@ -1615,10 +1647,11 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
     const RuntimeRangeView*, const RuntimePointCloudView*,
     const RuntimeImageResourceView*, std::int32_t,
     const double*, std::int32_t) {
-    std::thread([] {
+    joinSpawnedThread();
+    spawnedThread = std::thread([] {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         emitRange(77U, false);
-    }).detach();
+    });
     return 0;
 }
 
@@ -1715,6 +1748,7 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBefore + 2);
 
                 runtime.release();
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 1);
             }
 
             // Script-thread emission, on a fresh Runtime bound to the
@@ -1756,7 +1790,12 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 CHECK(waitUntil([&] { return consumerDelivered.load() >= 1; }, 5000));
                 CHECK(consumerDelivered.load() == 1);
                 CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBeforeThread + 2);
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 0);
                 runtime.release();
+                // release_script increments only after joining the spawned
+                // thread, so this proves the join ran before release()
+                // returned (and before the Runtime is destroyed/unmapped).
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 1);
             }
             fs::remove_all(localDir);
         }
@@ -1784,6 +1823,7 @@ void asyncOutputsBothPaths() {
         CHECK(waitUntil([&] { return consumerOutputs == 2; }, 5000));
         CHECK(consumerOutputs == 2);
         runtime.release();
+        CHECK(fixtureCounter(lib, "fixture_release_calls") == 1);
     }
 
     // View-sink path: the sink makes the single copy and the consumer
@@ -1811,6 +1851,7 @@ void asyncOutputsBothPaths() {
         CHECK(sinkOutputs == 2);
         CHECK(consumerOutputs == 0);
         runtime.release();
+        CHECK(fixtureCounter(lib, "fixture_release_calls") == 1);
     }
 
     // Synchronous view sink: accepting delivers as a view (no owned
