@@ -691,12 +691,20 @@ const char* fakeLspScript() {
            "        mode = fh.read().strip()\n"
            "except OSError:\n"
            "    pass\n"
+           "LEGEND = ['variable', 'type', 'class', 'association', 'parameter', 'function', 'method', 'enum', 'enumConstant', 'macro', 'namespace']\n"
+           "def diag(line, c0, c1, message):\n"
+           "    return {'range': {'start': {'line': line, 'character': c0}, 'end': {'line': line, 'character': c1}}, 'severity': 1, 'message': message, 'source': 'fake'}\n"
+           "def publish(uri, version, diagnostics):\n"
+           "    send({'jsonrpc': '2.0', 'method': 'textDocument/publishDiagnostics', 'params': {'uri': uri, 'version': version, 'diagnostics': diagnostics}})\n"
            "caps = {'positionEncoding': 'utf-8'}\n"
            "if mode == 'die-after-init':\n"
            "    # A multi-megabyte capabilities payload stretches the service's\n"
            "    # post-initialize parsing so the exit is handled (Failed) before\n"
            "    # the Ready transition on every scheduling outcome that matters.\n"
            "    caps = {'positionEncoding': 'utf-8', 'experimental': {'blob': 'x' * 4000000}}\n"
+           "elif mode in ('tokens-utf16', 'wrapped-utf16'):\n"
+           "    caps = {'positionEncoding': 'utf-16', 'semanticTokensProvider': {'legend': {'tokenTypes': LEGEND, 'tokenModifiers': []}}}\n"
+           "TOKEN_DATA = [2, 9999, 5, 0, 0, 1, 16, 5, 5, 0, 9996, 0, 3, 0, 0]\n"
            "while True:\n"
            "    msg = read_msg(sys.stdin.buffer)\n"
            "    if msg is None:\n"
@@ -708,8 +716,17 @@ const char* fakeLspScript() {
            "        if mode == 'die-after-init':\n"
            "            sys.stdout.buffer.flush()\n"
            "            os._exit(3)\n"
+           "    elif method in ('textDocument/didOpen', 'textDocument/didChange'):\n"
+           "        doc = msg.get('params', {}).get('textDocument', {})\n"
+           "        uri = doc.get('uri', '')\n"
+           "        version = doc.get('version', 0)\n"
+           "        if mode == 'tokens-utf16':\n"
+           "            publish(uri, version, [diag(1, 13, 27, 'undefined_name'), diag(2, 9999, 10004, 'past-end-of-line'), diag(9999, 0, 0, 'past-end-of-text')])\n"
+           "        elif mode == 'wrapped-utf16':\n"
+           "            publish(uri, version, [diag(3, 0, 3, 'hole'), diag(2, 13, 27, 'undefined_name')])\n"
            "    elif mid is not None:\n"
-           "        result = {'data': []} if method == 'textDocument/semanticTokens/full' else None\n"
+           "        data = TOKEN_DATA if mode == 'tokens-utf16' else []\n"
+           "        result = {'data': data} if method == 'textDocument/semanticTokens/full' else None\n"
            "        send({'jsonrpc': '2.0', 'id': mid, 'result': result})\n";
 }
 
@@ -808,6 +825,235 @@ void startFailureNeverReadyChecks() {
 #endif
 }
 
+// Mixed CRLF / non-ASCII document through the real clangd: diagnostic and
+// semantic-token ranges land on exact source bytes.
+void mixedLineEndingChecks() {
+    const fs::path root = unicodeTempDir("langcrlf");
+    ServiceFixture fixture;
+    fixture.service = fixture.start(root);
+    CHECK(fixture.service != nullptr);
+    if (!fixture.service) return;
+    LanguageService& service = *fixture.service;
+
+    const std::string source =
+        "#include <algorithm>\r\n"
+        "// \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80\r\n"
+        "int broken = undefined_name;\r\n"
+        "int good = 1;\r\n"
+        "double d = std::clamp(good, 0, 2);\r\n";
+    service.setDocument(source, 1);
+    const std::size_t undefinedPos = source.find("undefined_name");
+    CHECK(undefinedPos != std::string::npos);
+    CHECK(fixture.inbox.waitFor(
+        1,
+        [undefinedPos](const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+            for (const builder::contracts::Diagnostic& d : diagnostics) {
+                if (d.range.start == undefinedPos
+                    && d.range.end == undefinedPos + std::strlen("undefined_name")) {
+                    return true;
+                }
+            }
+            return false;
+        },
+        20000));
+
+    const std::size_t clampPos = source.find("clamp");
+    CHECK(clampPos != std::string::npos);
+    auto tokensBox = std::make_shared<ResultBox<SemanticTokens>>();
+    service.requestSemanticTokens([tokensBox](SemanticTokens v) { tokensBox->deliver(std::move(v)); });
+    CHECK(tokensBox->wait(20000));
+    {
+        std::lock_guard<std::mutex> lock(tokensBox->mutex);
+        CHECK(tokensBox->last.has_value());
+        if (tokensBox->last) {
+            CHECK(tokensBox->last->status == ResultStatus::Ok);
+            bool foundClamp = false;
+            for (const SemanticToken& token : tokensBox->last->tokens) {
+                if (token.range.start == clampPos && token.range.end == clampPos + 5) {
+                    foundClamp = true;
+                }
+            }
+            CHECK(foundClamp);
+        }
+    }
+    fixture.service.reset();
+    fs::remove_all(root);
+}
+
+std::size_t lineStartOf(const std::string& text, std::size_t line) {
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < line; ++i) {
+        const std::size_t newline = text.find('\n', start);
+        if (newline == std::string::npos) return text.size();
+        start = newline + 1;
+    }
+    return start;
+}
+
+std::size_t lineEndOf(const std::string& text, std::size_t line) {
+    const std::size_t start = lineStartOf(text, line);
+    const std::size_t newline = text.find('\n', start);
+    return newline == std::string::npos ? text.size() : newline;
+}
+
+// Wrapper/token mapping through the fake LSP server (UTF-16 positions):
+// exact ranges, a position past the end of a line (clamps to the line end),
+// a position past the end of the text (dropped), and the generated-boundary
+// clamp for an unmapped wrapper line in a wrapped document.
+void fakeMappingChecks() {
+#if defined(_WIN32)
+    std::cout << "fakeMappingChecks: skipped on Windows (fake LSP needs a python3 script)\n";
+    return;
+#else
+    if (std::system("command -v python3 >/dev/null 2>&1") != 0) {
+        std::cout << "fakeMappingChecks: skipped (python3 not found)\n";
+        return;
+    }
+    const fs::path root = unicodeTempDir("langfakemap");
+    const fs::path script = root / "fake-lsp.py";
+    const bool fakeWritten = writeFakeLsp(script);
+    CHECK(fakeWritten);
+    if (!fakeWritten) {
+        fs::remove_all(root);
+        return;
+    }
+    const std::string source =
+        "// \xed\x95\x9c\xea\xb5\xad \xf0\x9f\x98\x80\r\n"
+        "int broken = undefined_name;\r\n"
+        "int good = 1;\r\n"
+        "double d = std::clamp(good, 0, 2);\r\n";
+    const std::size_t undefinedPos = source.find("undefined_name");
+    const std::size_t clampPos = source.find("clamp");
+    CHECK(undefinedPos != std::string::npos);
+    CHECK(clampPos != std::string::npos);
+
+    const auto startFake = [&root, &script](const std::string& mode, DiagInbox& inbox,
+                                            LanguageService::Options extra = {}) {
+        writeFile(root / "fake-mode.txt", mode);
+        LanguageService::Options options = std::move(extra);
+        options.tools.languageServer = utf8Path(script);
+        options.environment = makeEnvironment();
+        options.scratchDir = utf8Path(root);
+        options.analysisFileName = "analysis.cpp";
+        options.onDiagnostics = [&inbox](std::uint64_t revision,
+                                         std::vector<builder::contracts::Diagnostic> diagnostics) {
+            inbox.addDiagnostics(revision, std::move(diagnostics));
+        };
+        options.onStateChanged = [&inbox](LanguageServiceState state, const std::string& detail) {
+            inbox.addState(state, detail);
+        };
+        std::string error;
+        auto started = LanguageService::start(std::move(options), &error);
+        if (!started) std::cerr << "fake language service start failed: " << error << "\n";
+        return started;
+    };
+
+    {
+        DiagInbox inbox;
+        auto service = startFake("tokens-utf16", inbox);
+        CHECK(service != nullptr);
+        if (service) {
+            service->setDocument(source, 1);
+            const std::size_t line2End = lineEndOf(source, 2);
+            CHECK(inbox.waitFor(
+                1,
+                [undefinedPos, line2End](const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+                    bool exact = false;
+                    bool pastEndOfLine = false;
+                    for (const builder::contracts::Diagnostic& d : diagnostics) {
+                        if (d.range.start == undefinedPos
+                            && d.range.end == undefinedPos + std::strlen("undefined_name")) {
+                            exact = true;
+                        }
+                        if (d.range.start == line2End && d.range.end == line2End) pastEndOfLine = true;
+                        if (d.message == "past-end-of-text") return false;
+                    }
+                    return exact && pastEndOfLine;
+                },
+                20000));
+            auto tokensBox = std::make_shared<ResultBox<SemanticTokens>>();
+            service->requestSemanticTokens([tokensBox](SemanticTokens v) { tokensBox->deliver(std::move(v)); });
+            CHECK(tokensBox->wait(10000));
+            {
+                std::lock_guard<std::mutex> lock(tokensBox->mutex);
+                CHECK(tokensBox->last.has_value());
+                if (tokensBox->last) {
+                    CHECK(tokensBox->last->status == ResultStatus::Ok);
+                    CHECK(tokensBox->last->tokens.size() == 2);
+                    bool foundClamp = false;
+                    bool foundPastEnd = false;
+                    for (const SemanticToken& token : tokensBox->last->tokens) {
+                        if (token.range.start == clampPos && token.range.end == clampPos + 5
+                            && token.type == "function") {
+                            foundClamp = true;
+                        }
+                        if (token.range.start == line2End && token.range.end == line2End) {
+                            foundPastEnd = true;
+                        }
+                    }
+                    CHECK(foundClamp);
+                    CHECK(foundPastEnd);
+                }
+            }
+            service.reset();
+        }
+    }
+
+    {
+        // Wrapped document: one prologue line, and source line 2 present in
+        // the analysis text but unmapped (invalid entry).
+        LanguageService::Options extra;
+        extra.documentBuilder = [](std::string_view text) -> std::optional<AnalysisDocument> {
+            const std::vector<std::string> lines = splitLines(std::string(text));
+            AnalysisDocument document;
+            document.sourceMap.assign(lines.size(), SourceMapEntry{});
+            std::vector<std::string> outLines;
+            outLines.push_back("// prologue");
+            for (std::size_t i = 0; i < lines.size(); ++i) {
+                if (i != 2) {
+                    document.sourceMap[i] =
+                        SourceMapEntry{static_cast<int>(outLines.size()), 0, 0, -1};
+                }
+                outLines.push_back(lines[i]);
+            }
+            std::string joined;
+            for (const std::string& line : outLines) {
+                joined += line;
+                joined += '\n';
+            }
+            document.text = std::move(joined);
+            return document;
+        };
+        DiagInbox inbox;
+        auto service = startFake("wrapped-utf16", inbox, std::move(extra));
+        CHECK(service != nullptr);
+        if (service) {
+            service->setDocument(source, 1);
+            const std::size_t line1End = lineEndOf(source, 1);
+            CHECK(inbox.waitFor(
+                1,
+                [undefinedPos, line1End](const std::vector<builder::contracts::Diagnostic>& diagnostics) {
+                    bool hole = false;
+                    bool exact = false;
+                    for (const builder::contracts::Diagnostic& d : diagnostics) {
+                        if (d.message == "hole" && d.range.start == line1End && d.range.end == line1End) {
+                            hole = true;
+                        }
+                        if (d.message == "undefined_name" && d.range.start == undefinedPos
+                            && d.range.end == undefinedPos + std::strlen("undefined_name")) {
+                            exact = true;
+                        }
+                    }
+                    return hole && exact;
+                },
+                20000));
+            service.reset();
+        }
+    }
+    fs::remove_all(root);
+#endif
+}
+
 void destroyWithPendingChecks() {
     const fs::path root = unicodeTempDir("langdestroy");
     ServiceFixture fixture;
@@ -856,6 +1102,8 @@ int main() {
     sourceMapChecks();
     completionFilterAndCrashChecks();
     startFailureNeverReadyChecks();
+    mixedLineEndingChecks();
+    fakeMappingChecks();
     destroyWithPendingChecks();
     if (g_failures == 0) {
         std::cout << "language_tests: ALL PASSED\n";
