@@ -548,6 +548,103 @@ void failedSaveKeepsDestinationAndLeavesNoTemp() {
     CHECK(notifications == 0);
 }
 
+void saveThroughSymlinksPreservesTargetAndMode() {
+#if !defined(_WIN32)
+    namespace fs = std::filesystem;
+    const fs::path dir = unicodeTempDir("symlink-save");
+    const fs::perms mode0640 = fs::perms::owner_read | fs::perms::owner_write | fs::perms::group_read;
+
+    const fs::path target = dir / pathFromUtf8("target.pgscript");
+    writeFile(target, "old content\n");
+    fs::permissions(target, mode0640);
+
+    const fs::path absoluteLink = dir / pathFromUtf8("absolute-link.pgscript");
+    fs::create_symlink(target, absoluteLink);
+    const fs::path relativeLink = dir / pathFromUtf8("relative-link.pgscript");
+    fs::create_symlink(fs::path("target.pgscript"), relativeLink);
+
+    ScriptWorkspace ws;
+    const auto document = ws.create("absolute new content\n");
+    const auto saved = ws.save(document.id, utf8Path(absoluteLink), true);
+    CHECK(saved.isOk());
+    if (saved.isOk()) {
+        // entry.filePath stays the path the caller passed, not the target.
+        CHECK(saved.value().filePath == utf8Path(absoluteLink));
+    }
+    CHECK(fs::is_symlink(absoluteLink));
+    CHECK(readFile(target) == "absolute new content\n");
+    CHECK(fs::status(target).permissions() == mode0640);
+    CHECK(directoryEntryCount(dir) == 3);  // target + two links, no temp file
+
+    // The no-overwrite conflict rule still applies through the link.
+    CHECK(failedWith<DocumentState>(ws.save(document.id, utf8Path(absoluteLink)),
+                                    WorkspaceErrorCode::Conflict,
+                                    "The destination exists; explicit overwrite is required."));
+
+    const auto relativeDocument = ws.create("relative new content\n");
+    CHECK(ws.save(relativeDocument.id, utf8Path(relativeLink), true).isOk());
+    CHECK(fs::is_symlink(relativeLink));
+    CHECK(readFile(target) == "relative new content\n");
+    CHECK(fs::status(target).permissions() == mode0640);
+    CHECK(directoryEntryCount(dir) == 3);
+
+    // A dangling link writes its (relative) target and stays a link.
+    const fs::path danglingTarget = dir / pathFromUtf8("created-by-dangling.pgscript");
+    const fs::path danglingLink = dir / pathFromUtf8("dangling.pgscript");
+    fs::create_symlink(fs::path("created-by-dangling.pgscript"), danglingLink);
+    const auto danglingDocument = ws.create("dangling content\n");
+    CHECK(ws.save(danglingDocument.id, utf8Path(danglingLink)).isOk());
+    CHECK(fs::is_symlink(danglingLink));
+    CHECK(readFile(danglingTarget) == "dangling content\n");
+    CHECK(directoryEntryCount(dir) == 5);  // no temp file remains
+
+    // A symlink loop is an error result, not a replaced link or a hang.
+    const fs::path loopA = dir / pathFromUtf8("loop-a.pgscript");
+    const fs::path loopB = dir / pathFromUtf8("loop-b.pgscript");
+    fs::create_symlink(loopB, loopA);
+    fs::create_symlink(loopA, loopB);
+    const auto loopDocument = ws.create("loop content\n");
+    const auto loopResult = ws.save(loopDocument.id, utf8Path(loopA), true);
+    CHECK(loopResult.isErr());
+    if (loopResult.isErr()) {
+        CHECK(loopResult.error().code == WorkspaceErrorCode::Unavailable);
+        CHECK(startsWith(loopResult.error().message, "The script file could not be saved: "));
+    }
+    CHECK(fs::is_symlink(loopA));
+    CHECK(fs::is_symlink(loopB));
+    CHECK(directoryEntryCount(dir) == 7);
+
+    // A failed save through a link leaves the target intact and no temp file:
+    // the target directory is read-only, so the temp file cannot be created.
+    const fs::path sub = dir / pathFromUtf8("ro-target");
+    fs::create_directories(sub);
+    const fs::path roTarget = sub / pathFromUtf8("keep.pgscript");
+    writeFile(roTarget, "old ro content\n");
+    fs::permissions(roTarget, mode0640);
+    const fs::path roLink = dir / pathFromUtf8("ro-link.pgscript");
+    fs::create_symlink(roTarget, roLink);
+    fs::permissions(sub, fs::perms::owner_read | fs::perms::owner_exec);
+    const auto roDocument = ws.create("must not land\n");
+    const auto failed = ws.save(roDocument.id, utf8Path(roLink), true);
+    CHECK(failed.isErr());
+    if (failed.isErr()) {
+        CHECK(failed.error().code == WorkspaceErrorCode::Unavailable);
+        CHECK(startsWith(failed.error().message, "The script file could not be saved: "));
+    }
+    CHECK(fs::is_symlink(roLink));
+    CHECK(readFile(roTarget) == "old ro content\n");
+    CHECK(fs::status(roTarget).permissions() == mode0640);
+    CHECK(directoryEntryCount(sub) == 1);
+    CHECK(directoryEntryCount(dir) == 9);
+    fs::permissions(sub, fs::perms::owner_all);
+    const auto shown = ws.describe(roDocument.id);
+    CHECK(shown.isOk());
+    if (shown.isOk()) {
+        CHECK(shown.value().filePath.empty());
+    }
+#endif
+}
+
 void importFileNormalization() {
     namespace fs = std::filesystem;
     const fs::path dir = unicodeTempDir("import");
@@ -628,6 +725,7 @@ int main() {
     removeNeighborSelection();
     atomicSaveWithUnicodeName();
     failedSaveKeepsDestinationAndLeavesNoTemp();
+    saveThroughSymlinksPreservesTargetAndMode();
     importFileNormalization();
     dialectAssignment();
     idsAreUniqueUuidText();
