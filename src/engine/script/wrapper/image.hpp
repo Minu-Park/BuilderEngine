@@ -1,120 +1,114 @@
-#include "script/wrapper_codegen.hpp"
+enum class ImagePixelFormat {
+    Unknown = 0,
+    Mono8,
+    Mono10Packed,
+    Mono12Packed,
+    Mono14Packed,
+    Mono16,
+    Mono32,
+    Binary,
+    RGB24,
+    BGR24,
+    YCbCr422_8,
+    YCbCr422_8_CbYCrY,
+    RGBA32,
+    RGB30,
+    RGB48,
+    BGR48,
+    RGB10Packed,
+    RGB12Packed,
+    RGB14Packed,
+    BGR10Packed,
+    BGR12Packed,
+    BGR14Packed,
+    RGBA10Packed,
+    RGBA12Packed,
+    RGBA14Packed,
+    RGBA64,
+    BGRA32,
+    BGRA10Packed,
+    BGRA12Packed,
+    BGRA14Packed,
+    BGRA64,
+    RGBX32,
+    RGBX10Packed,
+    RGBX12Packed,
+    RGBX14Packed,
+    RGBX64,
+    BayerGR8,
+    BayerGR10,
+    BayerGR12,
+    BayerGR14,
+    BayerGR16,
+    BayerRG8,
+    BayerRG10,
+    BayerRG12,
+    BayerRG14,
+    BayerRG16,
+    BayerGB8,
+    BayerGB10,
+    BayerGB12,
+    BayerGB14,
+    BayerGB16,
+    BayerBG8,
+    BayerBG10,
+    BayerBG12,
+    BayerBG14,
+    BayerBG16,
+    BiColorRGBG8,
+    BiColorRGBG10,
+    BiColorRGBG12,
+    BiColorGRGB8,
+    BiColorGRGB10,
+    BiColorGRGB12,
+    BiColorBGRG8,
+    BiColorBGRG10,
+    BiColorBGRG12,
+    BiColorGBGR8,
+    BiColorGBGR10,
+    BiColorGBGR12,
+    Raw,
+    Jpeg,
+    Mono32Signed,
+    Mono32Float
+};
 
-#include <string>
+int defaultChannelsForPixelFormat(ImagePixelFormat format) {
+    switch (format) {
+    case ImagePixelFormat::RGB24:
+    case ImagePixelFormat::BGR24:
+    case ImagePixelFormat::RGB30:
+    case ImagePixelFormat::RGB48:
+    case ImagePixelFormat::BGR48:
+    case ImagePixelFormat::RGB10Packed:
+    case ImagePixelFormat::RGB12Packed:
+    case ImagePixelFormat::RGB14Packed:
+    case ImagePixelFormat::BGR10Packed:
+    case ImagePixelFormat::BGR12Packed:
+    case ImagePixelFormat::BGR14Packed:
+        return 3;
+    case ImagePixelFormat::RGBA32:
+    case ImagePixelFormat::RGBA10Packed:
+    case ImagePixelFormat::RGBA12Packed:
+    case ImagePixelFormat::RGBA14Packed:
+    case ImagePixelFormat::RGBA64:
+    case ImagePixelFormat::BGRA32:
+    case ImagePixelFormat::BGRA10Packed:
+    case ImagePixelFormat::BGRA12Packed:
+    case ImagePixelFormat::BGRA14Packed:
+    case ImagePixelFormat::BGRA64:
+    case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::RGBX10Packed:
+    case ImagePixelFormat::RGBX12Packed:
+    case ImagePixelFormat::RGBX14Packed:
+    case ImagePixelFormat::RGBX64:
+        return 4;
+    default:
+        return 1;
+    }
+}
 
-namespace builder::script::codegen {
-
-void emitImageTypes(std::string& out) {
-    // Core Image data structure for pure C++ operations
-    out += "enum class ImagePixelFormat {\n";
-    out += "    Unknown = 0,\n";
-    out += "    Mono8,\n";
-    out += "    Mono10Packed,\n";
-    out += "    Mono12Packed,\n";
-    out += "    Mono14Packed,\n";
-    out += "    Mono16,\n";
-    out += "    Mono32,\n";
-    out += "    Binary,\n";
-    out += "    RGB24,\n";
-    out += "    BGR24,\n";
-    out += "    YCbCr422_8,\n";
-    out += "    YCbCr422_8_CbYCrY,\n";
-    out += "    RGBA32,\n";
-    out += "    RGB30,\n";
-    out += "    RGB48,\n";
-    out += "    BGR48,\n";
-    out += "    RGB10Packed,\n";
-    out += "    RGB12Packed,\n";
-    out += "    RGB14Packed,\n";
-    out += "    BGR10Packed,\n";
-    out += "    BGR12Packed,\n";
-    out += "    BGR14Packed,\n";
-    out += "    RGBA10Packed,\n";
-    out += "    RGBA12Packed,\n";
-    out += "    RGBA14Packed,\n";
-    out += "    RGBA64,\n";
-    out += "    BGRA32,\n";
-    out += "    BGRA10Packed,\n";
-    out += "    BGRA12Packed,\n";
-    out += "    BGRA14Packed,\n";
-    out += "    BGRA64,\n";
-    out += "    RGBX32,\n";
-    out += "    RGBX10Packed,\n";
-    out += "    RGBX12Packed,\n";
-    out += "    RGBX14Packed,\n";
-    out += "    RGBX64,\n";
-    out += "    BayerGR8,\n";
-    out += "    BayerGR10,\n";
-    out += "    BayerGR12,\n";
-    out += "    BayerGR14,\n";
-    out += "    BayerGR16,\n";
-    out += "    BayerRG8,\n";
-    out += "    BayerRG10,\n";
-    out += "    BayerRG12,\n";
-    out += "    BayerRG14,\n";
-    out += "    BayerRG16,\n";
-    out += "    BayerGB8,\n";
-    out += "    BayerGB10,\n";
-    out += "    BayerGB12,\n";
-    out += "    BayerGB14,\n";
-    out += "    BayerGB16,\n";
-    out += "    BayerBG8,\n";
-    out += "    BayerBG10,\n";
-    out += "    BayerBG12,\n";
-    out += "    BayerBG14,\n";
-    out += "    BayerBG16,\n";
-    out += "    BiColorRGBG8,\n";
-    out += "    BiColorRGBG10,\n";
-    out += "    BiColorRGBG12,\n";
-    out += "    BiColorGRGB8,\n";
-    out += "    BiColorGRGB10,\n";
-    out += "    BiColorGRGB12,\n";
-    out += "    BiColorBGRG8,\n";
-    out += "    BiColorBGRG10,\n";
-    out += "    BiColorBGRG12,\n";
-    out += "    BiColorGBGR8,\n";
-    out += "    BiColorGBGR10,\n";
-    out += "    BiColorGBGR12,\n";
-    out += "    Raw,\n";
-    out += "    Jpeg,\n";
-    out += "    Mono32Signed,\n";
-    out += "    Mono32Float\n";
-    out += "};\n\n";
-    out += "int defaultChannelsForPixelFormat(ImagePixelFormat format) {\n";
-    out += "    switch (format) {\n";
-    out += "    case ImagePixelFormat::RGB24:\n";
-    out += "    case ImagePixelFormat::BGR24:\n";
-    out += "    case ImagePixelFormat::RGB30:\n";
-    out += "    case ImagePixelFormat::RGB48:\n";
-    out += "    case ImagePixelFormat::BGR48:\n";
-    out += "    case ImagePixelFormat::RGB10Packed:\n";
-    out += "    case ImagePixelFormat::RGB12Packed:\n";
-    out += "    case ImagePixelFormat::RGB14Packed:\n";
-    out += "    case ImagePixelFormat::BGR10Packed:\n";
-    out += "    case ImagePixelFormat::BGR12Packed:\n";
-    out += "    case ImagePixelFormat::BGR14Packed:\n";
-    out += "        return 3;\n";
-    out += "    case ImagePixelFormat::RGBA32:\n";
-    out += "    case ImagePixelFormat::RGBA10Packed:\n";
-    out += "    case ImagePixelFormat::RGBA12Packed:\n";
-    out += "    case ImagePixelFormat::RGBA14Packed:\n";
-    out += "    case ImagePixelFormat::RGBA64:\n";
-    out += "    case ImagePixelFormat::BGRA32:\n";
-    out += "    case ImagePixelFormat::BGRA10Packed:\n";
-    out += "    case ImagePixelFormat::BGRA12Packed:\n";
-    out += "    case ImagePixelFormat::BGRA14Packed:\n";
-    out += "    case ImagePixelFormat::BGRA64:\n";
-    out += "    case ImagePixelFormat::RGBX32:\n";
-    out += "    case ImagePixelFormat::RGBX10Packed:\n";
-    out += "    case ImagePixelFormat::RGBX12Packed:\n";
-    out += "    case ImagePixelFormat::RGBX14Packed:\n";
-    out += "    case ImagePixelFormat::RGBX64:\n";
-    out += "        return 4;\n";
-    out += "    default:\n";
-    out += "        return 1;\n";
-    out += "    }\n";
-    out += "}\n\n";
-    out += R"GEN(enum class _dynamicFilterStorageOrigin : std::uint8_t { Empty = 0, BorrowedInput, ExternalBorrow, Owned };
+enum class _dynamicFilterStorageOrigin : std::uint8_t { Empty = 0, BorrowedInput, ExternalBorrow, Owned };
 
 template <typename T>
 static std::shared_ptr<T[]> _dynamicFilterAllocUninitialized(std::size_t count) {
@@ -171,8 +165,7 @@ static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixel
 }
 
 class Image {
-)GEN";
-    out += R"GEN(public:
+public:
     Image() = default;
     Image(const unsigned char* data, int width, int height, int channels, int step,
           ImagePixelFormat pixelFormat = ImagePixelFormat::Unknown,
@@ -300,8 +293,7 @@ class Image {
         return _dynamicFilterBorrowedRowExtent(_width, _channels, _step, _pixelFormat, _bitsPerPixel) < static_cast<std::size_t>(_step);
     }
 
-)GEN";
-    out += R"GEN(    const unsigned char* data() const {
+    const unsigned char* data() const {
         _dynamicFilterRequireValidBorrow();
         return _data;
     }
@@ -413,8 +405,7 @@ class Image {
         }
         throw std::out_of_range("Unsupported image format or sample range");
     }
-)GEN";
-    out += R"GEN(    Image clone() const {
+    Image clone() const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return Image{};
         _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
@@ -523,8 +514,3 @@ private:
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
 };
-)GEN";
-    out += "\n";
-}
-
-} // namespace builder::script::codegen

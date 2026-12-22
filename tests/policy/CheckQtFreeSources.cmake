@@ -2,7 +2,7 @@
 set(dirs src/contracts src/engine/include src/engine/document src/engine/script src/engine/runtime)
 set(violations "")
 foreach(dir IN LISTS dirs)
-    file(GLOB_RECURSE files "${ROOT}/${dir}/*.hpp" "${ROOT}/${dir}/*.h" "${ROOT}/${dir}/*.cpp")
+    file(GLOB_RECURSE files "${ROOT}/${dir}/*.hpp" "${ROOT}/${dir}/*.h" "${ROOT}/${dir}/*.inc" "${ROOT}/${dir}/*.cpp")
     foreach(file IN LISTS files)
         file(STRINGS "${file}" lines REGEX "#[ \t]*include[ \t]*[<\"](Q[A-Za-z]|Qt[A-Za-z]*/)|Q_OBJECT|QT_BEGIN_NAMESPACE|PLAYGROUND_SRC_DIR")
         if(lines)

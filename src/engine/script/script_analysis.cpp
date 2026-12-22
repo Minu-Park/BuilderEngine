@@ -24,6 +24,9 @@ bool startsWith(std::string_view text, std::string_view prefix) {
 }
 
 bool isGeneratedCompletion(std::string_view completionText) {
+    if (completionText.find("DynamicFilterAbi::") != std::string_view::npos) {
+        return true;
+    }
     const std::string_view name = completionName(completionText);
     if (startsWith(name, "_dynamicFilter")
         || startsWith(name, "DynamicFilter")
@@ -46,6 +49,11 @@ bool isGeneratedCompletion(std::string_view completionText) {
         "releaseImageOutput",
         "retainImageOutput",
         "runDynamicFilterScript",
+        "RuntimeFrameView",
+        "RuntimeImageResourceView",
+        "RuntimeOutputDestinationView",
+        "RuntimePointCloudView",
+        "RuntimeRangeView",
         "storeImageLease",
         "retainInputImageOutput",
         "_bitsPerPixel",

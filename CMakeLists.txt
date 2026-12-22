@@ -87,6 +87,34 @@ if(MSVC)
     target_compile_options(builder_engine_document PRIVATE /utf-8)
 endif()
 
+# --- Script wrapper headers, embedded as string constants -------------------
+# In generated-source order; see src/engine/script/wrapper_codegen.hpp.
+set(BUILDER_ENGINE_WRAPPER_HEADERS
+    src/engine/script/wrapper/std_headers.hpp
+    src/engine/script/wrapper/log_callback.hpp
+    src/engine/include/builder/script/runtime_views.inc
+    src/engine/script/wrapper/frame_views.hpp
+    src/engine/script/wrapper/checkpoint.hpp
+    src/engine/script/wrapper/log_stream.hpp
+    src/engine/script/wrapper/borrow.hpp
+    src/engine/script/wrapper/image.hpp
+    src/engine/script/wrapper/geometry.hpp
+    src/engine/script/wrapper/frame.hpp
+    src/engine/script/wrapper/lifecycle_task.hpp
+    src/engine/script/wrapper/exports.hpp
+    src/engine/script/wrapper/lifecycle_entry_points.hpp)
+set(_be_wrapper_source ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}/wrapper_headers.cpp)
+string(REPLACE ";" "," _be_wrapper_files "${BUILDER_ENGINE_WRAPPER_HEADERS}")
+add_custom_command(OUTPUT ${_be_wrapper_source}
+    COMMAND ${CMAKE_COMMAND}
+        -DHEADERS=${_be_wrapper_files}
+        -DOUTPUT=${_be_wrapper_source}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedWrapperHeaders.cmake
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    DEPENDS ${BUILDER_ENGINE_WRAPPER_HEADERS} cmake/EmbedWrapperHeaders.cmake
+    COMMENT "Embedding the script wrapper headers"
+    VERBATIM)
+
 # --- Script language/build core: Qt-free (no Qt include path, no Qt link) ---
 add_library(builder_engine_script OBJECT
     src/engine/script/parameter_parser.cpp
@@ -97,9 +125,7 @@ add_library(builder_engine_script OBJECT
     src/engine/script/workspace.cpp
     src/engine/script/build_log.cpp
     src/engine/script/wrapper_codegen.cpp
-    src/engine/script/wrapper_image_codegen.cpp
-    src/engine/script/wrapper_geometry_codegen.cpp
-    src/engine/script/wrapper_frame_codegen.cpp)
+    ${_be_wrapper_source})
 target_include_directories(builder_engine_script PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/engine/include>
     $<BUILD_INTERFACE:${BUILDER_ENGINE_GENERATED_INCLUDE_DIR}>

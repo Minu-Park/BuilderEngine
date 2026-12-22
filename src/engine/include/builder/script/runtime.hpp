@@ -7,9 +7,9 @@
 // policy and stays out of this header; see `docs/architecture.md`.
 //
 // Ported from Playground `src/Script/Runtime/ScriptRuntime.{h,cpp}`;
-// QString became UTF-8 `std::string`. The ABI-facing view structs keep
-// the exact field order the generated wrapper declares; static_asserts
-// below pin the offsets that order depends on.
+// QString became UTF-8 `std::string`. The ABI-facing view structs live
+// in runtime_views.inc, which the generated wrapper embeds as well;
+// static_asserts below pin their layout.
 
 #include "builder/script/abi.hpp"
 #include "builder/script/output_destination.hpp"
@@ -176,54 +176,7 @@ enum class RuntimeLengthUnit : std::uint8_t
     Nanometer = 2
 };
 
-/**
- * @brief Borrowed, C-layout organized range view.
- * @note The generated wrapper uses this one layout for process input and frame output.
- *       The generated wrapper declares the same field order.
- */
-struct RuntimeRangeView
-{
-    std::int32_t width = 0;
-    std::int32_t height = 0;
-    const float* zValues = nullptr;
-    const unsigned char* validMask = nullptr;
-    const unsigned char* intensityMask = nullptr;
-    const unsigned char* confidenceMask = nullptr;
-    const float* intensity = nullptr;
-    const float* confidence = nullptr;
-    const float* xValues = nullptr;
-    const float* yValues = nullptr;
-    const unsigned char* rgb = nullptr;
-    std::int32_t lengthUnit = static_cast<std::int32_t>(RuntimeLengthUnit::Millimeter);
-    std::int32_t xyCoordinateMode = 0;
-    double xScale = 1.0;
-    double yScale = 1.0;
-    double zScale = 1.0;
-    double xOffset = 0.0;
-    double yOffset = 0.0;
-    double zOffset = 0.0;
-    const char* resourceId = nullptr;
-    const char* displayName = nullptr;
-    const char* groupId = nullptr;
-};
-
-/**
- * @brief Borrowed unorganized point geometry view.
- * @note The generated wrapper uses this one layout for process input and frame output.
- *       The generated wrapper declares the same field order.
- */
-struct RuntimePointCloudView
-{
-    const float* xyz = nullptr;
-    const unsigned char* rgb = nullptr;
-    std::int32_t pointCount = 0;
-    std::int32_t pointStep = static_cast<std::int32_t>(sizeof(float) * 3U);
-    std::int32_t rgbByteCount = 0;
-    std::int32_t coordinateUnit = 0;
-    const char* resourceId = nullptr;
-    const char* displayName = nullptr;
-    const char* groupId = nullptr;
-};
+#include "builder/script/runtime_views.inc"
 
 /** @brief Organized range payload emitted by a generated script. */
 struct RuntimeRange
@@ -288,19 +241,6 @@ struct RuntimeResourceDescriptor
     std::int32_t registration = 0;
 };
 
-/** @brief Fixed-layout borrowed image resource with exact sample metadata. */
-struct RuntimeImageResourceView
-{
-    const unsigned char* data = nullptr;
-    std::int32_t width = 0, height = 0, channels = 0, stride = 0, pixelFormat = 0, bitsPerPixel = 0, sourceFormat = 0;
-    std::int32_t bitAlignment = 0;
-    const char* id = nullptr;
-    const char* displayName = nullptr;
-    const char* groupId = nullptr;
-    const char* registeredResourceId = nullptr;
-    std::int32_t registration = 0;
-};
-
 /** @brief One owned output image and its stable identity. */
 struct RuntimeImageResource
 {
@@ -324,31 +264,6 @@ struct RuntimeFrame
             || (range && range->isValid())
             || (pointCloud && pointCloud->isValid());
     }
-};
-
-/** @brief Fixed-width C ABI view for one atomic frame callback. */
-struct RuntimeFrameView
-{
-    struct Image
-    {
-        const unsigned char* data = nullptr;
-        std::int32_t width = 0;
-        std::int32_t height = 0;
-        std::int32_t channels = 0;
-        std::int32_t stride = 0;
-        std::int32_t pixelFormat = 0;
-        std::int32_t bitsPerPixel = 0;
-        std::int32_t sourceFormat = 0;
-    } image;
-    /** Same layout as the process-input range view. */
-    using Range = RuntimeRangeView;
-    /** Same layout as the process-input point-cloud view. */
-    using PointCloud = RuntimePointCloudView;
-    Range range;
-    PointCloud pointCloud;
-    std::uint32_t presentMask = 0;
-    const RuntimeImageResourceView* images = nullptr;
-    std::int32_t imageCount = 0;
 };
 
 /**
@@ -482,28 +397,9 @@ struct RuntimeInput
     RuntimeImageViewBuffer images;
 };
 
-/**
- * @brief Bounded fixed-width destination descriptor carried across the C ABI.
- * @details `kind` is an OutputKind value. Anonymous destinations carry
- *          ordinal zero here (the invocation collector assigns the ordinal)
- *          and no name bytes. Named destinations carry bounded UTF-8 name
- *          bytes without a required NUL terminator; `nameByteCount` is the
- *          exact byte count and may be zero only for anonymous destinations.
- *          The generated wrapper declares this same field order.
- */
-struct RuntimeOutputDestinationView
-{
-    std::uint8_t kind = 0;
-    std::uint8_t reserved[3] = {};
-    std::uint32_t ordinal = 0;
-    const char* name = nullptr;
-    std::uint32_t nameByteCount = 0;
-};
-
-// Layout pins for the ABI-facing view structs. The generated wrapper
-// (wrapper_*codegen.cpp) declares the same field order and types, so a
-// wrong order or type here breaks these asserts instead of corrupting a
-// callback at runtime.
+// Layout pins for the ABI-facing view structs. The generated wrapper embeds
+// the same definitions, so both sides always agree within one build; these
+// asserts catch a change that would break libraries built by another version.
 static_assert(std::is_standard_layout_v<RuntimeRangeView>);
 static_assert(std::is_standard_layout_v<RuntimePointCloudView>);
 static_assert(std::is_standard_layout_v<RuntimeImageResourceView>);

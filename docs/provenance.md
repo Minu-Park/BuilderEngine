@@ -39,10 +39,10 @@ checked byte-for-byte by goldens generated from the original PG code
 | --- | --- | --- |
 | `src/engine/script/parameter_parser.cpp`, `Parameter` in `src/engine/include/builder/script/language.hpp` | `src/Script/Compile/ParameterParser.cpp` / `.h` | Ported to Qt-free C++; equivalence checked by goldens. Columns are UTF-8 bytes (PG used UTF-16). |
 | `src/engine/script/wrapper_codegen.cpp` | `src/Script/Compile/ScriptWrapperCodegen.cpp` (+ `generateUnifiedSource` in `DynamicProcessingCompiler`) | Ported to Qt-free C++; equivalence checked by goldens. |
-| `src/engine/script/wrapper_image_codegen.cpp` | `src/Script/Compile/ScriptWrapperImageCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
-| `src/engine/script/wrapper_geometry_codegen.cpp` | `src/Script/Compile/ScriptWrapperGeometryCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
-| `src/engine/script/wrapper_frame_codegen.cpp` | `src/Script/Compile/ScriptWrapperFrameCodegen.cpp` | Ported to Qt-free C++; equivalence checked by goldens. Emitted literals unchanged. |
-| `src/engine/script/wrapper_codegen.hpp` | `src/Script/Compile/ScriptWrapperCodegen.h` | Internal fragment declarations; `QTextStream` became `std::string`. |
+| `src/engine/script/wrapper/image.hpp` | `src/Script/Compile/ScriptWrapperImageCodegen.cpp` | The emitted literals, now a header embedded at build time; checked by goldens. |
+| `src/engine/script/wrapper/geometry.hpp` | `src/Script/Compile/ScriptWrapperGeometryCodegen.cpp` | The emitted literals, now a header embedded at build time; checked by goldens. |
+| `src/engine/script/wrapper/frame.hpp` | `src/Script/Compile/ScriptWrapperFrameCodegen.cpp` | The emitted literals, now a header embedded at build time; checked by goldens. |
+| `src/engine/script/wrapper_codegen.hpp` | `src/Script/Compile/ScriptWrapperCodegen.h` | Declares the embedded wrapper headers. |
 | `src/engine/script/build_log.cpp` | `src/Script/Compile/ScriptBuildLog.cpp` / `.h` | Ported to Qt-free C++ (hand-written location/severity scanning); equivalence checked by goldens. |
 | `src/engine/script/script_build.cpp` | `src/Script/Compile/DynamicProcessingCompiler.cpp` / `.h` (`prepareUnifiedBuild`, `configurationId`, capability detection) | Ported to Qt-free C++; hosts pass `ToolchainDefaults`/extra include dirs instead of PG build-time defines, and the registry is an argument instead of a singleton. `configurationId` is `environmentFingerprint` salted with the full build identity (originally ABI 7 and the capabilities; both replaced in the pre-integration cleanup). Equivalence checked by goldens. |
 | `src/engine/script/script_document.cpp` | `src/Script/Language/ScriptDocument.cpp` / `.h` | Ported to Qt-free C++; equivalence checked by goldens. |

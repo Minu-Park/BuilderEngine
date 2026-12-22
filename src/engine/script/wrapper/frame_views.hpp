@@ -1,0 +1,10 @@
+using DynamicFilterRangeView = DynamicFilterAbi::RuntimeRangeView;
+using DynamicFilterPointCloudView = DynamicFilterAbi::RuntimePointCloudView;
+using DynamicFilterImageResourceView = DynamicFilterAbi::RuntimeImageResourceView;
+using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
+using DynamicFilterOutputDestinationView = DynamicFilterAbi::RuntimeOutputDestinationView;
+static DynamicFilterOutputDestinationView _dynamicFilterAnonymousDestination() { return DynamicFilterOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U}; }
+static DynamicFilterOutputDestinationView _dynamicFilterNamedDestination(std::uint8_t kind, const char* name) { DynamicFilterOutputDestinationView view; view.kind=kind; view.ordinal=0; view.name=name; view.nameByteCount=name ? static_cast<std::uint32_t>(std::strlen(name)) : 0U; return view; }
+using DynamicFilterFrameOutputCallback = void (*)(const DynamicFilterOutputDestinationView*, const DynamicFilterFrameView*, std::uint64_t, void*);
+static DynamicFilterFrameOutputCallback _dynamicFilterFrameOutputCallback = nullptr;
+static void* _dynamicFilterFrameOutputUserData = nullptr;
