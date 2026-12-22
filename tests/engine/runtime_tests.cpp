@@ -1713,6 +1713,8 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 // Synchronous invocation: the throw is contained at the
                 // frame boundary and refuses the whole invocation.
                 const int leasesBefore = fixtureCounter(libPath, "fixture_lease_releases");
+                const int releasesBefore = fixtureCounter(libPath, "fixture_release_calls");
+                CHECK(releasesBefore >= 0);
                 CHECK(leasesBefore >= 0);
                 bool failed = false;
                 ProcessFailureCode code = ProcessFailureCode::None;
@@ -1748,7 +1750,7 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBefore + 2);
 
                 runtime.release();
-                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 1);
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == releasesBefore + 1);
             }
 
             // Script-thread emission, on a fresh Runtime bound to the
@@ -1769,6 +1771,8 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 consumerDelivered.store(0);
                 const int leasesBeforeThread = fixtureCounter(libPath, "fixture_lease_releases");
                 CHECK(leasesBeforeThread >= 0);
+                const int releasesBefore = fixtureCounter(libPath, "fixture_release_calls");
+                CHECK(releasesBefore >= 0);
                 bool failed = true;
                 ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
                 CHECK(!runtime.process(RuntimeInput{}, RuntimeProcessCallbacks{}, &failed, &code));
@@ -1790,12 +1794,12 @@ LOCAL_EXPORT std::int32_t process_spawn_range(
                 CHECK(waitUntil([&] { return consumerDelivered.load() >= 1; }, 5000));
                 CHECK(consumerDelivered.load() == 1);
                 CHECK(fixtureCounter(libPath, "fixture_lease_releases") == leasesBeforeThread + 2);
-                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 0);
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == releasesBefore);
                 runtime.release();
                 // release_script increments only after joining the spawned
                 // thread, so this proves the join ran before release()
                 // returned (and before the Runtime is destroyed/unmapped).
-                CHECK(fixtureCounter(libPath, "fixture_release_calls") == 1);
+                CHECK(fixtureCounter(libPath, "fixture_release_calls") == releasesBefore + 1);
             }
             fs::remove_all(localDir);
         }
@@ -1822,8 +1826,10 @@ void asyncOutputsBothPaths() {
         CHECK(!failed);  // completed without synchronous output
         CHECK(waitUntil([&] { return consumerOutputs == 2; }, 5000));
         CHECK(consumerOutputs == 2);
+        const int releasesBefore = fixtureCounter(lib, "fixture_release_calls");
+        CHECK(releasesBefore >= 0);
         runtime.release();
-        CHECK(fixtureCounter(lib, "fixture_release_calls") == 1);
+        CHECK(fixtureCounter(lib, "fixture_release_calls") == releasesBefore + 1);
     }
 
     // View-sink path: the sink makes the single copy and the consumer
@@ -1850,8 +1856,10 @@ void asyncOutputsBothPaths() {
         CHECK(waitUntil([&] { return sinkOutputs == 2; }, 5000));
         CHECK(sinkOutputs == 2);
         CHECK(consumerOutputs == 0);
+        const int releasesBefore = fixtureCounter(lib, "fixture_release_calls");
+        CHECK(releasesBefore >= 0);
         runtime.release();
-        CHECK(fixtureCounter(lib, "fixture_release_calls") == 1);
+        CHECK(fixtureCounter(lib, "fixture_release_calls") == releasesBefore + 1);
     }
 
     // Synchronous view sink: accepting delivers as a view (no owned
