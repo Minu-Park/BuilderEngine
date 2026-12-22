@@ -658,6 +658,172 @@ void toolPathsDoNotAssumeConsumerLayout(const char* argv0) {
     fs::remove_all(dir);
 }
 
+// The incomplete-toolchain decision, exercised on every platform through
+// windowsToolchainError(WindowsToolchain, ToolPaths) and through a
+// hand-assembled clang-cl BuildEnvironment. hasMsvc()/hasSdk() stat real
+// directories, so the fixtures create the directories they name.
+void clangClToolchainErrorDecision() {
+    const fs::path dir = makeTempDir("toolchain-error");
+    const fs::path msvcInclude = dir / "msvc-include";
+    const fs::path msvcLib = dir / "msvc-lib";
+    const fs::path sdkUcrtInclude = dir / "sdk-ucrt-include";
+    const fs::path sdkUmInclude = dir / "sdk-um-include";
+    const fs::path sdkSharedInclude = dir / "sdk-shared-include";
+    const fs::path sdkUcrtLib = dir / "sdk-ucrt-lib";
+    const fs::path sdkUmLib = dir / "sdk-um-lib";
+    for (const fs::path& path : {msvcInclude, msvcLib, sdkUcrtInclude, sdkUmInclude,
+                                 sdkSharedInclude, sdkUcrtLib, sdkUmLib}) {
+        fs::create_directories(path);
+    }
+
+    const auto makeSdkFields = [&](WindowsToolchain& toolchain) {
+        toolchain.sdkUcrtIncludeDir = utf8Path(sdkUcrtInclude);
+        toolchain.sdkUmIncludeDir = utf8Path(sdkUmInclude);
+        toolchain.sdkSharedIncludeDir = utf8Path(sdkSharedInclude);
+        toolchain.sdkUcrtLibDir = utf8Path(sdkUcrtLib);
+        toolchain.sdkUmLibDir = utf8Path(sdkUmLib);
+    };
+    const auto makeToolchain = [&](bool msvc, bool sdk) {
+        WindowsToolchain toolchain;
+        if (msvc) {
+            toolchain.msvcIncludeDir = utf8Path(msvcInclude);
+            toolchain.msvcLibDir = utf8Path(msvcLib);
+        }
+        if (sdk) {
+            makeSdkFields(toolchain);
+        }
+        return toolchain;
+    };
+
+    ToolPaths hinted;
+    hinted.toolchainInstallHint = "Install them from Help > Install Optional Features.";
+
+    // SDK only: exactly the MSVC component is named missing, with the hint.
+    const WindowsToolchain sdkOnly = makeToolchain(false, true);
+    CHECK(sdkOnly.hasSdk());
+    CHECK(!sdkOnly.hasMsvc());
+    CHECK(!sdkOnly.isComplete());
+    const std::string sdkOnlyError = windowsToolchainError(sdkOnly, hinted);
+    CHECK(contains(sdkOnlyError, "MSVC v143"));
+    CHECK(!contains(sdkOnlyError, "Windows SDK C++ headers and libraries"));
+    CHECK(endsWith(sdkOnlyError, hinted.toolchainInstallHint));
+    CHECK(!contains(sdkOnlyError, "visualstudio.microsoft.com"));
+
+    // MSVC only: exactly the Windows SDK is named missing.
+    const WindowsToolchain msvcOnly = makeToolchain(true, false);
+    CHECK(msvcOnly.hasMsvc());
+    CHECK(!msvcOnly.hasSdk());
+    CHECK(!msvcOnly.isComplete());
+    const std::string msvcOnlyError = windowsToolchainError(msvcOnly, hinted);
+    CHECK(contains(msvcOnlyError, "Windows SDK C++ headers and libraries"));
+    CHECK(!contains(msvcOnlyError, "MSVC v143"));
+    CHECK(endsWith(msvcOnlyError, hinted.toolchainInstallHint));
+
+    // Both missing: both components are named.
+    const std::string bothMissingError = windowsToolchainError(WindowsToolchain{}, hinted);
+    CHECK(contains(bothMissingError, "MSVC v143"));
+    CHECK(contains(bothMissingError, "Windows SDK C++ headers and libraries"));
+    CHECK(endsWith(bothMissingError, hinted.toolchainInstallHint));
+
+    // Complete (both include and lib directories present): no error.
+    const WindowsToolchain complete = makeToolchain(true, true);
+    CHECK(complete.hasMsvc());
+    CHECK(complete.hasSdk());
+    CHECK(complete.isComplete());
+    CHECK(windowsToolchainError(complete, hinted).empty());
+    CHECK(windowsToolchainError(complete, ToolPaths{}).empty());
+
+    // Completeness needs lib directories as well as include directories.
+    WindowsToolchain msvcNoLib = makeToolchain(false, true);
+    msvcNoLib.msvcIncludeDir = utf8Path(msvcInclude);
+    msvcNoLib.msvcLibDir = utf8Path(dir / "msvc-lib-missing");
+    CHECK(!msvcNoLib.hasMsvc());
+    CHECK(!msvcNoLib.isComplete());
+    const std::string msvcNoLibError = windowsToolchainError(msvcNoLib, hinted);
+    CHECK(contains(msvcNoLibError, "MSVC v143"));
+    CHECK(!contains(msvcNoLibError, "Windows SDK C++ headers and libraries"));
+
+    WindowsToolchain sdkNoLib = makeToolchain(true, false);
+    makeSdkFields(sdkNoLib);
+    sdkNoLib.sdkUmLibDir = utf8Path(dir / "sdk-um-lib-missing");
+    CHECK(!sdkNoLib.hasSdk());
+    CHECK(!sdkNoLib.isComplete());
+    const std::string sdkNoLibError = windowsToolchainError(sdkNoLib, hinted);
+    CHECK(contains(sdkNoLibError, "Windows SDK C++ headers and libraries"));
+    CHECK(!contains(sdkNoLibError, "MSVC v143"));
+
+    // Directories in the app-local SDK NuGet layout, once detection assigns
+    // them (step 3 of detectWindowsToolchain), count as a complete SDK.
+    const fs::path appLocalVersion = dir / "windows-sdk" / "10.0.26100.8249";
+    const fs::path appLocalInclude = appLocalVersion / "base" / "c" / "Include" / "10.0.26100.0";
+    const fs::path appLocalUcrtLib = appLocalVersion / "x64" / "c" / "ucrt" / "x64";
+    const fs::path appLocalUmLib = appLocalVersion / "x64" / "c" / "um" / "x64";
+    for (const fs::path& path : {appLocalInclude / "ucrt", appLocalInclude / "um",
+                                 appLocalInclude / "shared", appLocalUcrtLib, appLocalUmLib}) {
+        fs::create_directories(path);
+    }
+    WindowsToolchain appLocalSdk = makeToolchain(true, false);
+    appLocalSdk.sdkUcrtIncludeDir = utf8Path(appLocalInclude / "ucrt");
+    appLocalSdk.sdkUmIncludeDir = utf8Path(appLocalInclude / "um");
+    appLocalSdk.sdkSharedIncludeDir = utf8Path(appLocalInclude / "shared");
+    appLocalSdk.sdkUcrtLibDir = utf8Path(appLocalUcrtLib);
+    appLocalSdk.sdkUmLibDir = utf8Path(appLocalUmLib);
+    CHECK(appLocalSdk.hasSdk());
+    CHECK(appLocalSdk.isComplete());
+    CHECK(windowsToolchainError(appLocalSdk, hinted).empty());
+
+    // A detected clang-cl environment with toolchainError set reports exactly
+    // that text, even with a partial directory list and a broken library:
+    // the stored error wins over both, after the compiler path checks.
+    BuildEnvironment partial;
+    partial.compilerPath = "clang-cl.exe";
+    partial.compilerId = "Clang";
+    partial.sharedLibrarySuffix = ".dll";
+    partial.systemIncludeDirs = {utf8Path(sdkUcrtInclude)};
+
+    BuildEnvironment env = partial;
+    env.toolchainError = sdkOnlyError;
+    Library broken;
+    broken.id = "Broken";
+    broken.displayName = "Broken";
+    broken.includeDir = utf8Path(dir / "missing-include");
+    broken.libraries = {"missing"};
+    broken.available = true;
+    env.libraries = {broken};
+    CHECK(env.validationError() == sdkOnlyError);
+
+    BuildEnvironment noCompiler = env;
+    noCompiler.compilerPath.clear();
+    CHECK(noCompiler.validationError() == "Compiler path is empty.");
+
+    BuildEnvironment noIncludes = env;
+    noIncludes.systemIncludeDirs.clear();
+    noIncludes.libraries.clear();
+    CHECK(noIncludes.validationError() == sdkOnlyError);
+
+    // Empty toolchainError with include directories present: no toolchain
+    // error. Hand-assembled with no include directories either: the fixed
+    // generic fallback message.
+    BuildEnvironment handAssembled = partial;
+    CHECK(handAssembled.validationError().empty());
+    handAssembled.systemIncludeDirs.clear();
+    CHECK(handAssembled.validationError()
+          == "Windows SDK or MSVC toolchain not found. Install Visual Studio Build Tools.");
+
+    // toolchainError alone does not change compiler output, so it stays out
+    // of the fingerprint; gaining the missing directories does change it.
+    BuildEnvironment withError = partial;
+    withError.toolchainError = sdkOnlyError;
+    CHECK(environmentFingerprint(withError) == environmentFingerprint(partial));
+    BuildEnvironment repaired = partial;
+    repaired.systemIncludeDirs = complete.includeDirectories();
+    repaired.systemLibDirs = complete.libraryDirectories();
+    repaired.processEnvironment = complete.environment();
+    CHECK(!(environmentFingerprint(repaired) == environmentFingerprint(partial)));
+
+    fs::remove_all(dir);
+}
+
 void changeHandlerAndRevisionFireExactlyOnRealChanges() {
     const fs::path dir = makeTempDir("handler");
     const fs::path includeDir = dir / "include";
@@ -1075,6 +1241,7 @@ int main(int argc, char* argv[]) {
     buildArgumentsNormalizeDashL(argv0);
     compilePlanUsesCompilerSpecificStandardFlag(argv0);
     toolPathsDoNotAssumeConsumerLayout(argv0);
+    clangClToolchainErrorDecision();
     changeHandlerAndRevisionFireExactlyOnRealChanges();
     fingerprintIsStableAndSensitive();
     orderedLibrariesChangeHeaderSelectionAndBuildIdentity();

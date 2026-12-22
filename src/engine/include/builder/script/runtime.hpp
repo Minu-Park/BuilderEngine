@@ -691,7 +691,10 @@ private:
     void releaseCurrentLibrary();
     void releaseLifecycle();
     void dispatchAsyncOutput(RuntimeOutput&& output);
-    void dispatchLog(const std::string& message, bool isError);
+    // Never throws: a throwing host log callback (or a failed allocation
+    // here) must not unwind into the script or replace a refusal result.
+    void dispatchLog(std::string_view message, bool isError) noexcept;
+    void dispatchLog(std::string_view prefix, std::string_view detail, bool isError) noexcept;
 
     static void dispatchScriptLog(const char* message, int isError, void* userData);
     static void dispatchScriptFrame(
@@ -716,8 +719,6 @@ private:
     FrameViewSink _outputViewSink;
     ImageSnapshotFactory _imageSnapshotFactory;
     SampleStorageFactory _sampleStorageFactory;
-    std::atomic<std::uint64_t> _standaloneFrameSeq{0};
-
     mutable std::mutex _mutex;
     std::mutex _executionMutex;
     bool _lifecycleNeedsRelease = false;

@@ -7,10 +7,10 @@
 
 #include <string>
 
-namespace playground::script::codegen {
+namespace builder::script::codegen {
 
 void emitImageTypes(std::string& out);
 void emitGeometryTypes(std::string& out);
 void emitFrameAndOutputs(std::string& out);
 
-} // namespace playground::script::codegen
+} // namespace builder::script::codegen

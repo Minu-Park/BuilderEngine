@@ -35,9 +35,11 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -103,6 +105,76 @@ std::optional<std::string_view> byteLineView(std::string_view text, long long li
     return text.substr(found->start, found->end - found->start);
 }
 
+// Line starts of a text, computed once per response so per-token and
+// per-diagnostic mapping never rescans the text. `at` matches byteLineAt
+// exactly, including CRLF lines and positions past the end.
+struct LineIndex {
+    std::vector<std::size_t> starts;
+    std::size_t textSize = 0;
+
+    static LineIndex build(std::string_view text) {
+        LineIndex index;
+        index.textSize = text.size();
+        index.starts.push_back(0);
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            if (text[i] == '\n') index.starts.push_back(i + 1);
+        }
+        return index;
+    }
+
+    std::optional<ByteLine> at(long long line) const {
+        if (line < 0 || static_cast<std::size_t>(line) >= starts.size()) return std::nullopt;
+        const std::size_t index = static_cast<std::size_t>(line);
+        const std::size_t end = index + 1 < starts.size() ? starts[index + 1] - 1 : textSize;
+        return ByteLine{starts[index], end};
+    }
+
+    std::optional<std::string_view> view(std::string_view text, long long line) const {
+        const auto found = at(line);
+        if (!found) return std::nullopt;
+        return text.substr(found->start, found->end - found->start);
+    }
+};
+
+// First valid source-map entry per wrapper line (the order a linear scan
+// over the source map would find), plus the sorted wrapper lines for
+// nearest-predecessor lookups. Built once per response.
+struct WrapperLineIndex {
+    bool identity = true; // empty source map
+    std::unordered_map<int, SourceMapEntry> firstEntry;
+    std::unordered_map<int, int> firstSourceLine;
+    std::vector<int> sortedWrapperLines;
+
+    static WrapperLineIndex build(const AnalysisDocument& analysis) {
+        WrapperLineIndex index;
+        index.identity = analysis.sourceMap.empty();
+        if (index.identity) return index;
+        for (std::size_t i = 0; i < analysis.sourceMap.size(); ++i) {
+            const SourceMapEntry& entry = analysis.sourceMap[i];
+            if (!entry.isValid()) continue;
+            if (index.firstEntry.emplace(entry.wrapperLine, entry).second) {
+                index.firstSourceLine.emplace(entry.wrapperLine, static_cast<int>(i));
+            }
+        }
+        index.sortedWrapperLines.reserve(index.firstEntry.size());
+        for (const auto& pair : index.firstEntry) index.sortedWrapperLines.push_back(pair.first);
+        std::sort(index.sortedWrapperLines.begin(), index.sortedWrapperLines.end());
+        return index;
+    }
+
+    std::optional<SourceMapEntry> entryForWrapperLine(int wrapperLine, int* sourceLineOut) const {
+        if (identity) {
+            if (wrapperLine < 0) return std::nullopt;
+            if (sourceLineOut) *sourceLineOut = wrapperLine;
+            return SourceMapEntry{wrapperLine, 0, 0, -1};
+        }
+        const auto it = firstEntry.find(wrapperLine);
+        if (it == firstEntry.end()) return std::nullopt;
+        if (sourceLineOut) *sourceLineOut = firstSourceLine.at(wrapperLine);
+        return it->second;
+    }
+};
+
 // Effective entry for a source line: an empty source map is the identity.
 std::optional<SourceMapEntry> entryForSourceLine(const AnalysisDocument& analysis, long long sourceLine) {
     if (analysis.sourceMap.empty()) {
@@ -113,24 +185,6 @@ std::optional<SourceMapEntry> entryForSourceLine(const AnalysisDocument& analysi
     const SourceMapEntry& entry = analysis.sourceMap[static_cast<std::size_t>(sourceLine)];
     if (!entry.isValid()) return std::nullopt;
     return entry;
-}
-
-// First entry mapping a wrapper line (identity: the same-numbered line).
-std::optional<SourceMapEntry> entryForWrapperLine(const AnalysisDocument& analysis, int wrapperLine,
-                                                  int* sourceLineOut) {
-    if (analysis.sourceMap.empty()) {
-        if (wrapperLine < 0) return std::nullopt;
-        if (sourceLineOut) *sourceLineOut = wrapperLine;
-        return SourceMapEntry{wrapperLine, 0, 0, -1};
-    }
-    for (std::size_t i = 0; i < analysis.sourceMap.size(); ++i) {
-        const SourceMapEntry& entry = analysis.sourceMap[i];
-        if (entry.isValid() && entry.wrapperLine == wrapperLine) {
-            if (sourceLineOut) *sourceLineOut = static_cast<int>(i);
-            return entry;
-        }
-    }
-    return std::nullopt;
 }
 
 struct WrapperPosition {
@@ -178,15 +232,18 @@ bool sourceOffsetToWrapper(const std::string& source, const AnalysisDocument& an
 
 // Wrapper span (LSP units) -> source byte range, using the same entry and
 // UTF-8 byte columns. Both endpoints are converted independently so UTF-16
-// spans over non-ASCII text map exactly.
-bool wrapperSpanToSource(const std::string& source, const AnalysisDocument& analysis, bool useUtf8Encoding,
+// spans over non-ASCII text map exactly. The line indexes are built once per
+// response by the caller.
+bool wrapperSpanToSource(const AnalysisDocument& analysis, bool useUtf8Encoding,
+                         const LineIndex& sourceLines, const LineIndex& analysisLines,
+                         const WrapperLineIndex& wrapperIndex,
                          int wrapperLine, int wrapperCharacter, int length, std::size_t* startOut,
                          std::size_t* endOut) {
     if (!startOut || !endOut || wrapperLine < 0 || wrapperCharacter < 0 || length < 0) return false;
     const auto wrapperByteColumn = [&](long long character) -> std::optional<long long> {
         if (character < 0) return std::nullopt;
         if (useUtf8Encoding) return character;
-        const auto line = byteLineView(analysis.text, wrapperLine);
+        const auto line = analysisLines.view(analysis.text, wrapperLine);
         if (!line) return std::nullopt;
         return static_cast<long long>(utf16IndexToUtf8Byte(*line, static_cast<std::size_t>(character)));
     };
@@ -195,7 +252,7 @@ bool wrapperSpanToSource(const std::string& source, const AnalysisDocument& anal
     if (!startBytes || !endBytes) return false;
 
     int sourceLine = -1;
-    const auto entry = entryForWrapperLine(analysis, wrapperLine, &sourceLine);
+    const auto entry = wrapperIndex.entryForWrapperLine(wrapperLine, &sourceLine);
     if (!entry) return false;
     const long long sourceColumn = *startBytes - entry->wrapperColumnOffset;
     const long long sourceEndColumn = *endBytes - entry->wrapperColumnOffset;
@@ -204,7 +261,7 @@ bool wrapperSpanToSource(const std::string& source, const AnalysisDocument& anal
         && sourceEndColumn > static_cast<long long>(entry->sourceColumnStart) + entry->sourceColumnLength) {
         return false;
     }
-    const auto line = byteLineAt(source, sourceLine);
+    const auto line = sourceLines.at(sourceLine);
     if (!line) return false;
     if (sourceEndColumn > static_cast<long long>(line->end - line->start)) return false;
     *startOut = line->start + static_cast<std::size_t>(sourceColumn);
@@ -216,11 +273,14 @@ bool wrapperSpanToSource(const std::string& source, const AnalysisDocument& anal
 // (clamp a short generated-boundary gap to the end of the nearest mapped
 // source line; a document with no mapped line at all is a whole-document
 // failure and maps to offset 0).
-bool wrapperPointToSource(const std::string& source, const AnalysisDocument& analysis, bool useUtf8Encoding,
+bool wrapperPointToSource(const AnalysisDocument& analysis, bool useUtf8Encoding,
+                          const LineIndex& sourceLines, const LineIndex& analysisLines,
+                          const WrapperLineIndex& wrapperIndex,
                           int wrapperLine, int wrapperCharacter, std::size_t* out) {
     std::size_t start = 0;
     std::size_t end = 0;
-    if (wrapperSpanToSource(source, analysis, useUtf8Encoding, wrapperLine, wrapperCharacter, 0, &start, &end)) {
+    if (wrapperSpanToSource(analysis, useUtf8Encoding, sourceLines, analysisLines, wrapperIndex,
+                            wrapperLine, wrapperCharacter, 0, &start, &end)) {
         *out = start;
         return true;
     }
@@ -229,27 +289,24 @@ bool wrapperPointToSource(const std::string& source, const AnalysisDocument& ana
     bool hasMappedLine = false;
     int nearestSourceLine = -1;
     int nearestWrapperLine = -1;
-    if (analysis.sourceMap.empty()) {
+    if (wrapperIndex.identity) {
         hasMappedLine = true;
-        const long long lastLine =
-            static_cast<long long>(std::count(source.begin(), source.end(), '\n'));
+        const long long lastLine = static_cast<long long>(sourceLines.starts.size()) - 1;
         nearestSourceLine = static_cast<int>(std::min<long long>(wrapperLine, lastLine));
         nearestWrapperLine = nearestSourceLine;
     } else {
-        for (std::size_t i = 0; i < analysis.sourceMap.size(); ++i) {
-            const SourceMapEntry& entry = analysis.sourceMap[i];
-            if (!entry.isValid()) continue;
-            hasMappedLine = true;
-            if (entry.wrapperLine <= wrapperLine && entry.wrapperLine > nearestWrapperLine) {
-                nearestWrapperLine = entry.wrapperLine;
-                nearestSourceLine = static_cast<int>(i);
-            }
+        hasMappedLine = !wrapperIndex.firstEntry.empty();
+        const std::vector<int>& sorted = wrapperIndex.sortedWrapperLines;
+        const auto it = std::upper_bound(sorted.begin(), sorted.end(), wrapperLine);
+        if (it != sorted.begin()) {
+            nearestWrapperLine = *std::prev(it);
+            nearestSourceLine = wrapperIndex.firstSourceLine.at(nearestWrapperLine);
         }
     }
 
     constexpr int maximumGeneratedBoundaryGap = 8;
     if (nearestSourceLine >= 0 && wrapperLine - nearestWrapperLine <= maximumGeneratedBoundaryGap) {
-        const auto line = byteLineAt(source, nearestSourceLine);
+        const auto line = sourceLines.at(nearestSourceLine);
         if (!line) return false;
         *out = line->end;
         return true;
@@ -765,6 +822,16 @@ struct State {
         post([callback, state, detail]() mutable { callback(state, detail); });
     }
 
+    // Enqueues a state callback while `mutex` is held, so callback order
+    // always equals the order in which transitions were decided under the
+    // lock. `post()` cannot be used there: it locks the same mutex.
+    void postStateChangedLocked(LanguageServiceState state, const std::string& detail) {
+        auto callback = options.onStateChanged;
+        if (!callback || dispatchExited) return;
+        queue.push_back([callback, state, detail]() mutable { callback(state, detail); });
+        dispatchCv.notify_one();
+    }
+
     void postAnalysisInvalidated(std::uint64_t revision) {
         auto callback = options.onAnalysisInvalidated;
         if (!callback) return;
@@ -813,6 +880,9 @@ struct State {
             snap.internalVersion = internalVersion;
             snap.useUtf8Encoding = useUtf8Encoding;
         }
+        const LineIndex sourceLines = LineIndex::build(snap.source);
+        const LineIndex analysisLines = LineIndex::build(snap.analysis.text);
+        const WrapperLineIndex wrapperIndex = WrapperLineIndex::build(snap.analysis);
         std::vector<contracts::Diagnostic> diagnostics;
         for (const QJsonValue& value : params.value(QStringLiteral("diagnostics")).toArray()) {
             const QJsonObject diag = value.toObject();
@@ -822,10 +892,12 @@ struct State {
             std::size_t scriptStart = 0;
             std::size_t scriptEnd = 0;
             const bool startMapped = wrapperPointToSource(
-                snap.source, snap.analysis, snap.useUtf8Encoding, start.value(QStringLiteral("line")).toInt(),
+                snap.analysis, snap.useUtf8Encoding, sourceLines, analysisLines, wrapperIndex,
+                start.value(QStringLiteral("line")).toInt(),
                 start.value(QStringLiteral("character")).toInt(), &scriptStart);
             const bool endMapped = wrapperPointToSource(
-                snap.source, snap.analysis, snap.useUtf8Encoding, end.value(QStringLiteral("line")).toInt(),
+                snap.analysis, snap.useUtf8Encoding, sourceLines, analysisLines, wrapperIndex,
+                end.value(QStringLiteral("line")).toInt(),
                 end.value(QStringLiteral("character")).toInt(), &scriptEnd);
             bool mappedStart = startMapped;
             bool mappedEnd = endMapped;
@@ -872,6 +944,13 @@ struct State {
     }
 
     void handleExit(ProcessStatus status, int exitCode) {
+        std::string detail = "clangd exited";
+        if (status == ProcessStatus::Crashed) {
+            detail += " (crashed";
+        } else {
+            detail += " (code " + std::to_string(exitCode);
+        }
+        detail += ")";
         std::optional<PendingCompletion> completionPending;
         std::optional<PendingSignature> signaturePending;
         std::optional<PendingHover> hoverPending;
@@ -880,6 +959,9 @@ struct State {
             std::lock_guard<std::mutex> lock(mutex);
             if (closing) return;
             serviceState = LanguageServiceState::Failed;
+            // Enqueue under the same critical section that decided the
+            // transition, so a Ready decided afterwards cannot overtake it.
+            postStateChangedLocked(LanguageServiceState::Failed, detail);
             completionPending = std::move(completion);
             completion.reset();
             signaturePending = std::move(signature);
@@ -893,14 +975,6 @@ struct State {
         deliverSignature(std::move(signaturePending), ResultStatus::Unavailable);
         deliverHover(std::move(hoverPending), ResultStatus::Unavailable, QString{});
         deliverSemantic(std::move(semanticPending), ResultStatus::Unavailable, std::vector<SemanticToken>{});
-        std::string detail = "clangd exited";
-        if (status == ProcessStatus::Crashed) {
-            detail += " (crashed";
-        } else {
-            detail += " (code " + std::to_string(exitCode);
-        }
-        detail += ")";
-        postStateChanged(LanguageServiceState::Failed, detail);
     }
 
     void deliverCompletion(std::optional<PendingCompletion> pending, ResultStatus status,
@@ -1051,6 +1125,9 @@ struct State {
         }
         const QJsonObject result = parseJsonValue(response.resultJson).toObject();
         const QJsonArray data = result.value(QStringLiteral("data")).toArray();
+        const LineIndex sourceLines = LineIndex::build(snap.source);
+        const LineIndex analysisLines = LineIndex::build(snap.analysis.text);
+        const WrapperLineIndex wrapperIndex = WrapperLineIndex::build(snap.analysis);
         std::vector<SemanticToken> tokens;
         long long currentLine = 0;
         long long currentStartChar = 0;
@@ -1067,7 +1144,8 @@ struct State {
             }
             std::size_t start = 0;
             std::size_t end = 0;
-            if (!wrapperSpanToSource(snap.source, snap.analysis, snap.useUtf8Encoding,
+            if (!wrapperSpanToSource(snap.analysis, snap.useUtf8Encoding, sourceLines, analysisLines,
+                                     wrapperIndex,
                                      static_cast<int>(currentLine), static_cast<int>(currentStartChar), length,
                                      &start, &end)) {
                 continue;
@@ -1338,11 +1416,23 @@ std::unique_ptr<LanguageService> LanguageService::start(Options options, std::st
         state->documentOpen = true;
     }
     sendDocumentSync(*session, state->sourceUri, true, 1, state->analysis.text);
+    bool alreadyFailed = false;
     {
+        // Decide and enqueue under one critical section: if the process
+        // already died during start, handleExit has moved the service to
+        // Failed and this start must fail instead of reporting Ready.
         std::lock_guard<std::mutex> lock(state->mutex);
-        state->serviceState = LanguageServiceState::Ready;
+        if (state->serviceState == LanguageServiceState::Failed || state->closing) {
+            alreadyFailed = true;
+        } else {
+            state->serviceState = LanguageServiceState::Ready;
+            state->postStateChangedLocked(LanguageServiceState::Ready, "");
+        }
     }
-    state->postStateChanged(LanguageServiceState::Ready, "");
+    if (alreadyFailed) {
+        cleanupFailedStart(state, session);
+        return fail("clangd exited during startup");
+    }
 
     auto impl = std::make_unique<Impl>();
     impl->state = state;

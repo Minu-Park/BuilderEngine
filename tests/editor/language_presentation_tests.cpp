@@ -13,6 +13,8 @@
 #include "builder/script/build.hpp"
 
 #include <QApplication>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QSignalSpy>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -26,8 +28,20 @@
 #include <QtTest>
 
 #include <atomic>
+#include <cstdio>
 #include <sstream>
 #include <thread>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <TlHelp32.h>
+#else
+#include <csignal>
+#include <unistd.h>
+#endif
 
 Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
 Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
@@ -45,6 +59,58 @@ builder::engine::LanguageService::Options makeOptions(const QString& scratchDir)
     options.documentBuilder = builder::script::analysisDocumentBuilder();
     options.completionFilter = builder::script::analysisCompletionFilter();
     return options;
+}
+
+// Kills this test process's own child processes whose executable name
+// contains `needle` (the clangd or fake server the client started). Other
+// suites run in parallel processes, so only direct children are touched.
+bool killChildrenMatching(const char* needle) {
+    bool killed = false;
+#if defined(_WIN32)
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (!snapshot || snapshot == INVALID_HANDLE_VALUE) return false;
+    const DWORD self = GetCurrentProcessId();
+    PROCESSENTRY32 entry{};
+    entry.dwSize = sizeof(entry);
+    if (Process32First(snapshot, &entry)) {
+        do {
+            if (entry.th32ParentProcessID != self) continue;
+            const QString exe = QString::fromWCharArray(entry.szExeFile);
+            if (!exe.contains(QString::fromLatin1(needle), Qt::CaseInsensitive)) continue;
+            HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, entry.th32ProcessID);
+            if (process) {
+                killed = TerminateProcess(process, 1) != FALSE || killed;
+                CloseHandle(process);
+            }
+        } while (Process32Next(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+#else
+    const std::string command =
+        "pgrep -P " + std::to_string(static_cast<long long>(getpid())) + " 2>/dev/null";
+    FILE* pipe = popen(command.c_str(), "r");
+    if (!pipe) return false;
+    std::vector<long long> pids;
+    char buffer[128];
+    while (std::fgets(buffer, sizeof(buffer), pipe)) {
+        try {
+            pids.push_back(std::stoll(buffer));
+        } catch (...) {
+        }
+    }
+    pclose(pipe);
+    for (const long long pid : pids) {
+        const std::string psCommand = "ps -o comm= -p " + std::to_string(pid) + " 2>/dev/null";
+        FILE* psPipe = popen(psCommand.c_str(), "r");
+        if (!psPipe) continue;
+        std::string comm;
+        while (std::fgets(buffer, sizeof(buffer), psPipe)) comm += buffer;
+        pclose(psPipe);
+        if (comm.find(needle) == std::string::npos) continue;
+        killed = (::kill(pid_t(pid), SIGKILL) == 0) || killed;
+    }
+#endif
+    return killed;
 }
 
 bool hasUnderlineFormat(QTextDocument* document, int blockNumber, int utf16Start, int utf16Length,
@@ -430,6 +496,302 @@ private slots:
         QCOMPARE(bridge->coreText(), source);
         Playground::UI::resetThemePalette();
         QTRY_COMPARE(shared_.palette->property("keyword").value<QColor>(), lightKeyword);
+    }
+
+    // A request made while the service is still starting is answered once it
+    // is up: reaching Ready must not re-sync an already queued document and
+    // thereby turn the answer stale.
+    void requestDuringStartIsAnswered() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        CodeDocumentBridge bridge;
+        const std::string source = "int broken = 1;\nshow(broken);\n";
+        bridge.loadText(QString::fromStdString(source));
+        auto* client = new LanguageClient(&bridge, makeOptions(scratch.path()), &bridge);
+        QSignalSpy hoverSpy(client, SIGNAL(hoverReady(QVariantMap)));
+        client->start();
+        QCOMPARE(client->stateName(), QStringLiteral("Starting"));
+        client->requestHover(source.find("broken"));
+        QTRY_COMPARE_WITH_TIMEOUT(hoverSpy.count(), 1, 20000);
+        QCOMPARE(hoverSpy.first().first().toMap().value(QStringLiteral("status")).toInt(), 0);
+    }
+
+    // Killing clangd after Ready restarts the service: the Failed state
+    // announces the scheduled restart, requests while down complete as
+    // Unavailable, and on the new Ready the current document resynchronizes
+    // so diagnostics and semantic tokens return without any edit. Results
+    // from the old service (its revision) are dropped afterwards.
+    void restartAfterClangdKill() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        LocalView local;
+        QVERIFY2(local.load(), "local Builder.Editor view failed to load");
+        CodeDocumentBridge* bridge = local.bridge;
+
+        auto* client = new LanguageClient(bridge, makeOptions(scratch.path()), bridge);
+        client->setRestartDelaysForTest({800, 800, 800});
+        bridge->setLanguageClient(client);
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+
+        const QString source = QStringLiteral("// 한국어 😀 주석\n")
+            + QStringLiteral("int broken = undefined_name;\n")
+            + QStringLiteral("int good = 1;\n")
+            + QStringLiteral("double doubled = std::clamp(good, 0, 2);\n")
+            + QStringLiteral("show(good);\n");
+        bridge->loadText(source);
+        QCoreApplication::processEvents();
+        const int undefinedPos = source.indexOf(QStringLiteral("undefined_name"));
+        const int clampPos = source.indexOf(QStringLiteral("clamp"));
+        QVERIFY(undefinedPos > 0);
+        QVERIFY(clampPos > 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!bridge->diagnosticAt(undefinedPos).isEmpty(), 20000);
+
+        // Capture the pre-kill service revision through a hover result.
+        const std::string sourceUtf8 = source.toStdString();
+        QSignalSpy hoverSpy(client, SIGNAL(hoverReady(QVariantMap)));
+        client->requestHover(sourceUtf8.find("broken"));
+        QTRY_VERIFY_WITH_TIMEOUT(hoverSpy.count() >= 1, 20000);
+        const auto oldRevision = hoverSpy.first().first().toMap().value(QStringLiteral("revision")).toULongLong();
+        QVERIFY(oldRevision > 0);
+
+        QVERIFY2(killChildrenMatching("clangd"), "no clangd child process to kill");
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Failed"), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(client->stateDetail().contains(QStringLiteral("restart scheduled")), 20000);
+
+        // While down, a completion request completes once as Unavailable.
+        QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
+        client->requestCompletion(sourceUtf8.find("show(") + 5, "", true);
+        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, 20000);
+        QCOMPARE(completionSpy.first().first().toMap().value(QStringLiteral("status")).toInt(), 4);
+
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+        // The resync invalidates the old analysis first (tokens cleared),
+        // then the new service republishes. Waiting for the cleared state
+        // proves the returns below come from the new service, not leftovers.
+        QTRY_VERIFY_WITH_TIMEOUT(bridge->semanticTokens().isEmpty(), 20000);
+        // No edit happened in between: the resync on the new Ready brings
+        // diagnostics and semantic tokens back.
+        QTRY_VERIFY_WITH_TIMEOUT(!bridge->diagnosticAt(undefinedPos).isEmpty(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(
+            [&] {
+                for (const QVariant& tokenValue : bridge->semanticTokens()) {
+                    const QVariantMap token = tokenValue.toMap();
+                    if (token.value(QStringLiteral("start")).toInt() == clampPos
+                        && token.value(QStringLiteral("type")).toString() == QStringLiteral("function")) {
+                        return true;
+                    }
+                }
+                return false;
+            }(),
+            20000);
+
+        // A stale result from the old service is dropped: diagnostics,
+        // semantic tokens and request results for its revision never apply.
+        const int diagnosticCount = bridge->diagnosticCount();
+        const QVariantList tokensBefore = bridge->semanticTokens();
+        builder::contracts::Diagnostic bogus;
+        bogus.range = builder::contracts::ByteRange{0, 1};
+        bogus.severity = builder::contracts::Severity::Error;
+        bogus.message = "stale from old service";
+        bogus.source = "test";
+        client->deliverDiagnostics(oldRevision, {bogus});
+        QCOMPARE(bridge->diagnosticCount(), diagnosticCount);
+        builder::engine::SemanticToken bogusToken;
+        bogusToken.range = builder::contracts::ByteRange{0, 1};
+        bogusToken.type = "function";
+        client->deliverSemanticTokens(oldRevision, {bogusToken}, 0);
+        QTest::qWait(300);
+        QCOMPARE(bridge->semanticTokens(), tokensBefore);
+        QSignalSpy staleSpy(client, SIGNAL(completionReady(QVariantMap)));
+        builder::engine::Completion staleCompletion;
+        staleCompletion.status = builder::engine::ResultStatus::Ok;
+        staleCompletion.revision = oldRevision;
+        staleCompletion.offset = 0;
+        client->deliverCompletion(staleCompletion);
+        QCOMPARE(staleSpy.count(), 0);
+
+        delete local.view;
+        local.view = nullptr;
+    }
+
+    // Fake LSP server for the restart slots below: answers initialize, and
+    // in `die-after-didopen` mode exits right after the first document sync,
+    // so every service generation crashes after Ready. Mode and start count
+    // live in `fake-mode.txt` / `starts.txt` in the scratch (working) dir.
+    bool writeFakeEditorServer(const QString& path) {
+        const QString script = QStringLiteral(
+            "#!/usr/bin/env python3\n"
+            "import sys, json, os\n"
+            "def read_msg(f):\n"
+            "    n = None\n"
+            "    while True:\n"
+            "        line = f.readline()\n"
+            "        if not line:\n"
+            "            return None\n"
+            "        line = line.strip()\n"
+            "        if not line:\n"
+            "            if n is not None:\n"
+            "                break\n"
+            "            continue\n"
+            "        if line.lower().startswith(b'content-length:'):\n"
+            "            n = int(line.split(b':', 1)[1].strip())\n"
+            "    body = f.read(n) if n else b''\n"
+            "    return json.loads(body.decode('utf-8')) if body else {}\n"
+            "def send(o):\n"
+            "    b = json.dumps(o).encode('utf-8')\n"
+            "    sys.stdout.buffer.write(b'Content-Length: %d\\r\\n\\r\\n' % len(b) + b)\n"
+            "    sys.stdout.buffer.flush()\n"
+            "def note(s):\n"
+            "    try:\n"
+            "        with open('starts.txt', 'a', encoding='utf-8') as fh:\n"
+            "            fh.write(s + '\\n')\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "mode = ''\n"
+            "try:\n"
+            "    with open('fake-mode.txt', 'r', encoding='utf-8') as fh:\n"
+            "        mode = fh.read().strip()\n"
+            "except OSError:\n"
+            "    pass\n"
+            "note('start')\n"
+            "while True:\n"
+            "    msg = read_msg(sys.stdin.buffer)\n"
+            "    if msg is None:\n"
+            "        break\n"
+            "    method = msg.get('method', '')\n"
+            "    mid = msg.get('id')\n"
+            "    if method == 'initialize':\n"
+            "        send({'jsonrpc': '2.0', 'id': mid, 'result': {'capabilities': {'positionEncoding': 'utf-8'}}})\n"
+            "    elif method in ('textDocument/didOpen', 'textDocument/didChange'):\n"
+            "        note('didopen')\n"
+            "        if mode == 'die-after-didopen':\n"
+            "            doc = msg.get('params', {}).get('textDocument', {})\n"
+            "            send({'jsonrpc': '2.0', 'method': 'textDocument/publishDiagnostics', 'params': {'uri': doc.get('uri', ''), 'version': doc.get('version', 0), 'diagnostics': []}})\n"
+            "            sys.stdout.buffer.flush()\n"
+            "            os._exit(1)\n"
+            "    elif mid is not None:\n"
+            "        result = {'data': []} if method == 'textDocument/semanticTokens/full' else None\n"
+            "        send({'jsonrpc': '2.0', 'id': mid, 'result': result})\n");
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        file.write(script.toUtf8());
+        file.close();
+        return file.setPermissions(QFileDevice::ExeOwner | QFileDevice::ExeGroup | QFileDevice::ExeOther
+                                   | QFileDevice::ReadOwner | QFileDevice::ReadGroup | QFileDevice::ReadOther
+                                   | QFileDevice::WriteOwner);
+    }
+
+    int fakeStartCount(const QTemporaryDir& scratch) {
+        QFile file(QStringLiteral("%1/starts.txt").arg(scratch.path()));
+        if (!file.open(QIODevice::ReadOnly)) return 0;
+        int count = 0;
+        for (const QString& line : QString::fromUtf8(file.readAll()).split(u'\n')) {
+            if (line == QStringLiteral("start")) ++count;
+        }
+        return count;
+    }
+
+    // A service that reaches Ready and dies three restarts in a row stays
+    // Failed after the third attempt: exactly four server starts (initial
+    // plus three restarts), then no scheduled restart.
+    void restartAttemptLimitHolds() {
+#if defined(_WIN32)
+        QSKIP("fake LSP server needs a python3 script");
+#else
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        const QString scriptPath = QStringLiteral("%1/fake-lsp.py").arg(scratch.path());
+        QVERIFY(writeFakeEditorServer(scriptPath));
+        {
+            QFile mode(QStringLiteral("%1/fake-mode.txt").arg(scratch.path()));
+            QVERIFY(mode.open(QIODevice::WriteOnly));
+            QVERIFY(mode.write("die-after-didopen") > 0);
+        }
+
+        auto* bridge = new CodeDocumentBridge();
+        bridge->loadText(QStringLiteral("int broken = undefined_name;\n"));
+        builder::engine::LanguageService::Options options = makeOptions(scratch.path());
+        options.tools.languageServer = scriptPath.toStdString();
+        auto* client = new LanguageClient(bridge, options);
+        client->setRestartDelaysForTest({60, 60, 60});
+        bridge->setLanguageClient(client);
+        client->start();
+
+        QTRY_VERIFY_WITH_TIMEOUT(fakeStartCount(scratch) >= 4, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Failed"), 20000);
+        QVERIFY(!client->stateDetail().contains(QStringLiteral("restart scheduled")));
+        QTest::qWait(800);
+        QCOMPARE(fakeStartCount(scratch), 4);
+        QCOMPARE(client->stateName(), QStringLiteral("Failed"));
+        delete client;
+        delete bridge;
+#endif
+    }
+
+    // A start that never reaches Ready (clangd missing) is not retried.
+    void noRetryWhenClangdMissing() {
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        auto* bridge = new CodeDocumentBridge();
+        builder::engine::LanguageService::Options options = makeOptions(scratch.path());
+        options.tools.languageServer = QStringLiteral("%1/no-such-clangd").arg(scratch.path()).toStdString();
+        auto* client = new LanguageClient(bridge, options);
+        client->setRestartDelaysForTest({60, 60, 60});
+        bridge->setLanguageClient(client);
+        QStringList seenStates;
+        connect(client, &LanguageClient::stateChanged, this,
+                [&] { seenStates.append(client->stateName()); });
+        client->start();
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Failed"), 20000);
+        QVERIFY(client->stateDetail().contains(QStringLiteral("not found")));
+        QVERIFY(!client->stateDetail().contains(QStringLiteral("restart scheduled")));
+        QTest::qWait(600);
+        QCOMPARE(client->stateName(), QStringLiteral("Failed"));
+        QCOMPARE(seenStates, QStringList({QStringLiteral("Starting"), QStringLiteral("Failed")}));
+        delete client;
+        delete bridge;
+    }
+
+    // Destroying the client while a restart is pending cancels it: the
+    // deletion returns promptly, the service is torn down off the GUI
+    // thread, and no new server starts afterwards.
+    void destructionDuringPendingRestart() {
+#if defined(_WIN32)
+        QSKIP("fake LSP server needs a python3 script");
+#else
+        QTemporaryDir scratch;
+        QVERIFY(scratch.isValid());
+        const QString scriptPath = QStringLiteral("%1/fake-lsp.py").arg(scratch.path());
+        QVERIFY(writeFakeEditorServer(scriptPath));
+        {
+            QFile mode(QStringLiteral("%1/fake-mode.txt").arg(scratch.path()));
+            QVERIFY(mode.open(QIODevice::WriteOnly));
+            QVERIFY(mode.write("die-after-didopen") > 0);
+        }
+
+        auto* bridge = new CodeDocumentBridge();
+        bridge->loadText(QStringLiteral("int broken = undefined_name;\n"));
+        builder::engine::LanguageService::Options options = makeOptions(scratch.path());
+        options.tools.languageServer = scriptPath.toStdString();
+        auto* client = new LanguageClient(bridge, options);
+        client->setRestartDelaysForTest({3000, 3000, 3000});
+        bridge->setLanguageClient(client);
+        const int stoppedBefore = LanguageClient::stoppedServiceCount();
+        client->start();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            client->stateDetail().contains(QStringLiteral("restart scheduled")), 20000);
+
+        QElapsedTimer deletionTimer;
+        deletionTimer.start();
+        delete client;
+        client = nullptr;
+        QVERIFY(deletionTimer.elapsed() < 2000);
+        QTRY_VERIFY_WITH_TIMEOUT(LanguageClient::stoppedServiceCount() > stoppedBefore, 20000);
+        QTest::qWait(3400); // past the would-be restart delay
+        QCOMPARE(fakeStartCount(scratch), 1);
+        delete bridge;
+#endif
     }
 
     void teardownWhileRequestsInFlight() {

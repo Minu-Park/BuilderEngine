@@ -1,18 +1,18 @@
-userScriptStartLine=1592
+userScriptStartLine=1647
 sourceMap=13
-26	0	0	-1
 27	0	0	-1
 28	0	0	-1
-1660	4	0	-1
-1661	4	0	-1
--1	-1	0	-1
 29	0	0	-1
-1664	4	0	-1
+1715	4	0	-1
+1716	4	0	-1
 -1	-1	0	-1
-1671	12	0	-1
-1672	12	0	-1
-1673	12	0	-1
-1674	12	0	-1
+30	0	0	-1
+1719	4	0	-1
+-1	-1	0	-1
+1726	12	0	-1
+1727	12	0	-1
+1728	12	0	-1
+1729	12	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -25,6 +25,7 @@ sourceMap=13
 #include <exception>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <numeric>
@@ -54,19 +55,34 @@ sourceMap=13
 using DynamicFilterLogCallback = void (*)(const char*, int, void*);
 static DynamicFilterLogCallback _dynamicFilterLogCallback = nullptr;
 static void* _dynamicFilterLogUserData = nullptr;
+static std::mutex _dynamicFilterLogCallbackMutex;
+static void _dynamicFilterSetLogCallback(DynamicFilterLogCallback callback, void* userData) {
+    std::lock_guard<std::mutex> lock(_dynamicFilterLogCallbackMutex);
+    _dynamicFilterLogCallback = callback;
+    _dynamicFilterLogUserData = userData;
+}
+static std::pair<DynamicFilterLogCallback, void*> _dynamicFilterCurrentLogCallback() {
+    std::lock_guard<std::mutex> lock(_dynamicFilterLogCallbackMutex);
+    return {_dynamicFilterLogCallback, _dynamicFilterLogUserData};
+}
 
 // Generated entry points return a status; no C++ exception crosses the C ABI.
 constexpr std::int32_t _dynamicFilterStatusOk = 0;
 constexpr std::int32_t _dynamicFilterStatusFailed = 1;
 static void _dynamicFilterReportException(const char* stage, const char* detail) noexcept {
-    if (!_dynamicFilterLogCallback) return;
     try {
+        const auto current = _dynamicFilterCurrentLogCallback();
+        if (!current.first) return;
         std::string message(stage);
         message += " exception";
         if (detail && detail[0] != '\0') { message += ": "; message += detail; }
-        _dynamicFilterLogCallback(message.c_str(), 1, _dynamicFilterLogUserData);
+        current.first(message.c_str(), 1, current.second);
     } catch (...) {
-        _dynamicFilterLogCallback(stage, 1, _dynamicFilterLogUserData);
+        try {
+            const auto fallback = _dynamicFilterCurrentLogCallback();
+            if (fallback.first) fallback.first(stage, 1, fallback.second);
+        } catch (...) {
+        }
     }
 }
 
@@ -98,13 +114,14 @@ void checkpoint(const char* label = nullptr) {
     const double totalMs = std::chrono::duration<double, std::milli>(now - _dynamicFilterFrameStart).count();
     const double deltaMs = std::chrono::duration<double, std::milli>(now - _dynamicFilterLastCheckpoint).count();
     _dynamicFilterLastCheckpoint = now;
-    if (!_dynamicFilterLogCallback) return;
+    const auto current = _dynamicFilterCurrentLogCallback();
+    if (!current.first) return;
     std::ostringstream message;
     message << "[checkpoint]";
     if (label && label[0] != '\0') message << " " << label;
     message << ": total=" << totalMs << " ms, delta=" << deltaMs << " ms";
     const std::string text = message.str();
-    _dynamicFilterLogCallback(text.c_str(), 0, _dynamicFilterLogUserData);
+    current.first(text.c_str(), 0, current.second);
 }
 void checkpoint(const std::string& label) {
     checkpoint(label.c_str());
@@ -126,21 +143,59 @@ class DynamicFilterLogStream {
 public:
     explicit DynamicFilterLogStream(bool isError) : _isError(isError) {}
     template <typename T>
-    DynamicFilterLogStream& operator<<(const T& value) { _buffer << value; return *this; }
+    DynamicFilterLogStream& operator<<(const T& value) {
+        std::lock_guard<std::recursive_mutex> lock(_mutex);
+        _buffers[std::this_thread::get_id()] << value;
+        return *this;
+    }
     DynamicFilterLogStream& operator<<(DynamicFilterLogEndl) { flush(); return *this; }
     void flush() {
-        if (!_dynamicFilterLogCallback) { _buffer.str(""); _buffer.clear(); return; }
-        const std::string message = _buffer.str();
-        _buffer.str("");
-        _buffer.clear();
-        if (!message.empty()) _dynamicFilterLogCallback(message.c_str(), _isError ? 1 : 0, _dynamicFilterLogUserData);
+        std::string message;
+        {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            std::ostringstream& buffer = _buffers[std::this_thread::get_id()];
+            message = buffer.str();
+            buffer.str("");
+            buffer.clear();
+        }
+        if (message.empty()) return;
+        const auto current = _dynamicFilterCurrentLogCallback();
+        if (current.first) current.first(message.c_str(), _isError ? 1 : 0, current.second);
+    }
+    void flushAll() {
+        std::vector<std::string> messages;
+        {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            const std::thread::id self = std::this_thread::get_id();
+            for (auto it = _buffers.begin(); it != _buffers.end();) {
+                if (!it->second.str().empty()) messages.push_back(it->second.str());
+                if (it->first == self) {
+                    it->second.str("");
+                    it->second.clear();
+                    ++it;
+                } else {
+                    it = _buffers.erase(it);
+                }
+            }
+        }
+        if (messages.empty()) return;
+        const auto current = _dynamicFilterCurrentLogCallback();
+        if (!current.first) return;
+        for (const std::string& message : messages) {
+            current.first(message.c_str(), _isError ? 1 : 0, current.second);
+        }
     }
 private:
     bool _isError;
-    std::ostringstream _buffer;
+    std::recursive_mutex _mutex;
+    std::map<std::thread::id, std::ostringstream> _buffers;
 };
 static DynamicFilterLogStream _dynamicFilterCout(false);
 static DynamicFilterLogStream _dynamicFilterCerr(true);
+static void _dynamicFilterFlushLogs() noexcept {
+    try { _dynamicFilterCout.flushAll(); } catch (...) {}
+    try { _dynamicFilterCerr.flushAll(); } catch (...) {}
+}
 
 namespace std {
     inline DynamicFilterLogStream& _dynamicFilterCout = ::_dynamicFilterCout;
@@ -1670,13 +1725,13 @@ static const double* _dynamicFilterScriptParams = nullptr;
 static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
-#line 1593 "dynamic_filter.cpp"
+#line 1648 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [hoisted]   #  include   "my_header.hpp"
     // [hoisted] #include <string>
     
     // #include <not_a_directive.hpp> stays in place
-#line 1599 "dynamic_filter.cpp"
+#line 1654 "dynamic_filter.cpp"
     // [hoisted] #include <vector>
     int counter = 0;
     while (true) {
@@ -1684,7 +1739,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         if (_dynamicFilterScriptReleaseRequested) break;
         try {
         [&]() {
-#line 1602 "dynamic_filter.cpp"
+#line 1657 "dynamic_filter.cpp"
             
             auto img = get().image();
             show(img);
@@ -1703,8 +1758,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
 
 extern "C" {
 DYNAMIC_FILTER_EXPORT void set_script_log_callback(DynamicFilterLogCallback callback, void* userData) {
-    _dynamicFilterLogCallback = callback;
-    _dynamicFilterLogUserData = userData;
+    _dynamicFilterSetLogCallback(callback, userData);
 }
 
 DYNAMIC_FILTER_EXPORT void set_script_frame_output_callback(DynamicFilterFrameOutputCallback callback, void* userData) {
@@ -1729,6 +1783,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept {
         _dynamicFilterScriptTask = runDynamicFilterScript();
         _dynamicFilterScriptTask.resume();
         _dynamicFilterScriptInitialized = true;
+        _dynamicFilterFlushLogs();
         return _dynamicFilterStatusOk;
     } catch (const std::exception& exception) {
         _dynamicFilterReportException("Script @init", exception.what());
@@ -1737,6 +1792,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept {
     }
     _dynamicFilterScriptTask.reset();
     _dynamicFilterScriptInitialized = false;
+    _dynamicFilterFlushLogs();
     return _dynamicFilterStatusFailed;
 }
 
@@ -1755,6 +1811,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t release_script() noexcept {
     _dynamicFilterScriptTask.reset();
     _dynamicFilterScriptInitialized = false;
     _dynamicFilterScriptReleaseRequested = false;
+    _dynamicFilterFlushLogs();
     return status;
 }
 
@@ -1787,6 +1844,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     if (_dynamicFilterScriptInvocationFailed) status = _dynamicFilterStatusFailed;
     _dynamicFilterScriptParams = nullptr;
     _dynamicFilterScriptParamCount = 0;
+    _dynamicFilterFlushLogs();
     return status;
 }
 }

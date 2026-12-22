@@ -1,7 +1,9 @@
 #include "script/script_internal.hpp"
 
+#include "builder/engine/tokenizer.hpp"
 #include "builder/script/language.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
@@ -474,172 +476,594 @@ bool parseRangeValue(std::string_view text, double& value) {
     return std::isfinite(value);
 }
 
+// Builds the parameter for one line, or false when the line is not one
+// (unsupported bool/numeric-literal/int-range defaults included). This is
+// the single classification parseParameters and findParameterIssues share,
+// so a line can never be both a parameter and an issue.
+bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParameter) {
+    InteractiveMatch match;
+    if (!matchInteractiveLine(line, match)) {
+        return false;
+    }
+
+    std::string typeStr(match.type);
+    const std::string varName(match.varName);
+    std::string defStr(trimScriptWhitespace(match.defaultText));
+    const std::string minStr(match.minText);
+    const std::string maxStr(match.maxText);
+
+    Parameter p;
+    p.varName = varName;
+    p.displayName = varName;
+    p.sourceLine = lineIndex;
+    p.variableColumn = static_cast<int>(match.varNamePos);
+
+    // Determine bool type. Only the true/false/1/0 forms are bool
+    // parameters; any other default means the line is not a parameter.
+    if (typeStr == "bool") {
+        p.isBool = true;
+        p.minValue = 0.0;
+        p.maxValue = 1.0;
+        p.decimals = 0;
+        if (equalsCaseInsensitive(defStr, "true") || defStr == "1") {
+            p.defaultValue = 1.0;
+        } else if (equalsCaseInsensitive(defStr, "false") || defStr == "0") {
+            p.defaultValue = 0.0;
+        } else {
+            return false;
+        }
+    } else {
+        p.isBool = false;
+
+        // Only a numeric literal default makes the line a parameter;
+        // expressions, names and calls keep the line as ordinary code.
+        LiteralValue literal;
+        if (!parseNumericLiteral(defStr, literal)) {
+            return false;
+        }
+        // An int parameter is generated as static_cast<int>(default), so
+        // a literal whose truncated value does not fit in int would be
+        // an out-of-range conversion. Such a line is not a parameter
+        // and keeps its ordinary C++ meaning (0xFFFFFFFF is -1 there).
+        const double intMin = static_cast<double>(std::numeric_limits<int>::min());
+        const double intMax = static_cast<double>(std::numeric_limits<int>::max());
+        if (typeStr == "int") {
+            const double truncated = std::trunc(literal.value);
+            if (truncated < intMin || truncated > intMax) {
+                return false;
+            }
+        }
+        // An int gets the written value back modulo 2^32; other types keep
+        // the wrapped one, so such a line stays ordinary code.
+        if (typeStr != "int" && literal.negatesUnsigned) {
+            return false;
+        }
+        if (typeStr == "float"
+            && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
+            return false;
+        }
+        p.defaultValue = literal.value;
+        // The generated variable is a double, so round a float default here
+        // to start from the value the written declaration has.
+        if (typeStr == "float") {
+            p.defaultValue = static_cast<double>(static_cast<float>(literal.value));
+        }
+
+        // Set min/max. An explicit range whose values do not parse
+        // falls back to the same heuristic as having no range.
+        double rangeMin = 0.0;
+        double rangeMax = 0.0;
+        const bool hasRange = parseRangeValue(minStr, rangeMin)
+            && parseRangeValue(maxStr, rangeMax);
+        if (hasRange) {
+            p.minValue = rangeMin;
+            p.maxValue = rangeMax;
+        } else {
+            // Heuristics for default range when range is not specified
+            if (p.defaultValue < 0.0) {
+                p.minValue = p.defaultValue * 2.0;
+                p.maxValue = 0.0;
+            } else if (p.defaultValue > 0.0) {
+                p.minValue = 0.0;
+                p.maxValue = p.defaultValue * 2.0;
+            } else {
+                p.minValue = 0.0;
+                p.maxValue = 100.0;
+            }
+
+            if (p.minValue == p.maxValue) {
+                p.minValue = 0.0;
+                p.maxValue = 100.0;
+            }
+        }
+
+        // Swap if min and max are in the wrong order
+        if (p.minValue > p.maxValue) {
+            std::swap(p.minValue, p.maxValue);
+        }
+
+        // Expand range dynamically if defaultValue is outside [minValue, maxValue]
+        if (p.defaultValue < p.minValue) {
+            p.minValue = p.defaultValue;
+        } else if (p.defaultValue > p.maxValue) {
+            p.maxValue = p.defaultValue;
+        }
+
+        // An int slider always feeds static_cast<int>(...), so its
+        // bounds must stay inside the int range however they were
+        // derived (the default*2 heuristic included).
+        if (typeStr == "int") {
+            if (p.minValue < intMin) {
+                p.minValue = intMin;
+            }
+            if (p.minValue > intMax) {
+                p.minValue = intMax;
+            }
+            if (p.maxValue < intMin) {
+                p.maxValue = intMin;
+            }
+            if (p.maxValue > intMax) {
+                p.maxValue = intMax;
+            }
+        }
+
+        // Determine decimals
+        if (typeStr == "int") {
+            p.decimals = 0;
+        } else {
+            // For float/double, detect decimals from values or default to 2
+            int maxDecs = 2;
+            const auto checkDecimals = [&](std::string_view valStr) {
+                const int dotIdx = utf16IndexOfDot(valStr);
+                if (dotIdx >= 0) {
+                    const int digits = utf16Length(valStr) - dotIdx - 1;
+                    if (digits > maxDecs) {
+                        maxDecs = digits;
+                    }
+                }
+            };
+            if (hasRange) {
+                checkDecimals(minStr);
+                checkDecimals(maxStr);
+            }
+            checkDecimals(literal.core);
+            p.decimals = maxDecs;
+        }
+    }
+
+    outParameter = std::move(p);
+    return true;
+}
+
+// --- @interactive issue diagnosis -------------------------------------------
+// The document tokenizer supplies the block-comment/string-aware layout of
+// each line (which `//` starts a line comment, and whether any code precedes
+// it); the loose declaration reading below only explains a failed parameter.
+
+struct LineLayout {
+    bool hasMarker = false;
+    std::size_t commentStart = std::string_view::npos;
+    bool hasCodeBefore = false;
+};
+
+LineLayout analyzeLineLayout(std::string_view line,
+                             const std::vector<engine::TokenSpan>& spans) {
+    static constexpr std::string_view marker = "@interactive";
+    for (const engine::TokenSpan& span : spans) {
+        if (span.kind != engine::TokenKind::Comment || span.lengthBytes < 2
+            || line.substr(span.startByte, 2) != "//") {
+            continue;
+        }
+        LineLayout layout;
+        const std::size_t pos = skipScriptSpace(line, span.startByte + 2);
+        if (line.substr(pos, marker.size()).size() != marker.size()
+            || !equalsCaseInsensitive(line.substr(pos, marker.size()), marker)) {
+            return layout;  // the line comment is not an @interactive marker
+        }
+        layout.hasMarker = true;
+        layout.commentStart = span.startByte;
+        for (std::size_t i = 0; i < span.startByte;) {
+            bool inComment = false;
+            for (const engine::TokenSpan& other : spans) {
+                if (other.kind == engine::TokenKind::Comment && i >= other.startByte
+                    && i < other.startByte + other.lengthBytes) {
+                    inComment = true;
+                    break;
+                }
+            }
+            if (inComment) {
+                ++i;
+                continue;
+            }
+            std::size_t len = 0;
+            const std::uint32_t cp = detail::decodeUtf8At(line, i, &len);
+            if (len == 0) {
+                len = 1;
+            }
+            if (!detail::isScriptSpace(cp)) {
+                layout.hasCodeBefore = true;
+                break;
+            }
+            i += len;
+        }
+        return layout;
+    }
+    return {};
+}
+
+bool isWordByte(unsigned char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+        || c == '_' || c >= 0x80;
+}
+
+bool isIdentifierLike(std::string_view token) {
+    if (token.empty()) {
+        return false;
+    }
+    const auto first = static_cast<unsigned char>(token.front());
+    if (!isNameStart(static_cast<char>(first)) && first < 0x80) {
+        return false;
+    }
+    for (const char ch : token) {
+        if (!isWordByte(static_cast<unsigned char>(ch))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool isAsciiIdentifier(std::string_view token) {
+    if (token.empty() || !isNameStart(token.front())) {
+        return false;
+    }
+    for (const char ch : token) {
+        if (!isNameChar(ch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string strippedNameToken(std::string token) {
+    while (!token.empty() && (token.front() == '*' || token.front() == '&')) {
+        token.erase(token.begin());
+    }
+    while (!token.empty() && !isWordByte(static_cast<unsigned char>(token.back()))) {
+        token.pop_back();
+    }
+    return token;
+}
+
+std::vector<std::string> splitWords(std::string_view text) {
+    std::vector<std::string> words;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        std::size_t len = 0;
+        std::uint32_t cp = detail::decodeUtf8At(text, i, &len);
+        if (len == 0) {
+            len = 1;
+        }
+        if (detail::isScriptSpace(cp)) {
+            i += len;
+            continue;
+        }
+        const std::size_t begin = i;
+        while (i < text.size()) {
+            cp = detail::decodeUtf8At(text, i, &len);
+            if (len == 0) {
+                len = 1;
+            }
+            if (detail::isScriptSpace(cp)) {
+                break;
+            }
+            i += len;
+        }
+        words.emplace_back(text.substr(begin, i - begin));
+    }
+    return words;
+}
+
+std::string syntaxMessage(const std::string& name) {
+    if (!name.empty()) {
+        return "No slider for '" + name
+            + "': the declaration was not recognized; use 'type name = literal; // @interactive'.";
+    }
+    return "No slider: the declaration before @interactive was not recognized;"
+           " use 'type name = literal; // @interactive'.";
+}
+
+std::string diagnoseIssue(std::string_view line, const LineLayout& layout,
+                          const std::vector<engine::TokenSpan>& spans) {
+    std::string cleaned(line.substr(0, layout.commentStart));
+    for (const engine::TokenSpan& span : spans) {
+        if (span.kind != engine::TokenKind::Comment) {
+            continue;
+        }
+        for (std::size_t i = span.startByte;
+             i < std::min(span.startByte + span.lengthBytes, cleaned.size()); ++i) {
+            cleaned[i] = ' ';
+        }
+    }
+
+    const auto nameForMessage = [&cleaned]() {
+        const std::vector<std::string> words = splitWords(cleaned);
+        if (words.empty()) {
+            return std::string();
+        }
+        const std::string token = strippedNameToken(words.back());
+        return isIdentifierLike(token) ? token : std::string();
+    };
+
+    std::size_t eq = std::string_view::npos;
+    for (std::size_t i = 0; i < cleaned.size(); ++i) {
+        if (cleaned[i] != '=') {
+            continue;
+        }
+        if (i + 1 < cleaned.size() && cleaned[i + 1] == '=') {
+            continue;
+        }
+        if (i > 0 && (cleaned[i - 1] == '<' || cleaned[i - 1] == '>' || cleaned[i - 1] == '!'
+                      || cleaned[i - 1] == '=')) {
+            continue;
+        }
+        eq = i;
+        break;
+    }
+    if (eq == std::string_view::npos) {
+        return syntaxMessage(nameForMessage());
+    }
+
+    const std::vector<std::string> before = splitWords(std::string_view(cleaned).substr(0, eq));
+    if (before.empty()) {
+        return syntaxMessage(std::string());
+    }
+    const std::string& candidate = before.back();
+    const std::string stripped = strippedNameToken(candidate);
+
+    static constexpr std::string_view supportedTypes[] = {"int", "float", "double", "bool"};
+    std::string_view supported;
+    if (before.size() == 2) {
+        for (const std::string_view type : supportedTypes) {
+            if (equalsCaseInsensitive(before.front(), type)) {
+                supported = type;
+                break;
+            }
+        }
+    }
+    if (supported.empty()) {
+        if (before.size() == 1 || !isIdentifierLike(stripped)) {
+            return syntaxMessage(isIdentifierLike(stripped) ? stripped : std::string());
+        }
+        const auto typeish = [](const std::string& token) {
+            if (token.empty()) {
+                return false;
+            }
+            for (const char ch : token) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (!isWordByte(c) && ch != ':' && ch != '*' && ch != '&') {
+                    return false;
+                }
+            }
+            return true;
+        };
+        bool allTypeish = true;
+        for (std::size_t i = 0; i + 1 < before.size(); ++i) {
+            allTypeish = allTypeish && typeish(before[i]);
+        }
+        if (allTypeish) {
+            return "No slider for '" + stripped
+                + "': only plain int, float, double or bool declarations are supported;"
+                  " remove qualifiers such as const or change the type.";
+        }
+        return syntaxMessage(isIdentifierLike(stripped) ? stripped : std::string());
+    }
+
+    if (stripped != candidate) {
+        return syntaxMessage(isIdentifierLike(stripped) ? stripped : std::string());
+    }
+    if (!isAsciiIdentifier(candidate)) {
+        return "No slider for '" + candidate
+            + "': the variable name must use ASCII letters, digits and '_'.";
+    }
+    const std::string& name = candidate;
+    const std::string_view afterEq(cleaned.data() + eq + 1, cleaned.size() - eq - 1);
+    const std::size_t semi = afterEq.find(';');
+    if (semi == std::string_view::npos) {
+        return "No slider for '" + name + "': add ';' before the // @interactive comment.";
+    }
+    if (!trimScriptWhitespace(afterEq.substr(semi + 1)).empty()) {
+        return syntaxMessage(name);
+    }
+    const std::string defaultText(trimScriptWhitespace(afterEq.substr(0, semi)));
+    const auto literalMessage = [&name]() {
+        return "No slider for '" + name + "': the default must be a single literal value.";
+    };
+    if (supported == "bool") {
+        if (equalsCaseInsensitive(defaultText, "true") || equalsCaseInsensitive(defaultText, "false")
+            || defaultText == "1" || defaultText == "0") {
+            return syntaxMessage(name);  // a valid bool would have been a parameter
+        }
+        return literalMessage();
+    }
+    LiteralValue literal;
+    if (!parseNumericLiteral(defaultText, literal)) {
+        return literalMessage();
+    }
+    if (supported != "int" && literal.negatesUnsigned) {
+        return "No slider for '" + name
+            + "': negating an unsigned literal wraps around; write the value without an unsigned type.";
+    }
+    if (supported == "float"
+        && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
+        return "No slider for '" + name
+            + "': the value does not fit in float; keep it within the float range.";
+    }
+    if (supported == "int") {
+        const double intMin = static_cast<double>(std::numeric_limits<int>::min());
+        const double intMax = static_cast<double>(std::numeric_limits<int>::max());
+        const double truncated = std::trunc(literal.value);
+        if (truncated < intMin || truncated > intMax) {
+            return "No slider for '" + name
+                + "': the value does not fit in int; keep it within the int range.";
+        }
+    }
+    return syntaxMessage(name);
+}
+
+// How a source line relates to multi-line constructs. The document tokenizer
+// works line by line and knows no raw strings, so a `/*` inside one would
+// comment out everything after it.
+struct LineState {
+    enum class Start { Code, BlockComment, RawString };
+    Start start = Start::Code;
+    // Byte column of the `//` that opens a line comment in code, or npos.
+    std::size_t lineComment = std::string_view::npos;
+};
+
+bool isRawStringPrefix(std::string_view word) {
+    return word == "R" || word == "LR" || word == "uR" || word == "UR" || word == "u8R";
+}
+
+// One state per splitScriptLines line.
+std::vector<LineState> scanLineStates(const std::vector<std::string_view>& lines) {
+    std::vector<LineState> states(lines.size());
+    LineState::Start current = LineState::Start::Code;
+    std::string rawEnd;  // `)delimiter"` of the open raw string
+    for (std::size_t index = 0; index < lines.size(); ++index) {
+        const std::string_view line = lines[index];
+        states[index].start = current;
+        std::size_t i = 0;
+        while (i < line.size()) {
+            if (current != LineState::Start::Code) {
+                const std::string_view end =
+                    current == LineState::Start::RawString ? std::string_view(rawEnd) : "*/";
+                const std::size_t found = line.find(end, i);
+                if (found == std::string_view::npos) {
+                    break;
+                }
+                i = found + end.size();
+                current = LineState::Start::Code;
+                continue;
+            }
+            const char c = line[i];
+            if (c == '/' && line.substr(i, 2) == "//") {
+                states[index].lineComment = i;
+                break;
+            }
+            if (c == '/' && line.substr(i, 2) == "/*") {
+                current = LineState::Start::BlockComment;
+                i += 2;
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                ++i;
+                while (i < line.size() && line[i] != c) {
+                    i += line[i] == '\\' ? 2 : 1;
+                }
+                ++i;
+                continue;
+            }
+            if (isDigitChar(c)) {
+                // A quote inside a number is a digit separator.
+                while (i < line.size()
+                       && (isNameChar(line[i]) || line[i] == '.'
+                           || (line[i] == '\'' && i + 1 < line.size() && isNameChar(line[i + 1])))) {
+                    ++i;
+                }
+                continue;
+            }
+            if (isWordByte(static_cast<unsigned char>(c))) {
+                const std::size_t begin = i;
+                while (i < line.size() && isWordByte(static_cast<unsigned char>(line[i]))) {
+                    ++i;
+                }
+                if (i < line.size() && line[i] == '"' && isRawStringPrefix(line.substr(begin, i - begin))) {
+                    const std::size_t open = line.find('(', i + 1);
+                    const std::string_view delimiter = open == std::string_view::npos
+                        ? std::string_view()
+                        : line.substr(i + 1, open - i - 1);
+                    if (open != std::string_view::npos && delimiter.size() <= 16
+                        && delimiter.find_first_of(" )\\\t\"") == std::string_view::npos) {
+                        rawEnd = ")" + std::string(delimiter) + "\"";
+                        current = LineState::Start::RawString;
+                        i = open + 1;
+                    }
+                }
+                continue;
+            }
+            ++i;
+        }
+    }
+    return states;
+}
+
+struct Classification {
+    enum class Kind { None, ParameterKind, IssueKind };
+    Kind kind = Kind::None;
+    Parameter parameter;
+    std::string message;
+};
+
+Classification classifyLine(std::string_view line, int lineIndex, const LineState& state,
+                            const LineLayout& layout,
+                            const std::vector<engine::TokenSpan>& spans) {
+    Classification result;
+    // A declaration matches from the start of its line, so on a line that
+    // begins inside a block comment or raw string it is text, not code.
+    if (state.start == LineState::Start::Code && line.find('@') != std::string_view::npos
+        && tryBuildParameter(line, lineIndex, result.parameter)) {
+        result.kind = Classification::Kind::ParameterKind;
+        return result;
+    }
+    if (layout.hasMarker && layout.hasCodeBefore && layout.commentStart == state.lineComment) {
+        result.kind = Classification::Kind::IssueKind;
+        result.message = diagnoseIssue(line, layout, spans);
+    }
+    return result;
+}
+
+std::vector<Classification> classifySource(std::string_view source) {
+    const std::vector<std::string_view> lines = splitScriptLines(source);
+    std::vector<Classification> results(lines.size());
+    if (source.find('@') == std::string_view::npos) {
+        return results;
+    }
+    const engine::EditingDialect dialect;
+    std::vector<engine::TokenSpan> spans;
+    const std::vector<LineState> states = scanLineStates(lines);
+    for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex) {
+        const std::string_view line = lines[static_cast<std::size_t>(lineIndex)];
+        spans.clear();
+        const LineState& state = states[static_cast<std::size_t>(lineIndex)];
+        engine::tokenizeLineText(line, state.start == LineState::Start::BlockComment, dialect, spans);
+        results[static_cast<std::size_t>(lineIndex)] =
+            classifyLine(line, lineIndex, state, analyzeLineLayout(line, spans), spans);
+    }
+    return results;
+}
+
 } // namespace
 
 std::vector<Parameter> parseParameters(std::string_view source) {
-    if (source.find('@') == std::string_view::npos) {
-        return {};
-    }
-
-    const std::vector<std::string_view> lines = splitScriptLines(source);
-
     std::vector<Parameter> params;
-    for (int lineIndex = 0; lineIndex < static_cast<int>(lines.size()); ++lineIndex) {
-        const std::string_view line = lines[static_cast<std::size_t>(lineIndex)];
-        InteractiveMatch match;
-        if (line.find('@') == std::string_view::npos || !matchInteractiveLine(line, match)) {
-            continue;
+    for (Classification& classification : classifySource(source)) {
+        if (classification.kind == Classification::Kind::ParameterKind) {
+            params.push_back(std::move(classification.parameter));
         }
-
-        std::string typeStr(match.type);
-        const std::string varName(match.varName);
-        std::string defStr(trimScriptWhitespace(match.defaultText));
-        const std::string minStr(match.minText);
-        const std::string maxStr(match.maxText);
-
-        Parameter p;
-        p.varName = varName;
-        p.displayName = varName;
-        p.sourceLine = lineIndex;
-        p.variableColumn = static_cast<int>(match.varNamePos);
-
-        // Determine bool type. Only the true/false/1/0 forms are bool
-        // parameters; any other default means the line is not a parameter.
-        if (typeStr == "bool") {
-            p.isBool = true;
-            p.minValue = 0.0;
-            p.maxValue = 1.0;
-            p.decimals = 0;
-            if (equalsCaseInsensitive(defStr, "true") || defStr == "1") {
-                p.defaultValue = 1.0;
-            } else if (equalsCaseInsensitive(defStr, "false") || defStr == "0") {
-                p.defaultValue = 0.0;
-            } else {
-                continue;
-            }
-        } else {
-            p.isBool = false;
-
-            // Only a numeric literal default makes the line a parameter;
-            // expressions, names and calls keep the line as ordinary code.
-            LiteralValue literal;
-            if (!parseNumericLiteral(defStr, literal)) {
-                continue;
-            }
-            // An int parameter is generated as static_cast<int>(default), so
-            // a literal whose truncated value does not fit in int would be
-            // an out-of-range conversion. Such a line is not a parameter
-            // and keeps its ordinary C++ meaning (0xFFFFFFFF is -1 there).
-            const double intMin = static_cast<double>(std::numeric_limits<int>::min());
-            const double intMax = static_cast<double>(std::numeric_limits<int>::max());
-            if (typeStr == "int") {
-                const double truncated = std::trunc(literal.value);
-                if (truncated < intMin || truncated > intMax) {
-                    continue;
-                }
-            }
-            // An int gets the written value back modulo 2^32; other types keep
-            // the wrapped one, so such a line stays ordinary code.
-            if (typeStr != "int" && literal.negatesUnsigned) {
-                continue;
-            }
-            if (typeStr == "float"
-                && std::abs(literal.value) > static_cast<double>(std::numeric_limits<float>::max())) {
-                continue;
-            }
-            p.defaultValue = literal.value;
-            // The generated variable is a double, so round a float default here
-            // to start from the value the written declaration has.
-            if (typeStr == "float") {
-                p.defaultValue = static_cast<double>(static_cast<float>(literal.value));
-            }
-
-            // Set min/max. An explicit range whose values do not parse
-            // falls back to the same heuristic as having no range.
-            double rangeMin = 0.0;
-            double rangeMax = 0.0;
-            const bool hasRange = parseRangeValue(minStr, rangeMin)
-                && parseRangeValue(maxStr, rangeMax);
-            if (hasRange) {
-                p.minValue = rangeMin;
-                p.maxValue = rangeMax;
-            } else {
-                // Heuristics for default range when range is not specified
-                if (p.defaultValue < 0.0) {
-                    p.minValue = p.defaultValue * 2.0;
-                    p.maxValue = 0.0;
-                } else if (p.defaultValue > 0.0) {
-                    p.minValue = 0.0;
-                    p.maxValue = p.defaultValue * 2.0;
-                } else {
-                    p.minValue = 0.0;
-                    p.maxValue = 100.0;
-                }
-
-                if (p.minValue == p.maxValue) {
-                    p.minValue = 0.0;
-                    p.maxValue = 100.0;
-                }
-            }
-
-            // Swap if min and max are in the wrong order
-            if (p.minValue > p.maxValue) {
-                std::swap(p.minValue, p.maxValue);
-            }
-
-            // Expand range dynamically if defaultValue is outside [minValue, maxValue]
-            if (p.defaultValue < p.minValue) {
-                p.minValue = p.defaultValue;
-            } else if (p.defaultValue > p.maxValue) {
-                p.maxValue = p.defaultValue;
-            }
-
-            // An int slider always feeds static_cast<int>(...), so its
-            // bounds must stay inside the int range however they were
-            // derived (the default*2 heuristic included).
-            if (typeStr == "int") {
-                if (p.minValue < intMin) {
-                    p.minValue = intMin;
-                }
-                if (p.minValue > intMax) {
-                    p.minValue = intMax;
-                }
-                if (p.maxValue < intMin) {
-                    p.maxValue = intMin;
-                }
-                if (p.maxValue > intMax) {
-                    p.maxValue = intMax;
-                }
-            }
-
-            // Determine decimals
-            if (typeStr == "int") {
-                p.decimals = 0;
-            } else {
-                // For float/double, detect decimals from values or default to 2
-                int maxDecs = 2;
-                const auto checkDecimals = [&](std::string_view valStr) {
-                    const int dotIdx = utf16IndexOfDot(valStr);
-                    if (dotIdx >= 0) {
-                        const int digits = utf16Length(valStr) - dotIdx - 1;
-                        if (digits > maxDecs) {
-                            maxDecs = digits;
-                        }
-                    }
-                };
-                if (hasRange) {
-                    checkDecimals(minStr);
-                    checkDecimals(maxStr);
-                }
-                checkDecimals(literal.core);
-                p.decimals = maxDecs;
-            }
-        }
-
-        params.push_back(p);
     }
-
     return params;
+}
+
+std::vector<ParameterIssue> findParameterIssues(std::string_view source) {
+    std::vector<ParameterIssue> issues;
+    const std::vector<Classification> classifications = classifySource(source);
+    for (int lineIndex = 0; lineIndex < static_cast<int>(classifications.size()); ++lineIndex) {
+        const Classification& classification = classifications[static_cast<std::size_t>(lineIndex)];
+        if (classification.kind == Classification::Kind::IssueKind) {
+            issues.push_back(ParameterIssue{lineIndex, classification.message});
+        }
+    }
+    return issues;
 }
 
 } // namespace builder::script

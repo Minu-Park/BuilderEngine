@@ -85,6 +85,16 @@ version-suffix wildcard. A header-only entry (`libraries` empty) may leave
 `libraryDir` (and `runtimeDir` on Windows) empty; a configured directory
 must still exist. Registry changes are reported through
 `LibraryRegistry::setChangeHandler` and counted by `LibraryRegistry::revision()`.
+On Windows, detection records an incomplete clang-cl toolchain in
+`BuildEnvironment::toolchainError`, composed from the real `ToolPaths`
+(including any app-local `windowsSdk` and the `toolchainInstallHint`);
+`validationError()` returns it verbatim after the compiler-path checks and
+before library validation, without re-running detection. A hand-assembled
+clang-cl environment with no system include directories and no recorded
+error keeps the fixed generic message. `toolchainError` is not part of
+`environmentFingerprint`: an environment carrying it is never compiled, and
+installing the missing component changes the detected include and library
+directories, so the fingerprint changes with the repair.
 
 Threading: `LibraryRegistry` is not synchronized and belongs to one owner
 thread. Detection, validation and `compile()` may block (file system,
@@ -139,7 +149,10 @@ dispatcher thread, never on the caller's thread and never under a service
 lock; hosts marshal to their UI thread. Destruction first completes pending
 requests with `Unavailable`, then closes clangd and joins its threads; a
 clangd crash completes pending requests with `Unavailable` and moves the
-service to `Failed`. The service keeps no timers (the legacy 20 ms
+service to `Failed`. State transitions are decided and their callbacks
+enqueued under the same critical section, so callback order always equals
+state order; a process that dies during `start()` makes `start()` fail
+instead of reporting `Ready`. The service keeps no timers (the legacy 20 ms
 semantic-token timer and every debounce were dropped): debouncing is the
 editor's job, and `requestSemanticTokens` sends immediately.
 
@@ -254,6 +267,20 @@ Generated defaults round-trip exactly: the emitted text is the smallest
 double. With `@init`, the declarations are emitted before the preamble
 (everything before `@init`), so preamble code can use the parameters.
 
+An `@interactive` line with code before its `// @interactive` comment that
+does not become a parameter is reported instead of silently staying
+ordinary code: `findParameterIssues` (sharing the one classification with
+`parseParameters`, so a line is never both) names the reason — unsupported
+type or qualifier, a non-ASCII variable name, a non-literal default, an
+`int` value out of range, a missing `;`, or an unrecognized declaration —
+and `buildScript` turns each issue into a `Warning` diagnostic with source
+`"script"` over the whole script line plus one mapped-style log line, on
+succeeding and failing builds alike, bounded by `maxLogBytes` and without
+changing the build status. A line that is only a comment, lies inside a
+block comment, or carries the marker inside a string literal is not an
+issue, and a declaration inside a block comment or raw string is not a
+parameter. Both are tracked across lines.
+
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
 are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
@@ -326,7 +353,8 @@ and such a library is then rejected by older-major runtimes. This
 contract governs loading an already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
-  `initialize()` runs `@init`; a failure status or exception logs
+  `initialize()` runs `@init` once with the defaults written in the
+  script, unaffected by slider values; a failure status or exception logs
   through the log callback, returns false, and `isLoaded()` stays
   false until a later successful load/initialize.
 - `process` is one output transaction: borrowed input views
@@ -370,7 +398,17 @@ processing on the calling thread. They go to the output view sink when one is
 set (again a single copy, no owned intermediate), otherwise as owned
 `RuntimeOutput`s to the output consumer. Log callbacks receive UTF-8
 text and may arrive from script threads; hosts marshal to their UI
-thread. Optional factories change storage, never semantics: the image
+thread. The generated script's `cout`/`cerr` keep one buffer per thread
+behind a recursive mutex (never `thread_local`, so hot reload still
+unloads the library): `endl` flushes only the calling thread's buffer,
+so one line from one thread is one message, and the end-of-invocation
+flush drains every thread's buffer as its own message — text a joined
+worker wrote without `endl` is delivered there, other threads' entries
+are dropped, and the calling thread's entry (with its format flags,
+such as `std::hex`) persists. The callback pair behind the log streams,
+`checkpoint` and exception reporting is read and written together under
+a mutex, and the host callback runs after the text is taken out under
+the lock. Optional factories change storage, never semantics: the image
 snapshot factory copies callback images (releasing any image lease
 immediately), the sample storage factory supplies one-copy shared
 blocks for range/point-cloud arrays and a refused block rejects that
@@ -461,7 +499,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineBridgeTests` | Typing, deletion, paste, IME preedit and commit (Hangul, a surrogate pair, a combining mark), external edits, undo/redo, document switching, hanging indent and gutter mapping, narrow viewports |
 | `BuilderEngineWorkCounterTests` | Per-keystroke and per-command work at 1k and 10k lines, counted on editor-owned counters and the view's `QTextDocument`: blocks reported changed to the `TextEdit`, hanging-indent blocks recomputed, highlighted blocks, UTF-16 units forwarded, decoration lines examined (marker classification and occurrence scanning, per keystroke and per caret move), completion-assistance rows examined (none with the popup closed, the constant local catalog with the `'@'` popup open), resyncs and full reloads. Counts must match across sizes and stay within the touched or visible lines. Qt scene-graph glyph-node counts are logged only, because they depend on the font atlas and the render loop. No wall-clock or memory thresholds |
 | `BuilderEngineThemeAuthorityTests` | Two QML engines resolve the same `Ui.Theme` revision; a palette change reaches both editors; the toolbar icons resolve from the SDK |
-| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, and off-GUI-thread teardown with in-flight requests |
+| `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, member-access and directive keys, clangd-crash restart recovery (resync without an edit, old-service results dropped, attempt limit, no retry when clangd is missing, destruction during a pending restart), and off-GUI-thread teardown with in-flight requests |
 | `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (diagnostic, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
 | `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
@@ -494,11 +532,12 @@ signals (`completionReady`, `signatureHelpReady`, `hoverReady` as
 variant maps); the bridge re-emits them for the QML presentation
 described under [Completion, signature help and hover](#completion-signature-help-and-hover).
 
-Threading: a dedicated worker thread owns the service — `start()` (which
-blocks on clangd `initialize`), every `setDocument` (so the document
-builder never runs on the GUI thread), every request and the destructor
-run there. The GUI thread never blocks on clangd. Service callbacks
-arrive on the service's internal thread and are marshaled with
+Threading: a dedicated worker thread per service generation owns the
+service — `start()` (which blocks on clangd `initialize`), every
+`setDocument` (so the document builder never runs on the GUI thread),
+every request and the destructor run there. The GUI thread never blocks
+on clangd. Service callbacks arrive on the service's internal thread and
+are marshaled with
 `QMetaObject::invokeMethod(<client context>, ..., Qt::QueuedConnection)`,
 so nothing is delivered after the client is destroyed. The client
 destructor signals the worker to destroy the service and detaches from
@@ -506,6 +545,23 @@ the thread, returning promptly; the service is destroyed on the worker
 thread. Every delivered result is dropped unless its service revision is
 the current mapped revision for the bridge's current document slot;
 byte ranges convert through the native document (`byteToUtf16`).
+
+Crash recovery: the client restarts the service itself when clangd dies
+after reaching Ready. The state stays `Failed` with a detail announcing
+the scheduled restart, then goes through `Starting` to `Ready`; at most
+3 consecutive attempts run, after about 1 s, 2 s and 4 s, and the counter
+resets once a service has stayed Ready for 60 s. A start that never
+reached Ready (clangd missing, `initialize` failure or timeout) stays
+`Failed` without retries; inside a restart sequence such a failure
+consumes one attempt. Each attempt uses a fresh Core and worker built
+from a fresh copy of the base options; the old generation is retired
+exactly like destruction (non-blocking, GUI thread never waits).
+Deliveries carry their source Core and are dropped when it is no longer
+current, service revisions stay monotonic across restarts, and on the
+new Ready the current document is resynchronized even if it did not
+change, so diagnostics and tokens return without an edit. Requests made
+while the service is down complete as `Unavailable`. Destroying the
+client cancels a pending restart.
 
 Presentation follows the legacy editor: a red wave underline over each
 diagnostic range (a `QSyntaxHighlighter` format, never a document edit,

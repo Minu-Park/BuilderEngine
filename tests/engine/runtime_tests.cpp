@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <thread>
@@ -1933,6 +1934,107 @@ void throwingBorrowedViewReleasesLease() {
     runtime.release();
 }
 
+void throwingLogCallbackContainedOnRefusal() {
+    if (!fixturesUsable("throwingLogCallbackContainedOnRefusal")) return;
+    const auto& lib = fixtureBuild().libPath;
+
+    // Synchronous refusal: the second (invalid) show() is refused inside
+    // process; the host log callback throws on that diagnostic. The throw
+    // is contained at dispatchLog: the refusal result is unchanged and
+    // nothing escapes process().
+    {
+        Runtime runtime;
+        std::atomic<int> logAttempts{0};
+        runtime.setLogCallback([&](const std::string&, bool isError) {
+            if (isError) {
+                ++logAttempts;
+                throw std::runtime_error("host logging failed");
+            }
+        });
+        CHECK(loadOk(runtime, lib, "process_invalid_output"));
+        CHECK(runtime.initialize());
+        int delivered = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+        bool failed = false;
+        ProcessFailureCode code = ProcessFailureCode::None;
+        bool escaped = false;
+        bool produced = false;
+        try {
+            produced = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+        } catch (...) {
+            escaped = true;
+        }
+        CHECK(!escaped && !produced);
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(delivered == 1);
+        CHECK(logAttempts.load() == 1);
+
+        // The runtime is undamaged: with a calm log callback the same
+        // refusal is reported cleanly again (the loaded library path stays
+        // owned by this runtime, so no reload is attempted here).
+        runtime.setLogCallback([](const std::string&, bool) {});
+        failed = false;
+        code = ProcessFailureCode::None;
+        delivered = 0;
+        escaped = false;
+        produced = true;
+        try {
+            produced = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+        } catch (...) {
+            escaped = true;
+        }
+        CHECK(!escaped && !produced);
+        CHECK(failed && code == ProcessFailureCode::OutputRefused);
+        CHECK(delivered == 1);
+        runtime.release();
+    }
+
+    // Script-thread refusal: a generated script shows an invalid image from
+    // a joined worker thread. The throwing log callback must not unwind
+    // through the thread (which would terminate the process); the valid
+    // show() afterwards still publishes.
+    {
+        fs::path dir;
+        const std::optional<std::string> generated = buildGenerated(
+            "runtime-throwing-log-thread",
+            "#include <thread>\n"
+            "std::thread worker([] { show(Image()); });\n"
+            "worker.join();\n"
+            "show(Image::create(1, 1, ImagePixelFormat::Mono8));\n",
+            &dir);
+        if (!generated) return;
+        Runtime runtime;
+        std::atomic<int> threadLogAttempts{0};
+        runtime.setLogCallback([&](const std::string&, bool isError) {
+            if (isError) {
+                ++threadLogAttempts;
+                throw std::runtime_error("host logging failed");
+            }
+        });
+        CHECK(loadOk(runtime, *generated, kProcessSymbolName));
+        CHECK(runtime.initialize());
+        int outputs = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++outputs; };
+        bool failed = true;
+        ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+        bool escaped = false;
+        bool produced = false;
+        try {
+            produced = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+        } catch (...) {
+            escaped = true;
+        }
+        CHECK(!escaped && produced);
+        CHECK(!failed && code == ProcessFailureCode::None);
+        CHECK(outputs == 1);
+        CHECK(threadLogAttempts.load() == 1);
+        runtime.release();
+        cleanupDir(dir);
+    }
+}
+
 void parameterSnapshotAndConcurrency() {
     if (!fixturesUsable("parameterSnapshotAndConcurrency")) return;
     const std::string& lib = fixtureBuild().libPath;
@@ -2745,6 +2847,118 @@ void generatedWrapperPayloadSafety() {
     cleanupDir(endlDir);
 }
 
+const char* kThreadedLogScript = R"SCRIPT(
+#include <thread>
+#include <vector>
+static int calls = 0;
+++calls;
+if (calls == 1) {
+    const auto worker = [](int t) {
+        for (int i = 0; i < 40; ++i) {
+            cout << "t" << t << ":" << i << endl;
+        }
+        cerr << "e" << t << endl;
+    };
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back(worker, t);
+    }
+    for (std::thread& thread : threads) {
+        thread.join();
+    }
+    std::thread tailWorker([] { cout << "worker-tail"; });
+    tailWorker.join();
+    cout << std::hex << 255 << endl;
+    cout << 16 << endl;
+    cout << "main-tail";
+} else {
+    cout << 255 << endl;
+}
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT";
+
+void generatedThreadedLogLines() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-threaded-log", kThreadedLogScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::mutex logMutex;
+    std::vector<std::string> logs;
+    std::vector<std::string> errorLogs;
+    runtime.setLogCallback([&](const std::string& message, bool isError) {
+        std::lock_guard<std::mutex> lock(logMutex);
+        (isError ? errorLogs : logs).push_back(message);
+    });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+    CHECK(runtime.initialize());
+
+    int outputs = 0;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++outputs; };
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    CHECK(outputs == 1);
+
+    std::vector<std::string> threaded;
+    std::vector<std::string> tails;
+    bool sawHex = false;
+    bool sawHexDigit = false;
+    {
+        std::lock_guard<std::mutex> lock(logMutex);
+        for (const std::string& message : logs) {
+            if (message.rfind("t", 0) == 0 && message.find(':') != std::string::npos) {
+                threaded.push_back(message);
+            } else if (message == "worker-tail" || message == "main-tail") {
+                tails.push_back(message);
+            } else if (message == "ff") {
+                sawHex = true;
+            } else if (message == "10") {
+                sawHexDigit = true;
+            } else {
+                std::fprintf(stderr, "unexpected log message: '%s'\n", message.c_str());
+                CHECK(false);
+            }
+        }
+    }
+    // Every thread line arrives whole: the received set equals the written
+    // set exactly, with no merged or split fragments.
+    std::vector<std::string> expected;
+    for (int t = 0; t < 4; ++t) {
+        for (int i = 0; i < 40; ++i) {
+            expected.push_back("t" + std::to_string(t) + ":" + std::to_string(i));
+        }
+    }
+    std::sort(threaded.begin(), threaded.end());
+    std::sort(expected.begin(), expected.end());
+    CHECK(threaded == expected);
+    {
+        std::lock_guard<std::mutex> lock(logMutex);
+        std::vector<std::string> errors = errorLogs;
+        std::sort(errors.begin(), errors.end());
+        CHECK(errors == std::vector<std::string>({"e0", "e1", "e2", "e3"}));
+    }
+    // Text written without endl by a joined worker (and by the calling
+    // thread) arrives at the end, each as its own message.
+    std::sort(tails.begin(), tails.end());
+    CHECK(tails == std::vector<std::string>({"main-tail", "worker-tail"}));
+    // std::hex was set on the calling thread and persists within the call.
+    CHECK(sawHex);
+    CHECK(sawHexDigit);
+
+    // ... and across invocations on the same calling thread.
+    {
+        std::lock_guard<std::mutex> lock(logMutex);
+        logs.clear();
+    }
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    {
+        std::lock_guard<std::mutex> lock(logMutex);
+        CHECK(logs.size() == 1U && logs[0] == "ff");
+    }
+    runtime.release();
+    cleanupDir(dir);
+}
+
 const char* kInitFailureScript = R"SCRIPT(
 #include <stdexcept>
 @init
@@ -2889,6 +3103,7 @@ int main() {
     sampleStorageFactoryCases();
     asyncOutputsBothPaths();
     throwingBorrowedViewReleasesLease();
+    throwingLogCallbackContainedOnRefusal();
     parameterSnapshotAndConcurrency();
     nestedOutputScopeRestored();
     unicodePathAndDependency();
@@ -2898,6 +3113,7 @@ int main() {
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
     generatedLifecycleSurvivesException();
+    generatedThreadedLogLines();
     generatedLiteralDefaultsMatchCompiler();
 
     if (fixtureBuild().attempted) {

@@ -1490,9 +1490,8 @@ void nonParameterLinesStayLive() {
     CHECK(text.find("int mask = static_cast<int>((paramCount > 0) ? params[0] : 255);") != std::string::npos);
     CHECK(countOccurrences(text, "int mask =") == 2);
 
-    // A parameter-shaped line inside a block comment is still parsed as a
-    // parameter (the parser is line-based), its line stays inside the block
-    // comment, and the generated declaration stands as before.
+    // A parameter-shaped line inside a block comment is commented-out text:
+    // no parameter, no generated declaration, and the line is left as written.
     const std::string blockedScript =
         "/*\n"
         "int blocked = 3; // @interactive\n"
@@ -1500,10 +1499,10 @@ void nonParameterLinesStayLive() {
         "auto img = get().image();\n"
         "if (img.isValid()) show(img);\n";
     const std::vector<Parameter> blockedParams = parseParameters(blockedScript);
-    CHECK(blockedParams.size() == 1);
+    CHECK(blockedParams.empty());
     const std::string blockedText = generateUnifiedSource(blockedScript, blockedParams).text;
-    CHECK(blockedText.find("// [interactive parameter] int blocked = 3; // @interactive") != std::string::npos);
-    CHECK(blockedText.find("int blocked = static_cast<int>((paramCount > 0) ? params[0] : 3);") != std::string::npos);
+    CHECK(blockedText.find("[interactive parameter]") == std::string::npos);
+    CHECK(countOccurrences(blockedText, "int blocked =") == 1);
 
     // A caller-supplied parameter with sourceLine == -1 still gets its
     // declaration, and no script line is commented out for it.
@@ -1631,6 +1630,251 @@ void compilesForInteractiveFixes() {
                    "if (img.isValid()) show(img);\n");
 }
 
+void parameterIssues() {
+    const auto issuesOn = [](std::string_view source, int line) {
+        std::vector<ParameterIssue> found;
+        for (const ParameterIssue& issue : findParameterIssues(source)) {
+            if (issue.sourceLine == line) {
+                found.push_back(issue);
+            }
+        }
+        return found;
+    };
+    const auto expectIssue = [&](std::string_view source, int line, const char* needle) {
+        const std::vector<ParameterIssue> found = issuesOn(source, line);
+        bool ok = false;
+        for (const ParameterIssue& issue : found) {
+            ok = ok || issue.message.find(needle) != std::string::npos;
+        }
+        if (!ok) {
+            std::fprintf(stderr, "missing issue on line %d containing '%s' in source: %.*s\n",
+                         line, needle, static_cast<int>(source.size()), source.data());
+            for (const ParameterIssue& issue : findParameterIssues(source)) {
+                std::fprintf(stderr, "  line %d: %s\n", issue.sourceLine, issue.message.c_str());
+            }
+        }
+        CHECK(ok);
+    };
+    const auto expectNoIssue = [&](std::string_view source, int line) {
+        CHECK(issuesOn(source, line).empty());
+    };
+
+    // One message per reason.
+    expectIssue("auto gain = 5; // @interactive\n", 0, "int, float, double or bool");
+    expectIssue("const int gain = 3; // @interactive\n", 0, "int, float, double or bool");
+    expectIssue("unsigned gain = 5; // @interactive\n", 0, "int, float, double or bool");
+    expectIssue("int gain = other + 1; // @interactive\n", 0, "single literal");
+    expectIssue("double gain = other; // @interactive\n", 0, "single literal");
+    expectIssue("double gain = compute(); // @interactive\n", 0, "single literal");
+    expectIssue("bool enabled = yes; // @interactive\n", 0, "single literal");
+    expectIssue("bool enabled = 2; // @interactive\n", 0, "single literal");
+    expectIssue("int caf\xC3\xA9 = 5; // @interactive\n", 0, "ASCII");
+    expectIssue("int 2cool = 5; // @interactive\n", 0, "ASCII");
+    expectIssue("int gain = 2147483648; // @interactive\n", 0, "does not fit in int");
+    expectIssue("int gain = 0xFFFFFFFF; // @interactive\n", 0, "does not fit in int");
+    expectIssue("float gain = 1e300; // @interactive\n", 0, "does not fit in float");
+    expectIssue("double gain = -5u; // @interactive\n", 0, "unsigned");
+    expectIssue("int gain = 5 // @interactive\n", 0, "add ';'");
+    expectIssue("int gain {5}; // @interactive\n", 0, "not recognized");
+    expectIssue("gain = 5; // @interactive\n", 0, "not recognized");
+    expectIssue("gain += 5; // @interactive\n", 0, "not recognized");
+    // The marker match is case-insensitive, range suffix included.
+    expectIssue("int gain = other; // @INTERACTIVE\n", 0, "single literal");
+    expectIssue("int gain = other; // @interactive-range(0, 10)\n", 0, "single literal");
+
+    // Valid parameters are never issues.
+    expectNoIssue("int gain = 5; // @interactive\n", 0);
+    expectNoIssue("INT gain = 5; // @Interactive\n", 0);
+    expectNoIssue("bool enabled = true; // @interactive\n", 0);
+    expectNoIssue("int big = 1'000; // @interactive\n", 0);
+    expectNoIssue("int gain = 2147483647; // @interactive\n", 0);
+    CHECK(parseParameters("int gain = 5; // @interactive\n").size() == 1U);
+    CHECK(findParameterIssues("int gain = 5; // @interactive\n").empty());
+
+    // Only a comment: commented-out declarations and prose are not issues.
+    expectNoIssue("// int gain = other; // @interactive\n", 0);
+    expectNoIssue("// @interactive makes a slider\n", 0);
+    expectNoIssue("int gain = 5; // see @interactive docs\n", 0);
+
+    // Inside block comments (single- and multi-line) the marker is text.
+    expectNoIssue("/* int gain = other; // @interactive */\n", 0);
+    expectNoIssue("/*\nint gain = other; // @interactive\n*/\n", 1);
+    // ... and a commented-out valid declaration is not a parameter either.
+    {
+        const std::string commented =
+            "/*\nint gain = 5; // @interactive\n*/\nint gain = 7; // @interactive\n";
+        const std::vector<Parameter> live = parseParameters(commented);
+        CHECK(live.size() == 1U);
+        CHECK(live.size() == 1U && live[0].sourceLine == 3 && live[0].defaultValue == 7.0);
+        CHECK(findParameterIssues(commented).empty());
+    }
+    CHECK(parseParameters("int a = 1; /* open\n*/\nint b = 2; // @interactive\n").size() == 1U);
+    CHECK(parseParameters("// /* not a block\nint b = 2; // @interactive\n").size() == 1U);
+    CHECK(parseParameters("auto s = \"/*\";\nint b = 2; // @interactive\n").size() == 1U);
+    expectIssue("/* note */ int gain = other; // @interactive\n", 0, "single literal");
+    expectNoIssue("/* note */ // @interactive\n", 0);
+
+    // Raw strings: a comment opener inside one is text, also across lines,
+    // and the code after it is live again.
+    const auto expectOnly = [&](const std::string& source, int line, std::size_t issues) {
+        const std::vector<Parameter> live = parseParameters(source);
+        CHECK(live.size() == 1U && live[0].sourceLine == line);
+        CHECK(findParameterIssues(source).size() == issues);
+    };
+    expectOnly("auto s = R\"(\n/* text\n)\";\ndouble gain = 1.0; // @interactive\n", 3, 0);
+    expectOnly("auto s = u8R\"x(a )\" /*\r\n)x\"; int k = 1;\r\nint b = 2; // @interactive\r\n", 2, 0);
+    expectOnly("auto s = R\"(/*)\";\nint b = 2; // @interactive\nint c = b; // @interactive\n", 1, 1);
+    expectOnly("auto s = R\"(\nint text = 5; // @interactive\nint t = b; // @interactive\n)\";\n"
+               "int b = 2; // @interactive\n", 4, 0);
+    expectOnly("auto s = R\"a(\" // @interactive)a\";\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("// R\"(\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("/* R\"( */\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("auto s = \"R\\\"(\";\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("int n = 1'000 + 0xF'F; auto c = '\"';\nint b = 2; // @interactive\n", 1, 0);
+    expectOnly("auto s = R\"(\n)\"; /*\nint a = 1; // @interactive\n*/\nint b = 2; // @interactive\n", 4, 0);
+
+    // The marker inside a string literal is not a line comment.
+    expectNoIssue("const char* label = \"// @interactive\";\n", 0);
+    expectNoIssue("const char* label = \"@interactive\"; // a note\n", 0);
+    expectIssue("int big = 1'000 + other; // @interactive\n", 0, "single literal");
+
+    // CRLF and CR line numbering follows the parameter parser.
+    const std::string crlf =
+        "int ok = 1; // @interactive\r\n"
+        "int bad = other; // @interactive\r\n"
+        "const int alsoBad = 3; // @interactive\r\n";
+    CHECK(findParameterIssues(crlf).size() == 2U);
+    expectIssue(crlf, 1, "single literal");
+    expectIssue(crlf, 2, "int, float, double or bool");
+    expectNoIssue(crlf, 0);
+    expectIssue("int bad = other; // @interactive\rint ok = 1; // @interactive\r", 0,
+                "single literal");
+
+    // Shared classification: no line is both a parameter and an issue.
+    const std::string mixed =
+        "int slider = 5; // @interactive\n"
+        "auto probe = 5; // @interactive\n"
+        "int literal = other; // @interactive\n"
+        "bool toggle = false; // @interactive\n";
+    const std::vector<Parameter> params = parseParameters(mixed);
+    const std::vector<ParameterIssue> mixedIssues = findParameterIssues(mixed);
+    CHECK(params.size() == 2U);
+    CHECK(mixedIssues.size() == 2U);
+    for (const Parameter& parameter : params) {
+        CHECK(issuesOn(mixed, parameter.sourceLine).empty());
+    }
+}
+
+void buildScriptParameterIssuesWarn() {
+    const ScriptEnvironment environment = detectedBuildEnvironment();
+    if (!buildEnvironmentUsable(environment, "parameter issues")) {
+        return;
+    }
+    const auto scriptDiagnostics = [](const contracts::BuildResult& result) {
+        std::vector<contracts::Diagnostic> found;
+        for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+            if (diagnostic.source == "script") {
+                found.push_back(diagnostic);
+            }
+        }
+        return found;
+    };
+
+    // A succeeding build: the const line stays live code (the build passes)
+    // but warns, over its whole line, without touching the valid slider.
+    {
+        const fs::path dir = unicodeTempDir("script-build-issues-ok");
+        ScriptBuildRequest request;
+        request.id = contracts::BuildId{60};
+        request.document = contracts::DocumentVersion{contracts::DocumentId{20}, 1};
+        request.source =
+            "int gain = 5; // @interactive\n"
+            "auto img = get().image();\n"
+            "const int frozen = 3; // @interactive\n"
+            "(void)frozen; (void)gain;\n"
+            "if (img.isValid()) show(img);\n";
+        request.scratchDir = utf8Path(dir / "build scratch");
+        request.timeout = std::chrono::milliseconds(300000);
+        const contracts::BuildResult result = buildScript(environment, request);
+        if (result.status != contracts::BuildStatus::Succeeded) {
+            dumpBuildResult("buildScriptParameterIssuesWarn(ok)", result, request.source);
+        }
+        CHECK(result.status == contracts::BuildStatus::Succeeded);
+        const std::vector<contracts::Diagnostic> warnings = scriptDiagnostics(result);
+        CHECK(warnings.size() == 1U);
+        if (warnings.size() == 1U) {
+            const std::size_t lineStart = request.source.find("const int frozen");
+            const std::size_t lineEnd = request.source.find('\n', lineStart);
+            CHECK(warnings[0].severity == contracts::Severity::Warning);
+            CHECK(warnings[0].document == request.document);
+            CHECK(warnings[0].range.start == lineStart && warnings[0].range.end == lineEnd);
+            CHECK(warnings[0].message.find("frozen") != std::string::npos);
+            CHECK(warnings[0].message.find("int, float, double or bool") != std::string::npos);
+        }
+        CHECK(result.logUtf8.find("dynamic_filter.cpp:3: warning: No slider for 'frozen'")
+              != std::string::npos);
+        CHECK(result.logUtf8.find("No slider for 'gain'") == std::string::npos);
+        fs::remove_all(dir);
+    }
+
+    // A failing build: the same warning alongside the compiler error.
+    {
+        const fs::path dir = unicodeTempDir("script-build-issues-failed");
+        ScriptBuildRequest request;
+        request.id = contracts::BuildId{61};
+        request.document = contracts::DocumentVersion{contracts::DocumentId{21}, 1};
+        request.source =
+            "auto probe = 5; // @interactive\n"
+            "auto bad = undefinedSymbolForIssues;\n"
+            "auto img = get().image();\n"
+            "if (img.isValid()) show(img);\n"
+            "(void)probe; (void)bad;\n";
+        request.scratchDir = utf8Path(dir / "build scratch");
+        request.timeout = std::chrono::milliseconds(300000);
+        const contracts::BuildResult result = buildScript(environment, request);
+        if (result.status != contracts::BuildStatus::Failed) {
+            dumpBuildResult("buildScriptParameterIssuesWarn(failed)", result, request.source);
+        }
+        CHECK(result.status == contracts::BuildStatus::Failed);
+        bool sawCompilerError = false;
+        for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+            sawCompilerError = sawCompilerError
+                || (diagnostic.source == "compiler" && diagnostic.severity == contracts::Severity::Error);
+        }
+        CHECK(sawCompilerError);
+        const std::vector<contracts::Diagnostic> warnings = scriptDiagnostics(result);
+        CHECK(warnings.size() == 1U);
+        if (warnings.size() == 1U) {
+            CHECK(warnings[0].range.start == 0U);
+            CHECK(warnings[0].message.find("probe") != std::string::npos);
+        }
+        CHECK(result.logUtf8.find("dynamic_filter.cpp:1: warning: No slider for 'probe'")
+              != std::string::npos);
+        fs::remove_all(dir);
+    }
+
+    // The log stays bounded by maxLogBytes; diagnostics and status do not move.
+    {
+        const fs::path dir = unicodeTempDir("script-build-issues-bounded");
+        ScriptBuildRequest request;
+        request.id = contracts::BuildId{62};
+        request.document = contracts::DocumentVersion{contracts::DocumentId{22}, 1};
+        request.source =
+            "auto probe = 5; // @interactive\n"
+            "auto img = get().image();\n"
+            "if (img.isValid()) show(img);\n";
+        request.scratchDir = utf8Path(dir / "build scratch");
+        request.timeout = std::chrono::milliseconds(300000);
+        request.maxLogBytes = 16;
+        const contracts::BuildResult result = buildScript(environment, request);
+        CHECK(result.status == contracts::BuildStatus::Succeeded);
+        CHECK(result.logUtf8.size() <= 16U);
+        CHECK(result.logTruncated);
+        CHECK(scriptDiagnostics(result).size() == 1U);
+        fs::remove_all(dir);
+    }
+}
+
 int main() {
     numbersIgnoreCLocale();
     generatedSourceGoldens();
@@ -1643,6 +1887,7 @@ int main() {
     configurationIds();
     generatedDefaultsRoundTrip();
     interactiveLiteralDefaults();
+    parameterIssues();
     nonParameterLinesStayLive();
     preambleParameterOrderAndMapping();
     realCompiles();
@@ -1651,6 +1896,7 @@ int main() {
     buildScriptPreservesLeadingConditionalIncludes();
     buildScriptFailedMapping();
     buildScriptWarningOnly();
+    buildScriptParameterIssuesWarn();
     buildScriptCancelledBeforePreparingScratch();
     buildScriptCancelled();
     buildScriptTimedOut();

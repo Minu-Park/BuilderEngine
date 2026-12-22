@@ -46,8 +46,21 @@ struct Parameter {
     int variableColumn = -1;  // UTF-8 byte column of varName
 };
 
-// Line breaks: CRLF, CR and LF.
+// Line breaks: CRLF, CR and LF. Lines inside a block comment or raw
+// string are not parameters.
 std::vector<Parameter> parseParameters(std::string_view source);
+
+// One `@interactive` marker line that did not become a parameter (see
+// parseParameters): `sourceLine` is 0-based and `message` says why there is
+// no slider and what to change. A line is never both a parameter and an
+// issue; a line that is only a comment, inside a block comment, or carries
+// the marker inside a string literal is neither.
+struct ParameterIssue {
+    int sourceLine = -1;  // 0-based
+    std::string message;
+};
+
+std::vector<ParameterIssue> findParameterIssues(std::string_view source);
 
 // --- Catalog -------------------------------------------------------------------
 
