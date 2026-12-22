@@ -60,6 +60,8 @@ generated source) after intentional wrapper-text changes instead.
 - Round-trip defaults: generated parameter defaults round-trip exactly,
   emitted at the smallest `%g` precision from 6 to 17 that parses back to
   the same double.
+- Declared `float` parameters: the generated variable is a `float` with a
+  `static_cast<float>`, where Playground generated a `double`.
 - Thread-safe script logging: `cout`/`cerr` keep one buffer per thread
   behind a recursive mutex (no `thread_local`, so the library still
   unloads), `endl` flushes only the calling thread's buffer, and the

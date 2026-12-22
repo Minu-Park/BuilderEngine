@@ -462,6 +462,25 @@ GeneratedSource generateUnifiedSource(
         }
     };
 
+    // The variable keeps the type its script line declares.
+    const auto parameterType = [](const Parameter& parameter) -> std::string {
+        if (parameter.isBool) return "bool";
+        if (parameter.decimals == 0) return "int";
+        return parameter.isFloat ? "float" : "double";
+    };
+    // Sliders send doubles: the sent value, or the default when none was sent.
+    const auto parameterValue = [](const Parameter& parameter, const std::size_t index, const char* count,
+                                   const char* values) {
+        const std::string slot = std::to_string(index);
+        return "(" + std::string(count) + " > " + slot + ") ? " + values + "[" + slot + "] : "
+            + formatScriptDouble(parameter.defaultValue);
+    };
+    const auto convertedParameter = [&](const Parameter& parameter, const std::string& value) {
+        if (parameter.isBool) return "(" + value + ") > 0.5";
+        const std::string type = parameterType(parameter);
+        return type == "double" ? value : "static_cast<" + type + ">(" + value + ")";
+    };
+
     // Parameter declarations are generated before the user lines' #line
     // directive. Unlike Playground, each declaration with a script line gets
     // its own `#line <script line>` so compiler errors in it are reported in
@@ -473,26 +492,11 @@ GeneratedSource generateUnifiedSource(
         bool remapped = false;
         for (std::size_t i = 0; i < parameters.size(); ++i) {
             const Parameter& parameter = parameters[i];
-            const std::string defaultText = formatScriptDouble(parameter.defaultValue);
-            std::string declaration;
-            if (initialValues) {
-                if (parameter.isBool) {
-                    declaration = "bool " + parameter.varName + " = (" + defaultText + ") > 0.5;";
-                } else if (parameter.decimals == 0) {
-                    declaration = "int " + parameter.varName + " = static_cast<int>(" + defaultText + ");";
-                } else {
-                    declaration = "double " + parameter.varName + " = " + defaultText + ";";
-                }
-            } else if (parameter.isBool) {
-                declaration = "bool " + parameter.varName + " = ((paramCount > " + std::to_string(i)
-                    + ") ? params[" + std::to_string(i) + "] : " + defaultText + ") > 0.5;";
-            } else if (parameter.decimals == 0) {
-                declaration = "int " + parameter.varName + " = static_cast<int>((paramCount > " + std::to_string(i)
-                    + ") ? params[" + std::to_string(i) + "] : " + defaultText + ");";
-            } else {
-                declaration = "double " + parameter.varName + " = (paramCount > " + std::to_string(i)
-                    + ") ? params[" + std::to_string(i) + "] : " + defaultText + ";";
-            }
+            const std::string value = initialValues
+                ? formatScriptDouble(parameter.defaultValue)
+                : parameterValue(parameter, i, "paramCount", "params");
+            const std::string declaration = parameterType(parameter) + " " + parameter.varName + " = "
+                + convertedParameter(parameter, value) + ";";
 
             if (parameter.sourceLine >= 0
                 && parameter.sourceLine < static_cast<int>(result.sourceMap.size())) {
@@ -527,37 +531,13 @@ GeneratedSource generateUnifiedSource(
     const auto emitParameterUpdates = [&](const std::string& indent) {
         for (std::size_t i = 0; i < parameters.size(); ++i) {
             const Parameter& parameter = parameters[i];
-            if (parameter.isBool) {
-                source += indent;
-                source += parameter.varName;
-                source += " = ((_dynamicFilterScriptParamCount > ";
-                source += std::to_string(i);
-                source += ") ? _dynamicFilterScriptParams[";
-                source += std::to_string(i);
-                source += "] : ";
-                source += formatScriptDouble(parameter.defaultValue);
-                source += ") > 0.5;\n";
-            } else if (parameter.decimals == 0) {
-                source += indent;
-                source += parameter.varName;
-                source += " = static_cast<int>((_dynamicFilterScriptParamCount > ";
-                source += std::to_string(i);
-                source += ") ? _dynamicFilterScriptParams[";
-                source += std::to_string(i);
-                source += "] : ";
-                source += formatScriptDouble(parameter.defaultValue);
-                source += ");\n";
-            } else {
-                source += indent;
-                source += parameter.varName;
-                source += " = (_dynamicFilterScriptParamCount > ";
-                source += std::to_string(i);
-                source += ") ? _dynamicFilterScriptParams[";
-                source += std::to_string(i);
-                source += "] : ";
-                source += formatScriptDouble(parameter.defaultValue);
-                source += ";\n";
-            }
+            source += indent;
+            source += parameter.varName;
+            source += " = ";
+            source += convertedParameter(parameter,
+                                         parameterValue(parameter, i, "_dynamicFilterScriptParamCount",
+                                                        "_dynamicFilterScriptParams"));
+            source += ";\n";
         }
     };
 
