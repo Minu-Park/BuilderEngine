@@ -742,7 +742,9 @@ a configuration change still reaches the host and
 console, but does not update the current model's build state, diagnostics, or
 parameters. Since workspace and presentation notifications are synchronous,
 the editor also checks the live configuration again before applying parameters
-or diagnostics. Console lines reference their build's document for click-to-source
+or diagnostics. Build admission stays closed during these completion updates and
+reopens before the final build state and result notifications. Console lines
+reference their build's document for click-to-source
 (`revealConsoleLine`). `documentsChanged`
 is emitted only when the document list projection, the current index or the
 save status changes, not on every keystroke.
