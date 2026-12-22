@@ -1094,6 +1094,42 @@ void destroyWithPendingChecks() {
     fs::remove_all(root);
 }
 
+// A host may destroy the service from one of its callbacks. The pending
+// request still completes exactly once before the destructor returns, and the
+// dispatcher thread touches no freed state afterwards.
+void destroyInCallbackChecks() {
+    const fs::path root = unicodeTempDir("langselfdestroy");
+    ServiceFixture fixture;
+    fixture.service = fixture.start(root);
+    CHECK(fixture.service != nullptr);
+    if (!fixture.service) return;
+
+    const std::string source = "#include <vector>\nint main() { std::vec; return 0; }\n";
+    fixture.service->setDocument(source, 1);
+    CHECK(fixture.inbox.waitFor(
+        1, [](const std::vector<builder::contracts::Diagnostic>&) { return true; }, 20000));
+
+    auto pending = std::make_shared<ResultBox<Hover>>();
+    auto outer = std::make_shared<ResultBox<Completion>>();
+    std::atomic<int> callsAtReturn{-1};
+    // An unmapped offset completes at once, from the dispatcher thread.
+    fixture.service->requestCompletion(source.size() + 100, "", false, [&, pending, outer](Completion value) {
+        // Superseded and still-pending requests both have to complete.
+        fixture.service->requestHover(0, [pending](Hover v) { pending->deliver(std::move(v)); });
+        fixture.service->requestHover(1, [pending](Hover v) { pending->deliver(std::move(v)); });
+        fixture.service.reset();
+        callsAtReturn = pending->callCount();
+        outer->deliver(std::move(value));
+    });
+    CHECK(outer->wait(20000));
+    CHECK(callsAtReturn.load() == 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(pending->callCount() == 2);
+    CHECK(outer->callCount() == 1);
+    CHECK(waitUntil([&] { return clangdPids().empty(); }, 5000));
+    fs::remove_all(root);
+}
+
 } // namespace
 
 int main() {
@@ -1105,6 +1141,7 @@ int main() {
     mixedLineEndingChecks();
     fakeMappingChecks();
     destroyWithPendingChecks();
+    destroyInCallbackChecks();
     if (g_failures == 0) {
         std::cout << "language_tests: ALL PASSED\n";
         return 0;

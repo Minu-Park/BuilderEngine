@@ -39,6 +39,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -439,11 +440,8 @@ std::vector<CompletionItem> parseCompletions(const QJsonValue& result, const Com
     return completions;
 }
 
-SignatureHelp parseSignatureHelp(const QJsonValue& result, std::uint64_t revision, std::size_t offset) {
+SignatureHelp parseSignatureHelp(const QJsonValue& result) {
     SignatureHelp help;
-    help.status = ResultStatus::Ok;
-    help.revision = revision;
-    help.offset = offset;
     const QJsonObject object = result.toObject();
     const QJsonArray signatures = object.value(QStringLiteral("signatures")).toArray();
     if (signatures.isEmpty()) return help;
@@ -690,36 +688,35 @@ void sendDocumentSync(LspSession& session, const std::string& uri, bool open, in
 
 // --- Shared service state -----------------------------------------------------
 
-struct PendingCompletion {
+// The one active request of a kind; `Result` is the public payload type.
+template <typename Result>
+struct Pending {
     std::uint64_t seq = 0;
     std::uint64_t revision = 0;
-    std::size_t offset = 0;
+    std::size_t offset = 0;  // unused by results without an offset
     long long lspId = 0;
-    std::function<void(Completion)> done;
+    std::function<void(Result)> done;
 };
 
-struct PendingSignature {
-    std::uint64_t seq = 0;
-    std::uint64_t revision = 0;
-    std::size_t offset = 0;
-    long long lspId = 0;
-    std::function<void(SignatureHelp)> done;
+// The active request of each kind, in the order they complete on shutdown.
+struct PendingRequests {
+    std::optional<Pending<Completion>> completion;
+    std::optional<Pending<SignatureHelp>> signature;
+    std::optional<Pending<Hover>> hover;
+    std::optional<Pending<SemanticTokens>> semantic;
 };
 
-struct PendingHover {
-    std::uint64_t seq = 0;
-    std::uint64_t revision = 0;
-    std::size_t offset = 0;
-    long long lspId = 0;
-    std::function<void(Hover)> done;
-};
+template <typename Result>
+using PendingSlot = std::optional<Pending<Result>> PendingRequests::*;
 
-struct PendingSemantic {
-    std::uint64_t seq = 0;
-    std::uint64_t revision = 0;
-    long long lspId = 0;
-    std::function<void(SemanticTokens)> done;
-};
+// Stamps the fields every result carries.
+template <typename Result>
+Result stamped(Result result, ResultStatus status, std::uint64_t revision, std::size_t offset) {
+    result.status = status;
+    result.revision = revision;
+    if constexpr (!std::is_same_v<Result, SemanticTokens>) result.offset = offset;
+    return result;
+}
 
 struct DocSnapshot {
     std::string source;
@@ -755,10 +752,7 @@ struct State {
     std::vector<std::string> tokenTypes;
     std::string sourceUri;
 
-    std::optional<PendingCompletion> completion;
-    std::optional<PendingSignature> signature;
-    std::optional<PendingHover> hover;
-    std::optional<PendingSemantic> semantic;
+    PendingRequests requests;
     std::uint64_t nextSeq = 1;
 
     bool initDone = false;
@@ -766,10 +760,12 @@ struct State {
     std::string initResultJson;
     std::string initError;
 
-    void startDispatcher() {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (dispatcher.joinable() || dispatchExited) return;
-        dispatcher = std::thread([this] { dispatchLoop(); });
+    // The thread shares ownership of the state: a callback may destroy the
+    // service, and the loop still runs after that callback returns.
+    static void startDispatcher(const std::shared_ptr<State>& state) {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->dispatcher.joinable() || state->dispatchExited) return;
+        state->dispatcher = std::thread([state] { state->dispatchLoop(); });
     }
 
     void dispatchLoop() {
@@ -810,6 +806,10 @@ struct State {
         dispatchCv.notify_all();
         if (!dispatcher.joinable()) return;
         if (dispatcher.get_id() == std::this_thread::get_id()) {
+            // Stopped from one of our own callbacks: run the queued callbacks
+            // here, so they complete before the destructor returns. The loop
+            // exits when the current callback does.
+            dispatchLoop();
             dispatcher.detach();
             return;
         }
@@ -951,10 +951,7 @@ struct State {
             detail += " (code " + std::to_string(exitCode);
         }
         detail += ")";
-        std::optional<PendingCompletion> completionPending;
-        std::optional<PendingSignature> signaturePending;
-        std::optional<PendingHover> hoverPending;
-        std::optional<PendingSemantic> semanticPending;
+        PendingRequests orphaned;
         {
             std::lock_guard<std::mutex> lock(mutex);
             if (closing) return;
@@ -962,168 +959,73 @@ struct State {
             // Enqueue under the same critical section that decided the
             // transition, so a Ready decided afterwards cannot overtake it.
             postStateChangedLocked(LanguageServiceState::Failed, detail);
-            completionPending = std::move(completion);
-            completion.reset();
-            signaturePending = std::move(signature);
-            signature.reset();
-            hoverPending = std::move(hover);
-            hover.reset();
-            semanticPending = std::move(semantic);
-            semantic.reset();
+            orphaned = std::exchange(requests, {});
         }
-        deliverCompletion(std::move(completionPending), ResultStatus::Unavailable, std::vector<CompletionItem>{});
-        deliverSignature(std::move(signaturePending), ResultStatus::Unavailable);
-        deliverHover(std::move(hoverPending), ResultStatus::Unavailable, QString{});
-        deliverSemantic(std::move(semanticPending), ResultStatus::Unavailable, std::vector<SemanticToken>{});
+        deliverUnavailable(std::move(orphaned));
     }
 
-    void deliverCompletion(std::optional<PendingCompletion> pending, ResultStatus status,
-                           std::vector<CompletionItem> items) {
+    template <typename Result>
+    void deliver(std::optional<Pending<Result>> pending, ResultStatus status, Result result = {}) {
         if (!pending || !pending->done) return;
-        Completion out;
-        out.status = status;
-        out.revision = pending->revision;
-        out.offset = pending->offset;
-        out.items = std::move(items);
-        auto done = std::move(pending->done);
-        post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
-
-    void deliverSignature(std::optional<PendingSignature> pending, ResultStatus status) {
-        if (!pending || !pending->done) return;
-        SignatureHelp out;
-        out.status = status;
-        out.revision = pending->revision;
-        out.offset = pending->offset;
-        auto done = std::move(pending->done);
-        post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
-
-    void deliverHover(std::optional<PendingHover> pending, ResultStatus status, const QString& text) {
-        if (!pending || !pending->done) return;
-        Hover out;
-        out.status = status;
-        out.revision = pending->revision;
-        out.offset = pending->offset;
-        out.text = stdFromQs(text);
-        auto done = std::move(pending->done);
-        post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
-
-    void deliverSemantic(std::optional<PendingSemantic> pending, ResultStatus status,
-                         std::vector<SemanticToken> tokens) {
-        if (!pending || !pending->done) return;
-        SemanticTokens out;
-        out.status = status;
-        out.revision = pending->revision;
-        out.tokens = std::move(tokens);
-        auto done = std::move(pending->done);
-        post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
-
-    void handleCompletionResponse(std::uint64_t seq, const LspResponse& response) {
-        std::optional<PendingCompletion> pending;
-        bool stale = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!completion || completion->seq != seq) return;
-            stale = completion->revision != currentRevision || !hasDocument;
-            pending = std::move(completion);
-            completion.reset();
-        }
-        if (!response.ok) {
-            deliverCompletion(std::move(pending), ResultStatus::Unavailable, {});
-            return;
-        }
-        if (stale) {
-            deliverCompletion(std::move(pending), ResultStatus::Stale, {});
-            return;
-        }
-        std::vector<CompletionItem> items;
-        try {
-            items = parseCompletions(parseJsonValue(response.resultJson), options.completionFilter);
-        } catch (...) {
-            deliverCompletion(std::move(pending), ResultStatus::Unavailable, {});
-            return;
-        }
-        deliverCompletion(std::move(pending), ResultStatus::Ok, std::move(items));
-    }
-
-    void handleSignatureResponse(std::uint64_t seq, const LspResponse& response) {
-        std::optional<PendingSignature> pending;
-        bool stale = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!signature || signature->seq != seq) return;
-            stale = signature->revision != currentRevision || !hasDocument;
-            pending = std::move(signature);
-            signature.reset();
-        }
-        if (!response.ok) {
-            deliverSignature(std::move(pending), ResultStatus::Unavailable);
-            return;
-        }
-        if (stale) {
-            deliverSignature(std::move(pending), ResultStatus::Stale);
-            return;
-        }
-        auto done = pending->done;
-        SignatureHelp out = parseSignatureHelp(parseJsonValue(response.resultJson), pending->revision,
-                                               pending->offset);
-        post([done = std::move(done), out = std::move(out)]() mutable {
-            if (done) done(out);
+        post([done = std::move(pending->done),
+              out = stamped(std::move(result), status, pending->revision, pending->offset)]() mutable {
+            done(std::move(out));
         });
     }
 
-    void handleHoverResponse(std::uint64_t seq, const LspResponse& response) {
-        std::optional<PendingHover> pending;
-        bool stale = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            if (!hover || hover->seq != seq) return;
-            stale = hover->revision != currentRevision || !hasDocument;
-            pending = std::move(hover);
-            hover.reset();
-        }
-        if (!response.ok) {
-            deliverHover(std::move(pending), ResultStatus::Unavailable, QString{});
-            return;
-        }
-        if (stale) {
-            deliverHover(std::move(pending), ResultStatus::Stale, QString{});
-            return;
-        }
-        deliverHover(std::move(pending), ResultStatus::Ok, parseHover(parseJsonValue(response.resultJson)));
+    void deliverUnavailable(PendingRequests orphaned) {
+        deliver(std::move(orphaned.completion), ResultStatus::Unavailable);
+        deliver(std::move(orphaned.signature), ResultStatus::Unavailable);
+        deliver(std::move(orphaned.hover), ResultStatus::Unavailable);
+        deliver(std::move(orphaned.semantic), ResultStatus::Unavailable);
     }
 
-    void handleSemanticResponse(std::uint64_t seq, const LspResponse& response) {
-        std::optional<PendingSemantic> pending;
+    // Claims the active request `seq` and delivers what `parse` makes of the
+    // response; a failed or stale response is delivered with an empty payload.
+    // `parse` runs on the session's worker thread without the lock and gets
+    // the document the response was claimed against.
+    template <typename Result, typename Parse>
+    void handleResponse(PendingSlot<Result> slot, std::uint64_t seq, const LspResponse& response, Parse parse) {
+        std::optional<Pending<Result>> pending;
         DocSnapshot snap;
         bool stale = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (!semantic || semantic->seq != seq) return;
-            stale = semantic->revision != currentRevision || !hasDocument;
-            pending = std::move(semantic);
-            semantic.reset();
-            snap.source = source;
-            snap.analysis = analysis;
-            snap.useUtf8Encoding = useUtf8Encoding;
+            std::optional<Pending<Result>>& active = requests.*slot;
+            if (!active || active->seq != seq) return;
+            stale = active->revision != currentRevision || !hasDocument;
+            pending = std::exchange(active, std::nullopt);
+            if constexpr (std::is_same_v<Result, SemanticTokens>) {
+                snap.source = source;
+                snap.analysis = analysis;
+                snap.useUtf8Encoding = useUtf8Encoding;
+            }
         }
         if (!response.ok) {
-            deliverSemantic(std::move(pending), ResultStatus::Unavailable, {});
+            deliver(std::move(pending), ResultStatus::Unavailable);
             return;
         }
         if (stale) {
-            deliverSemantic(std::move(pending), ResultStatus::Stale, {});
+            deliver(std::move(pending), ResultStatus::Stale);
             return;
         }
+        Result result;
+        try {
+            result = parse(parseJsonValue(response.resultJson), snap);
+        } catch (...) {
+            deliver(std::move(pending), ResultStatus::Unavailable);
+            return;
+        }
+        deliver(std::move(pending), ResultStatus::Ok, std::move(result));
+    }
+
+    SemanticTokens parseSemanticTokens(const QJsonValue& value, const DocSnapshot& snap) const {
         std::vector<std::string> legend;
         {
             std::lock_guard<std::mutex> lock(mutex);
             legend = tokenTypes;
         }
-        const QJsonObject result = parseJsonValue(response.resultJson).toObject();
+        const QJsonObject result = value.toObject();
         const QJsonArray data = result.value(QStringLiteral("data")).toArray();
         const LineIndex sourceLines = LineIndex::build(snap.source);
         const LineIndex analysisLines = LineIndex::build(snap.analysis.text);
@@ -1163,7 +1065,9 @@ struct State {
             if (a.range.start != b.range.start) return a.range.start < b.range.start;
             return a.range.end < b.range.end;
         });
-        deliverSemantic(std::move(pending), ResultStatus::Ok, std::move(tokens));
+        SemanticTokens out;
+        out.tokens = std::move(tokens);
+        return out;
     }
 };
 
@@ -1178,27 +1082,14 @@ struct LanguageService::Impl {
 
     void shutdown() {
         if (shutdownDone.exchange(true)) return;
-        std::optional<PendingCompletion> completionPending;
-        std::optional<PendingSignature> signaturePending;
-        std::optional<PendingHover> hoverPending;
-        std::optional<PendingSemantic> semanticPending;
+        PendingRequests orphaned;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             state->closing = true;
             state->serviceState = LanguageServiceState::Offline;
-            completionPending = std::move(state->completion);
-            state->completion.reset();
-            signaturePending = std::move(state->signature);
-            state->signature.reset();
-            hoverPending = std::move(state->hover);
-            state->hover.reset();
-            semanticPending = std::move(state->semantic);
-            state->semantic.reset();
+            orphaned = std::exchange(state->requests, {});
         }
-        state->deliverCompletion(std::move(completionPending), ResultStatus::Unavailable, {});
-        state->deliverSignature(std::move(signaturePending), ResultStatus::Unavailable);
-        state->deliverHover(std::move(hoverPending), ResultStatus::Unavailable, QString{});
-        state->deliverSemantic(std::move(semanticPending), ResultStatus::Unavailable, {});
+        state->deliverUnavailable(std::move(orphaned));
         if (session) {
             session->close();
             session.reset();
@@ -1230,6 +1121,70 @@ QJsonObject positionParams(const std::string& uri, const WrapperPosition& positi
     pos.insert(QStringLiteral("character"), position.character);
     params.insert(QStringLiteral("position"), pos);
     return params;
+}
+
+// Makes this the active request of its kind, superseding the previous one,
+// and sends it. `offset` is absent for whole-document requests. Every outcome
+// reaches `done` once, on the dispatcher thread.
+template <typename Result, typename Parse>
+void sendRequest(const std::shared_ptr<State>& state, LspSession* session, PendingSlot<Result> slot,
+                 const char* method, std::optional<std::size_t> offset, std::function<void(Result)> done,
+                 Parse parse) {
+    if (!done) return;
+    std::optional<ResultStatus> immediate;
+    WrapperPosition position;
+    std::optional<Pending<Result>> superseded;
+    Pending<Result> request;
+    request.offset = offset.value_or(0);
+    request.done = std::move(done);
+    std::uint64_t seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        request.revision = state->currentRevision;
+        if (state->closing || state->serviceState != LanguageServiceState::Ready || !state->hasDocument) {
+            immediate = ResultStatus::Unavailable;
+        } else if (offset && !sourceOffsetToWrapper(state->source, state->analysis, state->useUtf8Encoding,
+                                                    *offset, &position)) {
+            immediate = ResultStatus::Unmapped;
+        } else {
+            seq = request.seq = state->nextSeq++;
+            superseded = std::exchange(state->requests.*slot, std::move(request));
+        }
+    }
+    if (immediate) {
+        state->deliver(std::optional(std::move(request)), *immediate);
+        return;
+    }
+    if (superseded) {
+        if (superseded->lspId > 0 && session) session->cancel(superseded->lspId);
+        state->deliver(std::move(superseded), ResultStatus::Superseded);
+    }
+
+    QJsonObject params;
+    if (offset) {
+        params = positionParams(state->sourceUri, position);
+    } else {
+        params.insert(QStringLiteral("textDocument"), textDocumentIdentifier(state->sourceUri));
+    }
+    const long long lspId =
+        session ? session->request(method, jsonToStd(params),
+                                   [state, slot, seq, parse](const LspResponse& response) {
+                                       state->handleResponse(slot, seq, response, parse);
+                                   })
+                : 0;
+    std::optional<Pending<Result>> refused;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        std::optional<Pending<Result>>& active = state->requests.*slot;
+        if (active && active->seq == seq) {
+            if (lspId == 0) {
+                refused = std::exchange(active, std::nullopt);
+            } else {
+                active->lspId = lspId;
+            }
+        }
+    }
+    state->deliver(std::move(refused), ResultStatus::Unavailable);
 }
 
 } // namespace
@@ -1282,7 +1237,7 @@ std::unique_ptr<LanguageService> LanguageService::start(Options options, std::st
                                          "function", "method", "enum",    "enumConstant", "macro", "namespace"};
     for (const char* type : announcedTokenTypes) state->tokenTypes.emplace_back(type);
 
-    state->startDispatcher();
+    State::startDispatcher(state);
 
     LspSession::Options sessionOptions;
     sessionOptions.process.program = clangd;
@@ -1527,283 +1482,37 @@ void LanguageService::requestCompletion(std::size_t offset, std::string prefix, 
                                         std::function<void(Completion)> done) {
     (void)prefix;
     (void)inParentheses;
-    if (!done) return;
-    const std::shared_ptr<State>& state = impl_->state;
-
-    std::optional<ResultStatus> immediate;
-    std::uint64_t immediateRevision = 0;
-    WrapperPosition wrapperPosition;
-    std::uint64_t seq = 0;
-    std::optional<PendingCompletion> superseded;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        immediateRevision = state->currentRevision;
-        if (state->closing || state->serviceState != LanguageServiceState::Ready || !state->hasDocument) {
-            immediate = ResultStatus::Unavailable;
-        } else if (!sourceOffsetToWrapper(state->source, state->analysis, state->useUtf8Encoding, offset,
-                                          &wrapperPosition)) {
-            immediate = ResultStatus::Unmapped;
-        } else {
-            seq = state->nextSeq++;
-            PendingCompletion pending;
-            pending.seq = seq;
-            pending.revision = state->currentRevision;
-            pending.offset = offset;
-            pending.done = done;
-            superseded = std::move(state->completion);
-            state->completion.reset();
-            state->completion = std::move(pending);
-        }
-    }
-    if (immediate) {
-        Completion out;
-        out.status = *immediate;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-        return;
-    }
-    if (superseded) {
-        if (superseded->lspId > 0 && impl_->session) impl_->session->cancel(superseded->lspId);
-        state->deliverCompletion(std::move(superseded), ResultStatus::Superseded, {});
-    }
-
-    std::shared_ptr<State> handlerState = state;
-    const long long lspId =
-        impl_->session ? impl_->session->request(
-                             "textDocument/completion", jsonToStd(positionParams(state->sourceUri, wrapperPosition)),
-                             [handlerState, seq](const LspResponse& response) {
-                                 handlerState->handleCompletionResponse(seq, response);
-                             })
-                       : 0;
-    bool deliverUnavailable = false;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->completion && state->completion->seq == seq) {
-            if (lspId == 0) {
-                deliverUnavailable = true;
-                state->completion.reset();
-            } else {
-                state->completion->lspId = lspId;
-            }
-        }
-    }
-    if (deliverUnavailable) {
-        Completion out;
-        out.status = ResultStatus::Unavailable;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
+    const State* state = impl_->state.get();
+    sendRequest(impl_->state, impl_->session.get(), &PendingRequests::completion, "textDocument/completion",
+                offset, std::move(done), [state](const QJsonValue& result, const DocSnapshot&) {
+                    Completion out;
+                    out.items = parseCompletions(result, state->options.completionFilter);
+                    return out;
+                });
 }
 
 void LanguageService::requestSignatureHelp(std::size_t offset, std::function<void(SignatureHelp)> done) {
-    if (!done) return;
-    const std::shared_ptr<State>& state = impl_->state;
-
-    std::optional<ResultStatus> immediate;
-    std::uint64_t immediateRevision = 0;
-    WrapperPosition wrapperPosition;
-    std::uint64_t seq = 0;
-    std::optional<PendingSignature> superseded;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        immediateRevision = state->currentRevision;
-        if (state->closing || state->serviceState != LanguageServiceState::Ready || !state->hasDocument) {
-            immediate = ResultStatus::Unavailable;
-        } else if (!sourceOffsetToWrapper(state->source, state->analysis, state->useUtf8Encoding, offset,
-                                          &wrapperPosition)) {
-            immediate = ResultStatus::Unmapped;
-        } else {
-            seq = state->nextSeq++;
-            PendingSignature pending;
-            pending.seq = seq;
-            pending.revision = state->currentRevision;
-            pending.offset = offset;
-            pending.done = done;
-            superseded = std::move(state->signature);
-            state->signature.reset();
-            state->signature = std::move(pending);
-        }
-    }
-    if (immediate) {
-        SignatureHelp out;
-        out.status = *immediate;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-        return;
-    }
-    if (superseded) {
-        if (superseded->lspId > 0 && impl_->session) impl_->session->cancel(superseded->lspId);
-        state->deliverSignature(std::move(superseded), ResultStatus::Superseded);
-    }
-
-    std::shared_ptr<State> handlerState = state;
-    const long long lspId =
-        impl_->session ? impl_->session->request(
-                             "textDocument/signatureHelp",
-                             jsonToStd(positionParams(state->sourceUri, wrapperPosition)),
-                             [handlerState, seq](const LspResponse& response) {
-                                 handlerState->handleSignatureResponse(seq, response);
-                             })
-                       : 0;
-    bool deliverUnavailable = false;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->signature && state->signature->seq == seq) {
-            if (lspId == 0) {
-                deliverUnavailable = true;
-                state->signature.reset();
-            } else {
-                state->signature->lspId = lspId;
-            }
-        }
-    }
-    if (deliverUnavailable) {
-        SignatureHelp out;
-        out.status = ResultStatus::Unavailable;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
+    sendRequest(impl_->state, impl_->session.get(), &PendingRequests::signature, "textDocument/signatureHelp",
+                offset, std::move(done),
+                [](const QJsonValue& result, const DocSnapshot&) { return parseSignatureHelp(result); });
 }
 
 void LanguageService::requestHover(std::size_t offset, std::function<void(Hover)> done) {
-    if (!done) return;
-    const std::shared_ptr<State>& state = impl_->state;
-
-    std::optional<ResultStatus> immediate;
-    std::uint64_t immediateRevision = 0;
-    WrapperPosition wrapperPosition;
-    std::uint64_t seq = 0;
-    std::optional<PendingHover> superseded;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        immediateRevision = state->currentRevision;
-        if (state->closing || state->serviceState != LanguageServiceState::Ready || !state->hasDocument) {
-            immediate = ResultStatus::Unavailable;
-        } else if (!sourceOffsetToWrapper(state->source, state->analysis, state->useUtf8Encoding, offset,
-                                          &wrapperPosition)) {
-            immediate = ResultStatus::Unmapped;
-        } else {
-            seq = state->nextSeq++;
-            PendingHover pending;
-            pending.seq = seq;
-            pending.revision = state->currentRevision;
-            pending.offset = offset;
-            pending.done = done;
-            superseded = std::move(state->hover);
-            state->hover.reset();
-            state->hover = std::move(pending);
-        }
-    }
-    if (immediate) {
-        Hover out;
-        out.status = *immediate;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-        return;
-    }
-    if (superseded) {
-        if (superseded->lspId > 0 && impl_->session) impl_->session->cancel(superseded->lspId);
-        state->deliverHover(std::move(superseded), ResultStatus::Superseded, QString{});
-    }
-
-    std::shared_ptr<State> handlerState = state;
-    const long long lspId =
-        impl_->session ? impl_->session->request(
-                             "textDocument/hover", jsonToStd(positionParams(state->sourceUri, wrapperPosition)),
-                             [handlerState, seq](const LspResponse& response) {
-                                 handlerState->handleHoverResponse(seq, response);
-                             })
-                       : 0;
-    bool deliverUnavailable = false;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->hover && state->hover->seq == seq) {
-            if (lspId == 0) {
-                deliverUnavailable = true;
-                state->hover.reset();
-            } else {
-                state->hover->lspId = lspId;
-            }
-        }
-    }
-    if (deliverUnavailable) {
-        Hover out;
-        out.status = ResultStatus::Unavailable;
-        out.revision = immediateRevision;
-        out.offset = offset;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
+    sendRequest(impl_->state, impl_->session.get(), &PendingRequests::hover, "textDocument/hover", offset,
+                std::move(done), [](const QJsonValue& result, const DocSnapshot&) {
+                    Hover out;
+                    out.text = stdFromQs(parseHover(result));
+                    return out;
+                });
 }
 
 void LanguageService::requestSemanticTokens(std::function<void(SemanticTokens)> done) {
-    if (!done) return;
-    const std::shared_ptr<State>& state = impl_->state;
-
-    std::optional<ResultStatus> immediate;
-    std::uint64_t immediateRevision = 0;
-    std::uint64_t seq = 0;
-    std::optional<PendingSemantic> superseded;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        immediateRevision = state->currentRevision;
-        if (state->closing || state->serviceState != LanguageServiceState::Ready || !state->hasDocument) {
-            immediate = ResultStatus::Unavailable;
-        } else {
-            seq = state->nextSeq++;
-            PendingSemantic pending;
-            pending.seq = seq;
-            pending.revision = state->currentRevision;
-            pending.done = done;
-            superseded = std::move(state->semantic);
-            state->semantic.reset();
-            state->semantic = std::move(pending);
-        }
-    }
-    if (immediate) {
-        SemanticTokens out;
-        out.status = *immediate;
-        out.revision = immediateRevision;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-        return;
-    }
-    if (superseded) {
-        if (superseded->lspId > 0 && impl_->session) impl_->session->cancel(superseded->lspId);
-        state->deliverSemantic(std::move(superseded), ResultStatus::Superseded, {});
-    }
-
-    QJsonObject params;
-    params.insert(QStringLiteral("textDocument"), textDocumentIdentifier(state->sourceUri));
-    std::shared_ptr<State> handlerState = state;
-    const long long lspId =
-        impl_->session ? impl_->session->request(
-                             "textDocument/semanticTokens/full", jsonToStd(params),
-                             [handlerState, seq](const LspResponse& response) {
-                                 handlerState->handleSemanticResponse(seq, response);
-                             })
-                       : 0;
-    bool deliverUnavailable = false;
-    {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        if (state->semantic && state->semantic->seq == seq) {
-            if (lspId == 0) {
-                deliverUnavailable = true;
-                state->semantic.reset();
-            } else {
-                state->semantic->lspId = lspId;
-            }
-        }
-    }
-    if (deliverUnavailable) {
-        SemanticTokens out;
-        out.status = ResultStatus::Unavailable;
-        out.revision = immediateRevision;
-        state->post([done = std::move(done), out = std::move(out)]() mutable { done(out); });
-    }
+    const State* state = impl_->state.get();
+    sendRequest(impl_->state, impl_->session.get(), &PendingRequests::semantic,
+                "textDocument/semanticTokens/full", std::nullopt, std::move(done),
+                [state](const QJsonValue& result, const DocSnapshot& snap) {
+                    return state->parseSemanticTokens(result, snap);
+                });
 }
 
 std::string findLanguageServer(const ToolPaths& tools) {

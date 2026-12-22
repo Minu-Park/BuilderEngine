@@ -136,7 +136,10 @@ public:
     // to the initialize response; call it on a worker thread. Returns nullptr
     // with `error` when clangd is missing or does not start.
     static std::unique_ptr<LanguageService> start(Options options, std::string* error = nullptr);
-    ~LanguageService();  // shuts clangd down; pending callbacks run (Unavailable) first
+    // Shuts clangd down; pending callbacks run (Unavailable) before it returns.
+    // May run inside a callback of this service: the remaining callbacks then
+    // run nested in that callback. The DocumentBuilder is not such a callback.
+    ~LanguageService();
 
     LanguageService(const LanguageService&) = delete;
     LanguageService& operator=(const LanguageService&) = delete;
