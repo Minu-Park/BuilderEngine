@@ -570,6 +570,25 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!local.signatureVisible(), 5000);
     }
 
+    // A warning tooltip is labelled and colored as a warning, not as an error.
+    void warningTooltip() {
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(QStringLiteral("const int fixed = 3;\n"));
+        QCoreApplication::processEvents();
+        builder::contracts::Diagnostic warning;
+        warning.range = builder::contracts::ByteRange{0, 20};
+        warning.severity = builder::contracts::Severity::Warning;
+        warning.message = "No slider for 'fixed'";
+        local.bridge->applyDiagnostics({warning});
+        local.setCursor(12);
+        QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
+        QCOMPARE(local.tooltipPlainText(), QStringLiteral("Warning: No slider for 'fixed'"));
+        const QList<QObject*> texts = findByObjectName(local.tooltip, QStringLiteral("hoverTooltipText"));
+        QCOMPARE(texts.size(), 1);
+        QCOMPARE(texts.first()->property("color").value<QColor>(), local.palette->warningText());
+    }
+
     // Hover: diagnostic (error color) first, then built-in help (including
     // '@' tokens), then the clangd hover; the mouse path is suppressed by
     // the 2 s keyboard lockout and works after it expires.
@@ -593,7 +612,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
         QVERIFY(local.tooltipPlainText().startsWith(QStringLiteral("Error:")));
         QVERIFY(local.tooltipPlainText().contains(QStringLiteral("undefined_name")));
-        QVERIFY(local.tooltip->property("errorShown").toBool());
+        QCOMPARE(local.tooltip->property("severity").toString(), QStringLiteral("error"));
         const QList<QObject*> tooltipTexts = findByObjectName(local.tooltip, QStringLiteral("hoverTooltipText"));
         QCOMPARE(tooltipTexts.size(), 1);
         QCOMPARE(tooltipTexts.first()->property("color").value<QColor>(), local.palette->errorUnderline());

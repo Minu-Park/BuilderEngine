@@ -248,6 +248,68 @@ private slots:
         QVERIFY(palette.currentLine() != palette.surface());
     }
 
+    void diagnosticSeverityKeepsSyntaxColors() {
+        LocalView local;
+        QVERIFY2(local.load(), "local Builder.Editor view failed to load");
+        CodeDocumentBridge* bridge = local.bridge;
+        bridge->loadText(QStringLiteral("const int fixed = 3; // note\nint other = 4;\n"));
+        QCoreApplication::processEvents();
+
+        const auto diagnostic = [](size_t start, size_t end, builder::contracts::Severity severity,
+                                   const char* message) {
+            builder::contracts::Diagnostic result;
+            result.range = builder::contracts::ByteRange{start, end};
+            result.severity = severity;
+            result.message = message;
+            return result;
+        };
+        const auto formatAt = [&](int line, int column) {
+            const QTextBlock block = local.document->findBlockByNumber(line);
+            for (const QTextLayout::FormatRange& range : block.layout()->formats()) {
+                if (column >= range.start && column < range.start + range.length) {
+                    return range.format;
+                }
+            }
+            return QTextCharFormat();
+        };
+        using builder::contracts::Severity;
+        // The error lies inside the warning and comes later in the list.
+        bridge->applyDiagnostics({diagnostic(0, 28, Severity::Warning, "whole line"),
+                                  diagnostic(10, 15, Severity::Error, "name"),
+                                  diagnostic(29, 32, Severity::Hint, "hint")});
+        // `fixed` is also a semantic token: it must not remove the underline.
+        CodeDocumentBridge::SemanticPresentation token;
+        token.utf16Start = 10;
+        token.utf16End = 15;
+        token.type = QStringLiteral("function");
+        bridge->applySemanticTokens({token});
+        bridge->flushDiagnosticsToHighlighter();
+
+        const CodePalette& palette = *local.palette;
+        QVERIFY(palette.warningUnderline() != palette.errorUnderline());
+        const auto check = [&](int line, int column, const QColor& underline, const QColor& foreground) {
+            const QTextCharFormat format = formatAt(line, column);
+            return format.underlineStyle() == QTextCharFormat::WaveUnderline
+                && format.underlineColor() == underline && format.foreground().color() == foreground;
+        };
+        QVERIFY(check(0, 0, palette.warningUnderline(), palette.keyword()));
+        QVERIFY(check(0, 18, palette.warningUnderline(), palette.number()));
+        QVERIFY(check(0, 24, palette.warningUnderline(), palette.comment()));
+        QVERIFY(check(0, 12, palette.errorUnderline(), palette.semanticFunction()));
+        QVERIFY(check(1, 0, palette.noteUnderline(), palette.keyword()));
+        QCOMPARE(formatAt(1, 12).underlineStyle(), QTextCharFormat::NoUnderline);
+
+        // Where ranges overlap, the most severe diagnostic is reported.
+        QCOMPARE(bridge->diagnosticAt(12).value(QStringLiteral("message")).toString(), QStringLiteral("name"));
+        QCOMPARE(bridge->diagnosticAt(2).value(QStringLiteral("message")).toString(), QStringLiteral("whole line"));
+
+        // Clearing removes the underline and keeps the colors.
+        bridge->applyDiagnostics({});
+        bridge->flushDiagnosticsToHighlighter();
+        QCOMPARE(formatAt(0, 0).underlineStyle(), QTextCharFormat::NoUnderline);
+        QCOMPARE(formatAt(0, 0).foreground().color(), palette.keyword());
+    }
+
     void diagnosticsSemanticTokensAndRequests() {
         QTemporaryDir scratch;
         QVERIFY(scratch.isValid());

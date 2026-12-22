@@ -374,9 +374,10 @@ FocusScope {
         return kept.join("<br/>")
     }
 
-    function showHoverTooltip(plainText, isError, anchor, htmlOverride) {
+    // `severity` is the diagnostic's severityName, or "" for help and hover text.
+    function showHoverTooltip(plainText, severity, anchor, htmlOverride) {
         hoverTooltip.plainText = plainText
-        hoverTooltip.errorShown = isError
+        hoverTooltip.severity = severity
         hoverTooltip.htmlText = htmlOverride ? htmlOverride : markdownTextToHtml(plainText)
         hoverTooltip.visible = true
         positionHoverTooltip(anchor)
@@ -404,12 +405,29 @@ FocusScope {
         tooltipHideTimer.stop()
     }
 
+    function showDiagnosticTooltip(diagnostic, anchor) {
+        var labels = { "error": "Error", "warning": "Warning", "information": "Note", "hint": "Hint" }
+        showHoverTooltip(labels[diagnostic.severityName] + ": " + diagnostic.message,
+                         diagnostic.severityName, anchor, "")
+    }
+
+    function diagnosticTextColor(severity) {
+        switch (severity) {
+        case "error":
+            return editorPalette.errorUnderline
+        case "warning":
+            return editorPalette.warningText
+        default:
+            return editorPalette.text
+        }
+    }
+
     // Shared hover probe: diagnostic first, then built-in help. Returns true
     // when a tooltip was shown.
     function probeDiagnosticAndBuiltinHelp(position, anchor) {
         var diagnostic = bridge.diagnosticAt(position)
         if (diagnostic.message) {
-            showHoverTooltip("Error: " + diagnostic.message, true, anchor, "")
+            showDiagnosticTooltip(diagnostic, anchor)
             return true
         }
         var word = bridge.wordAtUtf16(position)
@@ -417,7 +435,7 @@ FocusScope {
             return false
         var html = bridge.builtinHelp(word.token, bridge.lineTextAtUtf16(position))
         if (html && html.length > 0) {
-            showHoverTooltip(html, false, anchor, html)
+            showHoverTooltip(html, "", anchor, html)
             return true
         }
         return false
@@ -431,7 +449,7 @@ FocusScope {
         var position = edit.cursorPosition
         var diagnostic = bridge.diagnosticAt(position)
         if (diagnostic.message) {
-            showHoverTooltip("Error: " + diagnostic.message, true, anchorBelowCursor(), "")
+            showDiagnosticTooltip(diagnostic, anchorBelowCursor())
             return
         }
         if (bridge.isAtSignatureCommaBoundaryAt(position)) {
@@ -446,7 +464,7 @@ FocusScope {
             return
         var html = bridge.builtinHelp(word.token, bridge.lineTextAtUtf16(position))
         if (html && html.length > 0) {
-            showHoverTooltip(html, false, anchorBelowCursor(), html)
+            showHoverTooltip(html, "", anchorBelowCursor(), html)
             return
         }
         if (bridge.languageReady()) {
@@ -512,7 +530,7 @@ FocusScope {
             return
         }
         pendingHoverRequest = null
-        showHoverTooltip(result.text, false, pending.anchor, "")
+        showHoverTooltip(result.text, "", pending.anchor, "")
     }
 
     // --- Caret / focus / key routing --------------------------------------------
@@ -1069,7 +1087,7 @@ FocusScope {
 
         property string plainText: ""
         property string htmlText: ""
-        property bool errorShown: false
+        property string severity: ""
         readonly property real padX: Ui.Theme.metrics.SPACE_ROW
         readonly property real padY: Ui.Theme.metrics.LAYOUT_COMPACT_INSET
 
@@ -1089,7 +1107,7 @@ FocusScope {
             anchors.topMargin: hoverTooltip.padY
             wrapMode: Text.Wrap
             textFormat: Text.StyledText
-            color: hoverTooltip.errorShown ? editorPalette.errorUnderline : editorPalette.text
+            color: root.diagnosticTextColor(hoverTooltip.severity)
             font.family: Ui.Theme.fonts.family
             font.pixelSize: Ui.Theme.fonts.FONT_BODY
             text: hoverTooltip.htmlText
