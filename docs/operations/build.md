@@ -24,6 +24,6 @@ Platform toolchains:
 - **macOS:** the Xcode clang/clangd toolchain.
 - **Linux:** `clang`/`clangd` on `PATH` (hosted CI pins LLVM 22 from apt.llvm.org, matching the Windows LLVM pin).
 
-The editor configuration (`-DBUILDER_ENGINE_BUILD_EDITOR=ON`) is not part of hosted CI: it needs an installed PlaygroundUI SDK that does not exist standalone. Build it manually as described in the [README](../../README.md), with the SDK on the prefix path and the same Qt version, compiler and build type.
+The editor configuration (`-DBUILDER_ENGINE_BUILD_EDITOR=ON`) is not part of hosted CI. Its standalone tests and example require the installed PlaygroundUI SDK and check its QML at configure time; see the [README](../../README.md) for the required SDK capability and Qt kit.
 
 Focused checks: list the suite with `ctest --test-dir build -N`, and run one suite with `ctest --test-dir build -R <name> --output-on-failure`. The hosted roster is owned by `EXPECTED_TESTS` in [`.github/scripts/check-headless.py`](../../.github/scripts/check-headless.py); adding, removing or renaming a ctest case updates it in the same change.

@@ -1,8 +1,6 @@
 # BuilderEditor tests act as the host composition: they link the installed
-# PlaygroundUI SDK once (find_package(PlaygroundUI CONFIG REQUIRED)) next to
-# the editor, as Playground or the Workbench will.
+# PlaygroundUI SDK resolved at the top level once, next to the editor.
 find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickWidgets Widgets Test)
-find_package(PlaygroundUI CONFIG REQUIRED)
 set(CMAKE_AUTOMOC ON)
 
 function(builder_editor_add_test target source)
