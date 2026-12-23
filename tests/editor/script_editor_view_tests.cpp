@@ -1152,6 +1152,7 @@ private slots:
                     "double ratio = 0.5; // @interactive-range(0.25, 1.5)\n"
                     "double fine = 0.0002; // @interactive-range(0, 0.0004)\n"
                     "int threshold = 2.9; // @interactive-range(0, 10)\n"
+                    "double exponent = 2e-4; // @interactive\n"
                     "auto img = get().image();\n"
                     "if (img.isValid()) {\n    show(img);\n}\n");
 
@@ -1160,13 +1161,13 @@ private slots:
         v.model->build();
         QVERIFY2(watcher.wait(), "build did not finish");
         QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
-        QCOMPARE(v.model->parameters().size(), 5);
+        QCOMPARE(v.model->parameters().size(), 6);
 
         v.activateTab(QStringLiteral("parameters"));
         QTest::qWait(100);
         QQuickItem* repeater = findItem(v.root, "parameterRepeater");
         QVERIFY(repeater);
-        QTRY_COMPARE(repeater->property("count").toInt(), 5);
+        QTRY_COMPARE(repeater->property("count").toInt(), 6);
         QVERIFY(!findItem(v.root, "ProcessingParamEmpty")->property("visible").toBool());
 
         QSignalSpy requested(v.model, &ScriptEditorModel::parameterValueRequested);
@@ -1248,6 +1249,20 @@ private slots:
         QTRY_COMPARE(fineField->property("valueText").toString(), QStringLiteral("0.0003"));
         QVERIFY(QMetaObject::invokeMethod(fineField, "requestStep", Q_ARG(QVariant, QVariant(false))));
         QTRY_COMPARE(fineField->property("valueText").toString(), QStringLiteral("0.0002"));
+
+        // The same value written with an exponent has the same field and
+        // slider precision, including what End and the field step emit.
+        auto* exponentSlider = parameterControl(v, QStringLiteral("exponent"), "ProcessingParamSlider");
+        auto* exponentField = parameterControl(v, QStringLiteral("exponent"), "ProcessingParamSpinBox");
+        QVERIFY(exponentSlider && exponentField);
+        QCOMPARE(exponentField->property("valueText").toString(), QStringLiteral("0.0002"));
+        exponentSlider->forceActiveFocus();
+        QVERIFY(exponentSlider->hasActiveFocus());
+        QTest::keyClick(v.view.get(), Qt::Key_End);
+        QTRY_COMPARE(exponentField->property("valueText").toString(), QStringLiteral("0.0004"));
+        QCOMPARE(requested.last().at(1).toDouble(), 0.0004);
+        QVERIFY(QMetaObject::invokeMethod(exponentField, "requestStep", Q_ARG(QVariant, QVariant(false))));
+        QTRY_COMPARE(exponentField->property("valueText").toString(), QStringLiteral("0.0003"));
 
         auto* threshold = parameterControl(v, QStringLiteral("threshold"), "ProcessingParamSpinBox");
         QVERIFY(threshold);

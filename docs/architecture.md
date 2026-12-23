@@ -298,8 +298,12 @@ declaration or rounded to `float` for a `float` declaration. A default this cann
 literal in a `double`, stays ordinary code.
 Generated defaults round-trip exactly: the emitted text is the smallest
 `%g` precision from 6 to 17 that parses back to the same
-double. With `@init`, the declarations are emitted before the preamble
-(everything before `@init`), so preamble code can use the parameters.
+double. Editor precision counts fractional places after expanding a decimal
+exponent; `2e-4` and `0.0002` therefore give the same four-place display and
+step. Explicit range endpoints may require more places, with the existing
+two-place minimum for non-integer numeric parameters. With `@init`, the
+declarations are emitted before the preamble (everything before `@init`), so
+preamble code can use the parameters.
 
 An `@interactive` line with code before its `// @interactive` comment that
 does not become a parameter is reported instead of silently staying
