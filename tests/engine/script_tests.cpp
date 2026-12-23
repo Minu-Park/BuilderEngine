@@ -824,20 +824,15 @@ bool hasExactDiagnostic(const contracts::BuildResult& result, const std::string&
     return false;
 }
 
-int compilerProcessCountForBuildTests() {
-#if defined(_WIN32)
-    // The driver names detection prefers (clang-cl, then clang++) plus the
-    // cc1 child. MSVC cl.exe is excluded: unrelated MSBuild work on the
-    // machine would otherwise count as compiler processes left behind.
-    return static_cast<int>(processIdsByExeName("clang-cl.exe").size()
-        + processIdsByExeName("clang.exe").size()
-        + processIdsByExeName("clang++.exe").size());
-#else
-    engine::ProcessSpec probe;
-    probe.program = "/bin/sh";
-    probe.arguments = {"-c", "pgrep -f 'dynamic_filter[.]cpp' | wc -l"};
-    return std::atoi(engine::runProcess(probe).standardOutput.c_str());
-#endif
+std::vector<long long> ownCompilerProcessIdsForBuildTests() {
+    // Scoped to this test process's descendant tree so parallel CTest suites
+    // running their own compiles do not interfere with observation or teardown.
+    // On Windows, the driver names detection prefers (clang-cl, then clang++)
+    // plus the cc1 child; on POSIX, descendants compiling dynamic_filter.cpp.
+    return descendantCompilerProcessIds(
+        currentProcessIdForTests(),
+        "dynamic_filter.cpp",
+        {"clang-cl.exe", "clang.exe", "clang++.exe"});
 }
 
 void checkBuildEcho(const contracts::BuildResult& result, const ScriptBuildRequest& request,
@@ -1112,13 +1107,18 @@ void buildScriptCancelled() {
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(120000);
 
-    const int compilerBaseline = compilerProcessCountForBuildTests();
     engine::CancelToken token;
     int observed = 0;
+    std::vector<long long> trackedPids;
     std::thread canceller([&] {
         waitUntil([&] {
-            observed = compilerProcessCountForBuildTests();
-            return observed >= compilerBaseline + 2;
+            const auto pids = ownCompilerProcessIdsForBuildTests();
+            for (long long pid : pids) {
+                if (std::find(trackedPids.begin(), trackedPids.end(), pid) == trackedPids.end())
+                    trackedPids.push_back(pid);
+            }
+            observed = static_cast<int>(pids.size());
+            return observed >= 2;
         }, 15000);
         token.cancel();
     });
@@ -1128,10 +1128,13 @@ void buildScriptCancelled() {
         dumpBuildResult("buildScriptCancelled", result, request.source);
     }
     CHECK(result.status == contracts::BuildStatus::Cancelled);
-    CHECK(observed >= compilerBaseline + 2);
+    CHECK(observed >= 2);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
-    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
+    CHECK(waitUntil([&] {
+        if (!ownCompilerProcessIdsForBuildTests().empty()) return false;
+        return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
+    }, 5000));
     fs::remove_all(dir);
 }
 
@@ -1153,7 +1156,6 @@ void buildScriptTimedOut() {
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(1);
 
-    const int compilerBaseline = compilerProcessCountForBuildTests();
     const contracts::BuildResult result = buildScript(environment, request);
     if (result.status != contracts::BuildStatus::TimedOut) {
         dumpBuildResult("buildScriptTimedOut", result, request.source);
@@ -1161,7 +1163,7 @@ void buildScriptTimedOut() {
     CHECK(result.status == contracts::BuildStatus::TimedOut);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
-    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
+    CHECK(waitUntil([&] { return ownCompilerProcessIdsForBuildTests().empty(); }, 5000));
     fs::remove_all(dir);
 }
 

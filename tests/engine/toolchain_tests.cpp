@@ -1235,21 +1235,19 @@ void cancelLongCompileTerminatesCompiler() {
 
     CancelToken token;
     int observed = 0;
+    const long long selfPid = currentProcessIdForTests();
+    const std::vector<std::string> compilerExes{"clang++.exe", "clang.exe"};
+    std::vector<long long> trackedPids;
     std::thread canceller([&] {
-#if defined(_WIN32)
         waitUntil([&] {
-            observed = int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+            const auto pids = descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes);
+            for (long long pid : pids) {
+                if (std::find(trackedPids.begin(), trackedPids.end(), pid) == trackedPids.end())
+                    trackedPids.push_back(pid);
+            }
+            observed = int(pids.size());
             return observed >= 2;
         }, 15000);
-#else
-        waitUntil([&] {
-            ProcessSpec probe;
-            probe.program = "/bin/sh";
-            probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
-            observed = std::atoi(runProcess(probe).standardOutput.c_str());
-            return observed >= 2;
-        }, 10000);
-#endif
         token.cancel();
     });
 
@@ -1262,19 +1260,10 @@ void cancelLongCompileTerminatesCompiler() {
     CHECK(outcome.status == ProcessStatus::Cancelled);
     CHECK(observed >= 2);
 
-#if defined(_WIN32)
-    auto compilerProcessCount = [] {
-        return int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
-    };
-    CHECK(waitUntil([&] { return compilerProcessCount() == 0; }, 5000));
-#else
     CHECK(waitUntil([&] {
-        ProcessSpec probe;
-        probe.program = "/bin/sh";
-        probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
-        return std::atoi(runProcess(probe).standardOutput.c_str()) == 0;
-    }, 2000));
-#endif
+        if (!descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes).empty()) return false;
+        return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
+    }, 5000));
 
     fs::remove_all(dir);
 }
