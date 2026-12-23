@@ -4,8 +4,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -28,12 +28,13 @@ std::string joinPath(const std::string& dir, const std::string& fileName) {
 }
 
 bool writeTextFile(const std::string& path, std::string_view text) {
-    std::ofstream file(detail::pathFromUtf8(path), std::ios::binary | std::ios::trunc);
+    std::FILE* file = detail::openForWriting(detail::pathFromUtf8(path));
     if (!file) {
         return false;
     }
-    file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(file);
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    // Closing flushes the last bytes, so it can fail even when every write succeeded.
+    return std::fclose(file) == 0 && written;
 }
 
 // Byte span of one script line's content in the request source, excluding

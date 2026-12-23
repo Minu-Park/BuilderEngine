@@ -7,6 +7,7 @@
 #include <clocale>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -144,6 +145,19 @@ inline void replaceAll(std::string& text, std::string_view from, std::string_vie
 // code page on Windows, so build paths through u8path.
 inline std::filesystem::path pathFromUtf8(std::string_view utf8) {
     return std::filesystem::u8path(utf8.begin(), utf8.end());
+}
+
+// Opens a file for writing, or returns null. On Windows a std::ofstream handle
+// is inherited by every process another thread starts meanwhile, for example
+// clangd. That process then keeps the file open for writing after it is closed
+// here, and MSVC fails to open it with C1083 "Permission denied".
+inline std::FILE* openForWriting(const std::filesystem::path& path) {
+#if defined(_WIN32)
+    std::FILE* file = nullptr;
+    return _wfopen_s(&file, path.c_str(), L"wbN") == 0 ? file : nullptr;
+#else
+    return std::fopen(path.c_str(), "wb");
+#endif
 }
 
 // The C library's number conversions follow LC_NUMERIC, and Qt applications
