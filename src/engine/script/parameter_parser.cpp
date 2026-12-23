@@ -4,11 +4,13 @@
 #include "builder/script/language.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -196,31 +198,9 @@ bool matchInteractiveLine(std::string_view line, InteractiveMatch& match) {
     return true;
 }
 
-// Length in UTF-16 code units, matching QString::length for the decimal
-// strings the PG code measures (only `.` positions are compared).
-int utf16Length(std::string_view text) {
-    int length = 0;
-    for (std::size_t pos = 0; pos < text.size();) {
-        std::size_t len = 0;
-        const std::uint32_t cp = detail::decodeUtf8At(text, pos, &len);
-        length += cp > 0xFFFF ? 2 : 1;
-        pos += len;
-    }
-    return length;
-}
-
-int utf16IndexOfDot(std::string_view text) {
-    int index = 0;
-    for (std::size_t pos = 0; pos < text.size();) {
-        std::size_t len = 0;
-        const std::uint32_t cp = detail::decodeUtf8At(text, pos, &len);
-        if (cp == '.') {
-            return index;
-        }
-        index += cp > 0xFFFF ? 2 : 1;
-        pos += len;
-    }
-    return -1;
+int boundedDecimalPlaces(std::size_t count) {
+    return static_cast<int>(std::min(count,
+        static_cast<std::size_t>(std::numeric_limits<int>::max())));
 }
 
 bool isDigitChar(char c) {
@@ -315,9 +295,8 @@ struct LiteralValue {
     double value = 0.0;
     // `value` ignores the wrap-around of a negated unsigned literal.
     bool negatesUnsigned = false;
-    // The numeric core with sign, suffix and digit separators removed; the
-    // decimals heuristic measures this text.
-    std::string core;
+    // Decimal places after expanding the exponent, before the editor's floor.
+    int decimalPlaces = 0;
 };
 
 // Parses one C++ numeric literal with an optional sign: hex, binary, octal
@@ -368,7 +347,6 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         }
         result.value = sign * magnitude;
         result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
-        result.core = clean.substr(0, i);
         return true;
     };
 
@@ -398,11 +376,13 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         digitsAfterDot = i - begin;
     }
     bool hasExponent = false;
+    bool negativeExponent = false;
+    int exponentMagnitude = 0;
     if (i < clean.size() && (clean[i] == 'e' || clean[i] == 'E')) {
         hasExponent = true;
         ++i;
         if (i < clean.size() && (clean[i] == '+' || clean[i] == '-')) {
-            ++i;
+            negativeExponent = clean[i++] == '-';
         }
         const std::size_t begin = i;
         while (i < clean.size() && isDigitChar(clean[i])) {
@@ -410,6 +390,10 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
         }
         if (i == begin) {
             return false;
+        }
+        const auto exponent = std::from_chars(clean.data() + begin, clean.data() + i, exponentMagnitude);
+        if (exponent.ec == std::errc::result_out_of_range) {
+            exponentMagnitude = std::numeric_limits<int>::max();
         }
     }
     if (digitsBeforeDot + digitsAfterDot == 0) {
@@ -436,7 +420,10 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
             return false;
         }
         result.value = sign * magnitude;
-        result.core = core;
+        const int fraction = boundedDecimalPlaces(digitsAfterDot);
+        result.decimalPlaces = negativeExponent
+            ? fraction + std::min(exponentMagnitude, std::numeric_limits<int>::max() - fraction)
+            : std::max(0, fraction - exponentMagnitude);
         return true;
     }
     double magnitude = 0.0;
@@ -446,7 +433,6 @@ bool parseNumericLiteral(std::string_view text, LiteralValue& result) {
     }
     result.value = sign * magnitude;
     result.negatesUnsigned = sign < 0.0 && mayNegateUnsigned(magnitude, base, suffix);
-    result.core = core;
     return true;
 }
 
@@ -606,23 +592,16 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
         if (typeStr == "int") {
             p.decimals = 0;
         } else {
-            // For float/double, detect decimals from values or default to 2
-            int maxDecs = 2;
-            const auto checkDecimals = [&](std::string_view valStr) {
-                const int dotIdx = utf16IndexOfDot(valStr);
-                if (dotIdx >= 0) {
-                    const int digits = utf16Length(valStr) - dotIdx - 1;
-                    if (digits > maxDecs) {
-                        maxDecs = digits;
-                    }
-                }
+            // Range endpoints use plain decimal notation. The default uses
+            // the places in the expanded C++ literal (2e-4 is 0.0002).
+            const auto rangePlaces = [](std::string_view value) {
+                const auto dot = value.find('.');
+                return dot == std::string_view::npos ? 0 : boundedDecimalPlaces(value.size() - dot - 1);
             };
+            p.decimals = std::max(2, literal.decimalPlaces);
             if (hasRange) {
-                checkDecimals(minStr);
-                checkDecimals(maxStr);
+                p.decimals = std::max({p.decimals, rangePlaces(minStr), rangePlaces(maxStr)});
             }
-            checkDecimals(literal.core);
-            p.decimals = maxDecs;
         }
     }
 

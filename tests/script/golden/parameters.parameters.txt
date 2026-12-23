@@ -12,7 +12,7 @@ outsideRange	outsideRange	10	500	500	2	0	10	7
 swappedRange	swappedRange	-10	10	5	2	0	11	7
 decimals	decimals	0.10000000000000001	9.9900000000000002	1.2345600000000001	5	0	12	7
 outOfRangeInt	outOfRangeInt	0	300	300	0	0	13	4
-expVal	expVal	0	300	150	3	0	14	7
+expVal	expVal	0	300	150	2	0	14	7
 tabbed	tabbed	0	6	3	0	0	15	5
 badRange	badRange	0	10	5	2	0	18	7
 trailing	trailing	0	100	0	0	0	19	4

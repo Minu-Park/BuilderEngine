@@ -1398,6 +1398,21 @@ void interactiveLiteralDefaults() {
     expectParam("double probe = .5; // @interactive", 0.5);
     expectParam("double probe = 5.; // @interactive", 5.0);
     expectParam("double probe = 1e2; // @interactive", 100.0);
+    // An exponent shifts the same displayed decimal places as writing the
+    // decimal out. Keep the two-place floor and still honor explicit bounds.
+    const auto expectedPlaces = [](const char* line, int places) {
+        const auto parameters = parseParameters(line);
+        CHECK(parameters.size() == 1);
+        if (parameters.size() == 1) {
+            CHECK(parameters[0].decimals == places);
+        }
+    };
+    expectedPlaces("double fine = 2e-4; // @interactive", 4);
+    expectedPlaces("double fine = 0.0002; // @interactive", 4);
+    expectedPlaces("float fine = 2.5E-4f; // @interactive", 5);
+    expectedPlaces("double fine = 1.2345e+1; // @interactive", 3);
+    expectedPlaces("double fine = 1.2345e+2; // @interactive", 2);
+    expectedPlaces("double fine = 2e-4; // @interactive-range(0, 0.00015)", 5);
     // A suffixed literal has the value of its own type before conversion.
     expectParam("double probe = 16777217.0f; // @interactive", 16777216.0);
     expectParam("double probe = -16777217.0F; // @interactive", -16777216.0);
