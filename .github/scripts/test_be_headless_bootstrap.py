@@ -167,6 +167,10 @@ class HeadlessParallelAndWorkflowTests(unittest.TestCase):
     def test_be_headless_workflow_uses_pinned_qt_bootstrap_and_four_way_parallel(self):
         text = (HERE.parent / "workflows" / "be-headless.yml").read_text(encoding="utf-8")
         self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
+        self.assertIn("ubuntu-24.04", text)
+        self.assertIn("windows-2022", text)
+        self.assertNotIn("macos-", text)
+        self.assertNotIn("runner.os == 'macOS'", text)
         self.assertIn("bootstrap_qt.py", text)
         self.assertIn("libgl-dev", text)
         self.assertIn("bootstrap_llvm.py", text)
