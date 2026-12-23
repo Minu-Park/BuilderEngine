@@ -2,6 +2,7 @@
 // QCoreApplication: the public API is std-only and usable from a headless
 // consumer.
 #include "builder/engine/process.hpp"
+#include "script/script_internal.hpp"
 #include "test_support.hpp"
 
 #include <iostream>
@@ -319,6 +320,40 @@ void cancelRealCompile() {
     CHECK(removeTempDir(dir));
 }
 
+#if defined(_WIN32)
+// A process started while a script source is being written must not keep the
+// file open: the compiler opens it with read sharing only.
+void writtenSourceStaysReadableWhileAChildRuns() {
+    const fs::path dir = unicodeTempDir("source");
+    const fs::path src = dir / "dynamic_filter.cpp";
+    const fs::path started = dir / "started";
+    const fs::path done = dir / "done";
+    std::FILE* file = builder::script::detail::openForWriting(src);
+    CHECK(file != nullptr);
+    if (!file) return;
+    auto spec = pwsh("[System.IO.File]::WriteAllText($env:STARTED, ''); "
+                     "while (-not (Test-Path -LiteralPath $env:DONE)) { Start-Sleep -Milliseconds 50 }");
+    spec.environment = {{"STARTED", utf8Path(started)}, {"DONE", utf8Path(done)}};
+    spec.timeout = std::chrono::milliseconds(60000);
+    ProcessResult child;
+    std::thread runner([&] { child = runProcess(spec); });
+    CHECK(waitUntil([&] { return fs::exists(started); }, 30000));
+    CHECK(std::fputs("int value;\n", file) >= 0);
+    CHECK(std::fclose(file) == 0);
+    const HANDLE reader = CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const DWORD error = reader == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+    if (error != ERROR_SUCCESS) std::cerr << "source open failed: error " << error << "\n";
+    CHECK(error == ERROR_SUCCESS);
+    if (reader != INVALID_HANDLE_VALUE) CloseHandle(reader);
+    writeFile(done, "");
+    runner.join();
+    // The child was still running during the check only if it saw `done`.
+    CHECK(child.status == ProcessStatus::Exited && child.exitCode == 0);
+    CHECK(removeTempDir(dir));
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -332,6 +367,9 @@ int main() {
         environmentSnapshotAndStdin();
         compileAndRunInUnicodePath();
         cancelRealCompile();
+#if defined(_WIN32)
+        writtenSourceStaysReadableWhileAChildRuns();
+#endif
     } catch (const std::exception& e) {
         std::cerr << "process_tests: uncaught exception: " << e.what() << "\n";
         return 1;

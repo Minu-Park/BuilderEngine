@@ -259,6 +259,9 @@ crash or a failure without output, the first line of `logUtf8` gives the
 signal, exception code or exit code),
 cancellation and timeout map to `Cancelled` and `TimedOut`. A request
 already cancelled at admission returns without touching its scratch directory.
+The generated source is written through a handle that child processes do not
+inherit, so a tool started at the same moment, such as clangd, cannot keep the
+file open and block the compiler on Windows.
 Environment validation, planning or compiler-start failures are
 `ToolchainUnavailable` with the reason in `logUtf8`. Mapped compiler
 diagnostics become `contracts::Diagnostic` byte ranges over the request
