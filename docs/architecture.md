@@ -290,8 +290,8 @@ range of that type, so the generated `static_cast` can never go out of range.
 The generated variable has the declared type, so overload resolution, `auto`
 and `sizeof` in the script match the written declaration.
 The default has the value the compiler gives the written declaration: a
-literal is rounded to the type its suffix names, and a `float` declaration
-to `float`. A default this cannot reproduce, such as a negated unsigned
+literal is rounded to the type its suffix names, then truncated for an `int`
+declaration or rounded to `float` for a `float` declaration. A default this cannot reproduce, such as a negated unsigned
 literal in a `double`, stays ordinary code.
 Generated defaults round-trip exactly: the emitted text is the smallest
 `%g` precision from 6 to 17 that parses back to the same
@@ -910,7 +910,8 @@ with no group title or border: bools are caller-owned `Ui.CheckBox`es
 (`toggleIntent` calls `setParameterValue`), numerics pair a label and a
 `Ui.NumericField` (int mode at zero decimals) with the module-local
 `ParameterSlider` (caller-owned `value`, `valueRequested` on drag/keys,
-quantized and clamped steps by decimals, styled only from theme roles), and
+steps quantized and clamped to the same decimal precision as the field's
+Up/Down steps, styled only from theme roles), and
 an empty build shows a `secondaryText` hint instead. Save and open failures
 are reported through the view's `errorOccurred(title, message)` signal for the
 host to present; dialogs themselves stay with the host (`requestOpen`,

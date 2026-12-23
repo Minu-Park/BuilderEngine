@@ -1150,6 +1150,8 @@ private slots:
         v.setSource("bool flag = true; // @interactive\n"
                     "int gain = 5; // @interactive-range(0, 10)\n"
                     "double ratio = 0.5; // @interactive-range(0.25, 1.5)\n"
+                    "double fine = 0.0002; // @interactive-range(0, 0.0004)\n"
+                    "int threshold = 2.9; // @interactive-range(0, 10)\n"
                     "auto img = get().image();\n"
                     "if (img.isValid()) {\n    show(img);\n}\n");
 
@@ -1158,13 +1160,13 @@ private slots:
         v.model->build();
         QVERIFY2(watcher.wait(), "build did not finish");
         QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
-        QCOMPARE(v.model->parameters().size(), 3);
+        QCOMPARE(v.model->parameters().size(), 5);
 
         v.activateTab(QStringLiteral("parameters"));
         QTest::qWait(100);
         QQuickItem* repeater = findItem(v.root, "parameterRepeater");
         QVERIFY(repeater);
-        QTRY_COMPARE(repeater->property("count").toInt(), 3);
+        QTRY_COMPARE(repeater->property("count").toInt(), 5);
         QVERIFY(!findItem(v.root, "ProcessingParamEmpty")->property("visible").toBool());
 
         QSignalSpy requested(v.model, &ScriptEditorModel::parameterValueRequested);
@@ -1233,6 +1235,23 @@ private slots:
         QCoreApplication::processEvents();
         const double ratio = v.model->parameters().at(2).toMap().value(QStringLiteral("value")).toDouble();
         QVERIFY2(std::abs(ratio - 0.88) < 1e-9, qPrintable(QStringLiteral("ratio=%1").arg(ratio)));
+
+        // The slider and field must both be useful for the four-decimal range.
+        auto* fineSlider = parameterControl(v, QStringLiteral("fine"), "ProcessingParamSlider");
+        auto* fineField = parameterControl(v, QStringLiteral("fine"), "ProcessingParamSpinBox");
+        QVERIFY(fineSlider && fineField);
+        fineSlider->forceActiveFocus();
+        QVERIFY(fineSlider->hasActiveFocus());
+        QTest::keyClick(v.view.get(), Qt::Key_End);
+        QTRY_COMPARE(fineField->property("valueText").toString(), QStringLiteral("0.0004"));
+        QTest::keyClick(v.view.get(), Qt::Key_Left);
+        QTRY_COMPARE(fineField->property("valueText").toString(), QStringLiteral("0.0003"));
+        QVERIFY(QMetaObject::invokeMethod(fineField, "requestStep", Q_ARG(QVariant, QVariant(false))));
+        QTRY_COMPARE(fineField->property("valueText").toString(), QStringLiteral("0.0002"));
+
+        auto* threshold = parameterControl(v, QStringLiteral("threshold"), "ProcessingParamSpinBox");
+        QVERIFY(threshold);
+        QCOMPARE(threshold->property("valueText").toString(), QStringLiteral("2"));
     }
 
     void themeChangeUpdatesViewAndSlider() {
