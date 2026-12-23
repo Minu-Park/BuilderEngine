@@ -168,6 +168,7 @@ class HeadlessParallelAndWorkflowTests(unittest.TestCase):
         text = (HERE.parent / "workflows" / "be-headless.yml").read_text(encoding="utf-8")
         self.assertIn("CMAKE_BUILD_PARALLEL_LEVEL: 4", text)
         self.assertIn("bootstrap_qt.py", text)
+        self.assertIn("libgl-dev", text)
         self.assertIn("bootstrap_llvm.py", text)
         self.assertIn("check-headless.py", text)
         self.assertNotIn("install-qt-action", text)

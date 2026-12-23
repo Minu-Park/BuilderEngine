@@ -48,7 +48,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gnupg procps
+          # libgl-dev satisfies WrapOpenGL when BuilderEnginePolicyRejectsGuiLink
+          # resolves Qt6::Gui to verify that Engine rejects GUI linkage.
+          sudo apt-get install -y --no-install-recommends gnupg procps libgl-dev
           curl -fsSL -o /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
           test -s /tmp/llvm-snapshot.gpg.key
           # The published key is ASCII-armored; apt keyrings referenced by
