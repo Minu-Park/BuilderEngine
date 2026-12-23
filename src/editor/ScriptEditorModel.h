@@ -129,6 +129,8 @@ public:
     // Removes the current document (refused for the final one).
     Q_INVOKABLE void removeCurrent();
     // Imports a file; {ok, message}. Paths come from host dialogs.
+    // Selects the existing editor document for the same canonical file;
+    // imports a new document only when it is not already open here.
     Q_INVOKABLE QVariantMap openFile(const QString& path);
     // Saves the current document to its path (`path` empty) or to `path`
     // (default extension ensured), overwriting; {ok, message}. An untitled
