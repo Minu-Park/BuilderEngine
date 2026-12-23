@@ -5,7 +5,6 @@
 # not installed. Like the editor tests, the example is host composition: it
 # links the PlaygroundUI SDK once (single static plugin/theme authority).
 find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickWidgets Widgets)
-find_package(PlaygroundUI CONFIG REQUIRED)
 set(CMAKE_AUTOMOC ON)
 
 qt_add_executable(BuilderEngineScriptEditorHost main.cpp)

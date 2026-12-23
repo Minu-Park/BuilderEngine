@@ -39,7 +39,12 @@ cmake -S . -B build-editor -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DBUILDER_ENGINE_BUILD_EDITOR=ON "-DCMAKE_PREFIX_PATH=<qt-prefix>;<playgroundui-prefix>"
 ```
 
-The SDK must be built with the same Qt version, compiler and build type.
+The SDK must be built with the same Qt version, compiler and build type, and
+provide `Playground.UI`'s `SplitView.secondCollapsed` property (use a current
+Playground DesignSystem `PluginSDK`). A matching package version is not enough.
+The standalone editor tests and example check the installed QML with the Qt
+kit's `qmllint` at configure time; building only the editor library or the
+HEADLESS profile does not perform this check.
 
 On Windows, run the commands from an MSVC x64 developer prompt
 (`vcvars64.bat`) so `cl`, `INCLUDE` and `LIB` are set; use the Qt MSVC kit
