@@ -50,8 +50,6 @@ add_custom_target(builder_engine_version
 option(BUILDER_ENGINE_BUILD_TESTS "Build BuilderEngine tests" ${PROJECT_IS_TOP_LEVEL})
 option(BUILDER_ENGINE_BUILD_EDITOR
     "Build the BuilderEditor Qt Quick module (needs Qt Gui/Qml/Quick; its tests also need the PlaygroundUI SDK)" OFF)
-option(BUILDER_ENGINE_BUILD_LEGACY
-    "Build the imported legacy CodeEditor widget (reference only; not installed)" OFF)
 option(BUILDER_ENGINE_BUILD_EXAMPLES
     "Build the script editor host example (needs BUILDER_ENGINE_BUILD_EDITOR; not installed)" OFF)
 
@@ -258,14 +256,4 @@ endif()
 if(BUILDER_ENGINE_BUILD_EXAMPLES)
     enable_testing()
     add_subdirectory(examples/script-editor-host)
-endif()
-
-# Legacy CodeEditor, imported verbatim (docs/provenance.md). It stays a
-# separate Qt Widgets target outside the Engine boundary and is never
-# installed; the dependency policy forbids the Engine from linking it.
-if(BUILDER_ENGINE_BUILD_LEGACY)
-    # A plain directory-scope variable (the legacy option() reads it), not a
-    # cache entry forced into a parent build.
-    set(CODEEDITOR_BUILD_TESTS ${BUILDER_ENGINE_BUILD_TESTS})
-    add_subdirectory(legacy/CodeEditor)
 endif()

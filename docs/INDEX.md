@@ -16,7 +16,7 @@ Apply [AGENTS.md](../AGENTS.md) once. Consult [MEMORY.md](../MEMORY.md) only for
 | Documentation changes | [documentation](workflow/documentation.md) | — |
 | Test design and regression selection | [test-design](workflow/test-design.md) | [validation](operations/validation.md) |
 | Engine targets, dependency boundaries, script layer, runtime and BuilderEditor | [architecture](architecture.md) | [build](operations/build.md) |
-| Provenance of imported legacy and script code | [provenance](provenance.md) | [architecture](architecture.md) |
+| Provenance of imported code | [provenance](provenance.md) | [architecture](architecture.md) |
 | Build, native and headless validation | [build](operations/build.md) | [validation](operations/validation.md), [README](../README.md) |
 
 ## Evidence and history

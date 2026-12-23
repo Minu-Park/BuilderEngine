@@ -2,7 +2,7 @@ userScriptStartLine=1744
 sourceMap=21
 1778	4	4	8
 1779	4	7	11
-1780	5	6	8
+1780	4	6	8
 1781	4	5	8
 1782	4	5	7
 1783	4	5	9
@@ -1802,7 +1802,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
 
     int plainInt = static_cast<int>((paramCount > 0) ? params[0] : 42);
     double plainDouble = (paramCount > 1) ? params[1] : 3.14;
-    double floatVal = (paramCount > 2) ? params[2] : 2.5;
+    float floatVal = static_cast<float>((paramCount > 2) ? params[2] : 2.5);
     bool boolTrue = ((paramCount > 3) ? params[3] : 1) > 0.5;
     bool boolOne = ((paramCount > 4) ? params[4] : 1) > 0.5;
     bool boolFalse = ((paramCount > 5) ? params[5] : 0) > 0.5;

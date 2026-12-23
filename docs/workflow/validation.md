@@ -21,7 +21,7 @@ Opening, synchronizing, reopening or marking a pull request ready starts BE Vali
 - A per-PR concurrency group with `cancel-in-progress: true`, so a new push cancels the superseded run.
 - Draft pull requests are skipped; `ready_for_review` starts the run.
 
-After the plan selects the full scope, the workflow calls the [BE headless checks](../../.github/workflows/be-headless.yml) lane: Windows, macOS and Linux runners configure the `be-headless-*` preset (tests ON; editor, legacy and examples OFF), build with a pinned Qt 6.12.0 Core kit, and run the full ctest roster with the real clang/clangd toolchain. The lane fails closed on any harness toolchain skip, on any skipped/failed/error JUnit case, and on any roster mismatch. The editor configuration is not part of this lane: it needs the PlaygroundUI SDK, which does not exist standalone, and stays covered by Playground CI and manual runs.
+After the plan selects the full scope, the workflow calls the [BE headless checks](../../.github/workflows/be-headless.yml) lane: Windows, macOS and Linux runners configure the `be-headless-*` preset (tests ON; editor and examples OFF), build with a pinned Qt 6.12.0 Core kit, and run the full ctest roster with the real clang/clangd toolchain. The lane fails closed on any harness toolchain skip, on any skipped/failed/error JUnit case, and on any roster mismatch. The editor configuration is not part of this lane: it needs the PlaygroundUI SDK, which does not exist standalone, and stays covered by Playground CI and manual runs.
 
 This intentionally differs from GE/PG: BE has a single cheap headless lane on GitHub-hosted runners in a public repository, so it runs on every PR head instead of admitting manual dispatches from trusted main.
 

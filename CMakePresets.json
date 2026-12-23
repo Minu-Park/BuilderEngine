@@ -4,14 +4,13 @@
     {
       "name": "be-headless",
       "hidden": true,
-      "displayName": "BE headless (tests on; editor, legacy and examples off)",
+      "displayName": "BE headless (tests on; editor and examples off)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/headless",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "BUILDER_ENGINE_BUILD_TESTS": "ON",
         "BUILDER_ENGINE_BUILD_EDITOR": "OFF",
-        "BUILDER_ENGINE_BUILD_LEGACY": "OFF",
         "BUILDER_ENGINE_BUILD_EXAMPLES": "OFF"
       }
     },

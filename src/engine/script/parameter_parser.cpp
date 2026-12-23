@@ -543,9 +543,10 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
             return false;
         }
         p.defaultValue = literal.value;
-        // The generated variable is a double, so round a float default here
-        // to start from the value the written declaration has.
+        // Round a float default here, so the slider starts from the value the
+        // written declaration has.
         if (typeStr == "float") {
+            p.isFloat = true;
             p.defaultValue = static_cast<double>(static_cast<float>(literal.value));
         }
 
@@ -589,22 +590,16 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
             p.maxValue = p.defaultValue;
         }
 
-        // An int slider always feeds static_cast<int>(...), so its
-        // bounds must stay inside the int range however they were
+        // An int or float slider always feeds a static_cast to that type, so
+        // its bounds must stay inside the type's range however they were
         // derived (the default*2 heuristic included).
         if (typeStr == "int") {
-            if (p.minValue < intMin) {
-                p.minValue = intMin;
-            }
-            if (p.minValue > intMax) {
-                p.minValue = intMax;
-            }
-            if (p.maxValue < intMin) {
-                p.maxValue = intMin;
-            }
-            if (p.maxValue > intMax) {
-                p.maxValue = intMax;
-            }
+            p.minValue = std::clamp(p.minValue, intMin, intMax);
+            p.maxValue = std::clamp(p.maxValue, intMin, intMax);
+        } else if (p.isFloat) {
+            const double floatMax = static_cast<double>(std::numeric_limits<float>::max());
+            p.minValue = std::clamp(p.minValue, -floatMax, floatMax);
+            p.maxValue = std::clamp(p.maxValue, -floatMax, floatMax);
         }
 
         // Determine decimals

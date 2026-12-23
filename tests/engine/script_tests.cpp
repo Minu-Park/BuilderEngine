@@ -1,6 +1,5 @@
 // Script layer tests: byte-for-byte comparison against the PG goldens in
-// tests/script/golden (regeneration: tools/script-golden, see the golden
-// README), plus real-toolchain compiles of the generated source. This TU is
+// tests/script/golden (see the golden README), plus real-toolchain compiles of the generated source. This TU is
 // std-only and links BuilderEngine::Engine, like toolchain_tests.
 #include "builder/script/build.hpp"
 #include "builder/script/language.hpp"
@@ -333,7 +332,7 @@ GeneratedSource withoutParameterLineDirectives(const GeneratedSource& generated,
         const std::size_t first = line.find_first_not_of(' ');
         if (first == std::string::npos) return nullptr;
         for (const Parameter& parameter : parameters) {
-            for (const char* type : {"int ", "double ", "bool "}) {
+            for (const char* type : {"int ", "float ", "double ", "bool "}) {
                 if (line.compare(first, std::strlen(type) + parameter.varName.size() + 3,
                                  std::string(type) + parameter.varName + " = ") == 0) {
                     return &parameter;
@@ -1407,6 +1406,22 @@ void interactiveLiteralDefaults() {
     expectParam("float probe = 0.1; // @interactive", static_cast<double>(0.1f));
     expectParam("float probe = 16777217; // @interactive", 16777216.0);
     expectNoParam("float probe = 1e300; // @interactive");
+    {
+        // Every value the slider can send fits the generated float.
+        constexpr double floatMax = static_cast<double>(std::numeric_limits<float>::max());
+        const std::string huge = "1" + std::string(40, '0'); // ranges take no exponent
+        for (const std::string& line : {"float probe = 1.0f; // @interactive-range(-" + huge + ", " + huge + ")",
+                                        std::string("float probe = 3e38f; // @interactive")}) {
+            const std::vector<Parameter> parameters = parseParameters(line);
+            CHECK(parameters.size() == 1U);
+            if (parameters.size() != 1U) continue;
+            CHECK(parameters[0].isFloat);
+            CHECK(parameters[0].minValue >= -floatMax);
+            CHECK(parameters[0].maxValue == floatMax);
+        }
+        const std::vector<Parameter> wide = parseParameters("double probe = 1.0; // @interactive-range(0, " + huge + ")");
+        CHECK(wide.size() == 1U && !wide[0].isFloat && wide[0].maxValue == 1e40);
+    }
     expectNoParam("double probe = 1e39f; // @interactive");
     // Negating an unsigned literal wraps, so the line stays ordinary code.
     expectNoParam("double probe = -5u; // @interactive");

@@ -3,8 +3,8 @@
 #   GUI : no Qt GUI/Widgets/Quick/QML (Engine aggregate)
 #   EDITOR : Qt Quick presentation; no Qt Widgets and no PlaygroundUI link
 #            (the host owns the single Playground.UI plugin) (BuilderEditor)
-# Every policy also forbids Playground targets, the GraphicsViewer, VTK and
-# the legacy CodeEditor widget; ALL and GUI also forbid the BuilderEditor.
+# Every policy also forbids Playground targets, the GraphicsViewer and VTK;
+# ALL and GUI also forbid the BuilderEditor.
 # Checked once all targets exist, over the transitive
 # LINK_LIBRARIES/INTERFACE_LINK_LIBRARIES closure.
 
@@ -40,7 +40,7 @@ function(_builder_engine_check target level)
     _builder_engine_collect(${target} deps)
     # Patterns live here: the deferred call runs in the top-level directory
     # scope, where variables of this file's including directory are not set.
-    set(patterns "^Playground" "GraphicsViewer" "^VTK::" "^vtk" "^CodeEditor(::|$)")
+    set(patterns "^Playground" "GraphicsViewer" "^VTK::" "^vtk")
     set(editor_patterns "BuilderEngineEditor" "^BuilderEngine::Editor$")
     if(level STREQUAL "ALL")
         # An ALL target may also not pull in any other engine object/static

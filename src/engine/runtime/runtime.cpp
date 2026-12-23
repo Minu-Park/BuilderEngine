@@ -196,18 +196,14 @@ private:
     return std::shared_ptr<const void>(block.owner, block.data + offset);
 }
 
+// The make* conversions take views that passed validOutputView().
 [[nodiscard]] RuntimeRange makeRuntimeRange(const RuntimeFrameView::Range& view,
     const SampleStorageFactory& storageFactory, const bool independent)
 {
     RuntimeRange range;
     range.resourceId=view.resourceId?view.resourceId:"range";
     range.displayName=view.displayName?view.displayName:"Range"; range.groupId=view.groupId?view.groupId:"script.output";
-    if (view.width <= 0 || view.height <= 0 || !view.zValues) return range;
-    const auto width = static_cast<std::size_t>(view.width);
-    const auto height = static_cast<std::size_t>(view.height);
-    if (height > std::numeric_limits<std::size_t>::max() / width) return range;
-    const auto count = width * height;
-    if ((view.xValues == nullptr) != (view.yValues == nullptr)) return {};
+    const auto count = static_cast<std::size_t>(view.width) * static_cast<std::size_t>(view.height);
     range.width = view.width;
     range.height = view.height;
     range.lengthUnit = static_cast<RuntimeLengthUnit>(view.lengthUnit);
@@ -297,11 +293,8 @@ private:
     RuntimePointCloud cloud;
     cloud.resourceId=view.resourceId?view.resourceId:"point-cloud";
     cloud.displayName=view.displayName?view.displayName:"Point Cloud"; cloud.groupId=view.groupId?view.groupId:"script.output";
-    if (!view.xyz || view.pointCount <= 0 || view.pointStep < static_cast<std::int32_t>(sizeof(float) * 3U)) return cloud;
     const auto count = static_cast<std::size_t>(view.pointCount);
-    if (count > std::numeric_limits<std::size_t>::max() / 3U) return cloud;
-    const bool withRgb = view.rgb && view.rgbByteCount == static_cast<std::int32_t>(count * 3U);
-    if (view.rgb && !withRgb) return {};
+    const bool withRgb = view.rgb != nullptr;
     cloud.coordinateUnit = static_cast<RuntimeLengthUnit>(view.coordinateUnit);
     const auto copyXyz = [&](float* destination) {
         for (std::size_t index = 0; index < count; ++index) {
@@ -412,11 +405,6 @@ private:
 {
     RuntimeImage image;
     const std::size_t size = imageByteSize(height, stride);
-    if (!data || width <= 0 || height <= 0 || stride <= 0 || size == 0 || pixelFormat == 0) {
-        leaseGuard.releaseNow();
-        return image;
-    }
-
     if (snapshotFactory) {
         try { image.storage = snapshotFactory(data, size, independent); }
         catch (...) { image.storage.reset(); }
@@ -457,8 +445,8 @@ private:
 }
 
 /**
- * Shape check of one output view, equivalent to the validation the owned-copy conversion performs
- * (same bounds, same rejections), without reading or copying any sample.
+ * The shape rules of one output view, for the view sink and the owned copy alike. Reads no sample; the
+ * conversions below only add the limits of the storage they copy into.
  */
 [[nodiscard]] bool validOutputView(const RuntimeFrameView& view) noexcept
 {
@@ -1052,24 +1040,37 @@ void Runtime::dispatchScriptFrame(
             self->dispatchLog("Unknown script frame callback exception.", true);
         }
     };
+    const auto rejectPayload = [self, invocation] {
+        if (invocation) invocation->rejected = true;
+        self->dispatchLog(
+            invocation
+                ? "show() rejected an invalid frame payload; this invocation publishes no output."
+                : "show() rejected an invalid frame payload.",
+            true);
+    };
+    // Every component declared in presentMask must validate. A malformed
+    // component rejects the complete frame before anything is copied; inside a
+    // synchronous invocation it also rejects every other output of it.
+    if (!validOutputView(*view)) {
+        if (leaseId && releaseImage) releaseImage(leaseId);
+        rejectPayload();
+        return;
+    }
     const FrameViewSink& viewSink = invocation ? invocation->callbacks.frameViewOutput : asyncViewSink;
     if (viewSink) {
         // The sink performs the one copy (or references recognized storage) before the script's memory
         // can change, so no owned intermediate is built here.
-        const bool valid = validOutputView(*view);
         bool accepted = false;
-        if (valid) {
-            try {
-                accepted = viewSink(destination, *view);
-            } catch (const std::exception& exception) {
-                if (leaseId && releaseImage) releaseImage(leaseId);
-                reportCallbackFailure(exception.what());
-                return;
-            } catch (...) {
-                if (leaseId && releaseImage) releaseImage(leaseId);
-                reportCallbackFailure(nullptr);
-                return;
-            }
+        try {
+            accepted = viewSink(destination, *view);
+        } catch (const std::exception& exception) {
+            if (leaseId && releaseImage) releaseImage(leaseId);
+            reportCallbackFailure(exception.what());
+            return;
+        } catch (...) {
+            if (leaseId && releaseImage) releaseImage(leaseId);
+            reportCallbackFailure(nullptr);
+            return;
         }
         if (leaseId && releaseImage) releaseImage(leaseId);
         if (accepted) {
@@ -1077,20 +1078,11 @@ void Runtime::dispatchScriptFrame(
             return;
         }
         if (invocation) invocation->rejected = true;
-        if (!valid) {
-            self->dispatchLog(
-                invocation
-                    ? "show() rejected an invalid frame payload; this invocation publishes no output."
-                    : "show() rejected an invalid frame payload.",
-                true);
-        }
         return;
     }
-    // Every component declared in presentMask must validate. A malformed
-    // component rejects the complete frame; inside a synchronous invocation it
-    // also rejects every other output of that invocation.
-    bool malformed = (view->presentMask & ~7U) != 0U
-        || (view->imageCount > 0 && (view->presentMask & 1U) == 0U);
+    // Set when a valid component could not be stored (a storage limit, or a
+    // factory that refused the block); the complete frame is refused then too.
+    bool refused = false;
     RuntimeFrame outputFrame;
     ImageLeaseGuard frameLeaseGuard(leaseId, releaseImage);
     // Building the owned frame can throw (a sample storage factory, or
@@ -1098,35 +1090,26 @@ void Runtime::dispatchScriptFrame(
     // path: refuse the output, publish nothing partial, and never unwind
     // into the script (on a script thread that would terminate).
     try {
-        if(view->imageCount<0 || view->imageCount>1024 || (view->imageCount && !view->images)) malformed=true;
-        if ((view->presentMask & 1U) != 0U && view->imageCount>0 && !malformed) {
-            std::vector<std::string> ids;
-            std::size_t copiedBytes=0;
+        if (view->imageCount > 0) {
             for(std::int32_t index=0;index<view->imageCount;++index) {
                 const auto& value=view->images[index];
                 RuntimeImageResource resource;
-                if(value.height<=0 || value.stride<=0 || static_cast<std::size_t>(value.height)>512U*1024U*1024U/static_cast<std::size_t>(value.stride)) { malformed=true; break; }
-                const auto byteCount=static_cast<std::size_t>(value.height)*value.stride;
-                if(copiedBytes>512U*1024U*1024U-byteCount) { malformed=true; break; }
-                copiedBytes+=byteCount;
-                if(!value.id || !*value.id || value.bitAlignment<0 || value.bitAlignment>2 || value.registration<0 || value.registration>3
-                    || std::find(ids.begin(),ids.end(),value.id)!=ids.end()) { malformed=true; break; }
                 resource.descriptor={value.id,value.displayName?value.displayName:"",value.groupId?value.groupId:"",value.registeredResourceId?value.registeredResourceId:"",value.registration};
-                ids.push_back(resource.descriptor.id); resource.bitAlignment=value.bitAlignment;
+                resource.bitAlignment=value.bitAlignment;
                 resource.image = makeRuntimeImage(
                     value.data, value.width, value.height, value.stride, value.pixelFormat, value.bitsPerPixel,
                     value.sourceFormat, ImageLeaseGuard(0, releaseImage), loader, snapshotFactory, independent);
-                if(!resource.image.isValid()) { malformed=true; break; }
+                if(!resource.image.isValid()) { refused=true; break; }
                 outputFrame.images.push_back(std::move(resource));
             }
             frameLeaseGuard.releaseNow();
-        } else if ((view->presentMask & 1U) != 0U && view->imageCount==0) {
+        } else if ((view->presentMask & 1U) != 0U) {
             outputFrame.image = makeRuntimeImage(view->image.data, view->image.width, view->image.height,
                 view->image.stride, view->image.pixelFormat, view->image.bitsPerPixel,
                 view->image.sourceFormat, std::move(frameLeaseGuard), loader, snapshotFactory, independent);
             if (!outputFrame.image->isValid()) {
                 outputFrame.image.reset();
-                malformed = true;
+                refused = true;
             }
         } else {
             frameLeaseGuard.releaseNow();
@@ -1136,7 +1119,7 @@ void Runtime::dispatchScriptFrame(
             if (range.isValid()) {
                 outputFrame.range = std::move(range);
             } else {
-                malformed = true;
+                refused = true;
             }
         }
         if ((view->presentMask & 4U) != 0U) {
@@ -1144,7 +1127,7 @@ void Runtime::dispatchScriptFrame(
             if (cloud.isValid()) {
                 outputFrame.pointCloud = std::move(cloud);
             } else {
-                malformed = true;
+                refused = true;
             }
         }
     } catch (const std::exception& exception) {
@@ -1158,15 +1141,8 @@ void Runtime::dispatchScriptFrame(
         reportCallbackFailure(nullptr);
         return;
     }
-    if (malformed || !outputFrame.isValid()) {
-        if (invocation) {
-            invocation->rejected = true;
-            self->dispatchLog(
-                "show() rejected an invalid frame payload; this invocation publishes no output.",
-                true);
-        } else {
-            self->dispatchLog("show() rejected an invalid frame payload.", true);
-        }
+    if (refused || !outputFrame.isValid()) {
+        rejectPayload();
         return;
     }
     try {

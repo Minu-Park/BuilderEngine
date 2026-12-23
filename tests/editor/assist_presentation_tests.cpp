@@ -29,6 +29,10 @@ Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
 
 namespace {
 
+// Deadline for clangd answers, not a product timing: the first parse of the
+// wrapper takes about 3 s alone but 27-30 s with 20 clangd processes running.
+constexpr int kClangdTimeoutMs = 60000;
+
 builder::engine::LanguageService::Options makeOptions(const QString& scratchDir) {
     builder::engine::LibraryRegistry registry;
     const builder::script::ScriptEnvironment environment =
@@ -386,16 +390,19 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
 
         QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
         QSignalSpy diagnosticsSpy(client, SIGNAL(diagnosticsReady()));
         const QString source = QStringLiteral("std::vector<int> v;\nv.push_b");
         local.bridge->loadText(QStringLiteral("std::vector<int> v;\nv"));
         QCoreApplication::processEvents();
+        // The sync is queued now, so diagnostics of the empty document the
+        // client synced first are no longer reported; drop earlier ones.
+        diagnosticsSpy.clear();
         // Wait until clangd has parsed the synced document; answering from
         // an unparsed snapshot yields kindless fallback items.
-        QTRY_VERIFY_WITH_TIMEOUT(diagnosticsSpy.count() >= 1, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(diagnosticsSpy.count() >= 1, kClangdTimeoutMs);
         local.setCursor(QStringLiteral("std::vector<int> v;\nv").size());
         auto popupListsPushBack = [&local] {
             for (const QVariant& item : local.popupItems()) {
@@ -407,14 +414,14 @@ private slots:
         };
         // Member access requests immediately while typing ".push_b".
         local.type(QStringLiteral(".push_b"));
-        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), kClangdTimeoutMs);
         local.key(Qt::Key_Escape);
         QVERIFY(!local.popupVisible());
         QCOMPARE(local.bridge->coreText(), source);
 
         // Explicit completion at the same caret shows it again for commit.
         local.key(Qt::Key_Space, Qt::ControlModifier);
-        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), kClangdTimeoutMs);
         int guard = 0;
         while (local.popupCurrentText() != QStringLiteral("push_back()") && guard++ < 100) {
             local.key(Qt::Key_Down);
@@ -426,7 +433,7 @@ private slots:
                                   QStringLiteral("std::vector<int> v;\nv.push_back()"), 5000);
         QCOMPARE(local.edit->property("cursorPosition").toInt(),
                  local.bridge->coreText().indexOf(QLatin1Char('(')) + 1);
-        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, kClangdTimeoutMs);
         const QVariantMap signature = signatureSpy.first().first().toMap();
         QCOMPARE(signature.value(QStringLiteral("status")).toInt(), 0);
         QVERIFY(signature.value(QStringLiteral("label")).toString().contains(QStringLiteral("push_back")));
@@ -444,7 +451,7 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
 
         const QString source = QStringLiteral("int good = 1;\nint other = 2;\n");
         local.bridge->loadText(source);
@@ -456,7 +463,7 @@ private slots:
         QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
         client->requestCompletion(4, QStringLiteral("int").toStdString(), false);
         local.setCursor(14);
-        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, kClangdTimeoutMs);
         QCoreApplication::processEvents();
         QVERIFY(!local.popupVisible());
 
@@ -468,7 +475,7 @@ private slots:
         const int countBefore = completionSpy.count();
         const int caretByte = local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt());
         client->requestCompletion(static_cast<size_t>(caretByte), "", false);
-        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() > countBefore, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() > countBefore, kClangdTimeoutMs);
         QCoreApplication::processEvents();
         QVERIFY(!local.popupVisible());
         local.edit->forceActiveFocus();
@@ -497,7 +504,7 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
 
         const QString source = QStringLiteral("double r = std::clamp(1.0, 0.0, 2.0);\nshow(1);\n");
         local.bridge->loadText(source);
@@ -508,7 +515,7 @@ private slots:
         const size_t showByte = sourceUtf8.find("show(") + 5;
         QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
         client->requestSignatureHelp(showByte);
-        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, kClangdTimeoutMs);
         const qulonglong revision = signatureSpy.first().first().toMap()
             .value(QStringLiteral("revision")).toULongLong();
         QVERIFY(revision > 0);
@@ -565,7 +572,7 @@ private slots:
         }
         QTRY_VERIFY_WITH_TIMEOUT(local.signatureVisible()
                                      && local.root->property("signatureLabelText").toString().contains(QStringLiteral("show")),
-                                 20000);
+                                 kClangdTimeoutMs);
         local.type(QStringLiteral(")"));
         QTRY_VERIFY_WITH_TIMEOUT(!local.signatureVisible(), 5000);
     }
@@ -600,14 +607,14 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
 
         // Diagnostic at the caret.
         const QString broken = QStringLiteral("int broken = undefined_name;\nint good = 1;\n");
         local.bridge->loadText(broken);
         QCoreApplication::processEvents();
         const int undefinedPos = broken.indexOf(QStringLiteral("undefined_name"));
-        QTRY_VERIFY_WITH_TIMEOUT(!local.bridge->diagnosticAt(undefinedPos).isEmpty(), 20000);
+        QTRY_VERIFY_WITH_TIMEOUT(!local.bridge->diagnosticAt(undefinedPos).isEmpty(), kClangdTimeoutMs);
         local.setCursor(undefinedPos + 2);
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
         QVERIFY(local.tooltipPlainText().startsWith(QStringLiteral("Error:")));
@@ -847,14 +854,14 @@ private slots:
             local.bridge->setLanguageClient(client);
             const int stoppedBefore = LanguageClient::stoppedServiceCount();
             client->start();
-            QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), 20000);
+            QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
             local.bridge->loadText(QStringLiteral("sho"));
             QCoreApplication::processEvents();
             local.setCursor(3);
             local.key(Qt::Key_Space, Qt::ControlModifier); // completion in flight
             delete local.view;
             local.view = nullptr;
-            QTRY_VERIFY_WITH_TIMEOUT(LanguageClient::stoppedServiceCount() > stoppedBefore, 20000);
+            QTRY_VERIFY_WITH_TIMEOUT(LanguageClient::stoppedServiceCount() > stoppedBefore, kClangdTimeoutMs);
             QCoreApplication::processEvents();
         }
     }

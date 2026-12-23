@@ -42,6 +42,7 @@ struct Parameter {
     double defaultValue = 0.0;
     int decimals = 0;
     bool isBool = false;
+    bool isFloat = false;     // declared `float`; the generated variable is one too
     int sourceLine = -1;      // 0-based
     int variableColumn = -1;  // UTF-8 byte column of varName
 };
