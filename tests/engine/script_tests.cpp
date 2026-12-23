@@ -702,7 +702,7 @@ void compileAndLoad(const std::string& tag,
     const std::string validation = build.validationError();
     if (!validation.empty()) {
         std::fprintf(stderr, "skip compile %s: %s\n", tag.c_str(), validation.c_str());
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return;
     }
     build.libraries = libraries;
@@ -715,7 +715,7 @@ void compileAndLoad(const std::string& tag,
     CHECK(plan.has_value());
     if (!plan) {
         std::fprintf(stderr, "prepareScriptBuild(%s) failed: %s\n", tag.c_str(), error.c_str());
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return;
     }
     CHECK(plan->configuration == configurationId(env));
@@ -734,7 +734,7 @@ void compileAndLoad(const std::string& tag,
     }
     CHECK(outcome.succeeded());
     if (!outcome.succeeded()) {
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return;
     }
     std::fprintf(stderr, "compiled %s -> %s\n", tag.c_str(), outcome.libraryPath.c_str());
@@ -760,7 +760,7 @@ void compileAndLoad(const std::string& tag,
     }
     // Unload before deleting the scratch dir: Windows locks loaded DLLs.
     library.release();
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void realCompiles() {
@@ -824,20 +824,15 @@ bool hasExactDiagnostic(const contracts::BuildResult& result, const std::string&
     return false;
 }
 
-int compilerProcessCountForBuildTests() {
-#if defined(_WIN32)
-    // The driver names detection prefers (clang-cl, then clang++) plus the
-    // cc1 child. MSVC cl.exe is excluded: unrelated MSBuild work on the
-    // machine would otherwise count as compiler processes left behind.
-    return static_cast<int>(processIdsByExeName("clang-cl.exe").size()
-        + processIdsByExeName("clang.exe").size()
-        + processIdsByExeName("clang++.exe").size());
-#else
-    engine::ProcessSpec probe;
-    probe.program = "/bin/sh";
-    probe.arguments = {"-c", "pgrep -f 'dynamic_filter[.]cpp' | wc -l"};
-    return std::atoi(engine::runProcess(probe).standardOutput.c_str());
-#endif
+std::vector<long long> ownCompilerProcessIdsForBuildTests() {
+    // Scoped to this test process's descendant tree so parallel CTest suites
+    // running their own compiles do not interfere with observation or teardown.
+    // On Windows, the driver names detection prefers (clang-cl, then clang++)
+    // plus the cc1 child; on POSIX, descendants compiling dynamic_filter.cpp.
+    return descendantCompilerProcessIds(
+        currentProcessIdForTests(),
+        "dynamic_filter.cpp",
+        {"clang-cl.exe", "clang.exe", "clang++.exe"});
 }
 
 void checkBuildEcho(const contracts::BuildResult& result, const ScriptBuildRequest& request,
@@ -889,7 +884,7 @@ void buildScriptSucceeded() {
         }
         library.release();
     }
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptPreservesLeadingConditionalIncludes() {
@@ -971,7 +966,7 @@ if (img.isValid()) show(img);
     const auto headerToken = buildScript(environment, request);
     CHECK(headerToken.status == contracts::BuildStatus::Failed);
     CHECK(headerToken.logUtf8.find("be_conservative_missing.hpp") != std::string::npos);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptFailedMapping() {
@@ -1018,7 +1013,7 @@ void buildScriptFailedMapping() {
     CHECK(parameterOk);
     CHECK(!result.logUtf8.empty());
     CHECK(result.logUtf8.find("dynamic_filter.cpp") != std::string::npos);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptWarningOnly() {
@@ -1062,7 +1057,7 @@ void buildScriptWarningOnly() {
     CHECK(!sawError);
     checkBuildEcho(result, request, environment);
     CHECK(!result.artifactPathUtf8.empty());
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptCancelledBeforePreparingScratch() {
@@ -1084,7 +1079,7 @@ void buildScriptCancelledBeforePreparingScratch() {
     CHECK(result.artifactPathUtf8.empty());
     CHECK(result.diagnostics.empty());
     CHECK(!fs::exists(scratch));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptCancelled() {
@@ -1112,13 +1107,18 @@ void buildScriptCancelled() {
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(120000);
 
-    const int compilerBaseline = compilerProcessCountForBuildTests();
     engine::CancelToken token;
     int observed = 0;
+    std::vector<long long> trackedPids;
     std::thread canceller([&] {
         waitUntil([&] {
-            observed = compilerProcessCountForBuildTests();
-            return observed >= compilerBaseline + 2;
+            const auto pids = ownCompilerProcessIdsForBuildTests();
+            for (long long pid : pids) {
+                if (std::find(trackedPids.begin(), trackedPids.end(), pid) == trackedPids.end())
+                    trackedPids.push_back(pid);
+            }
+            observed = static_cast<int>(pids.size());
+            return observed >= 2;
         }, 15000);
         token.cancel();
     });
@@ -1128,11 +1128,14 @@ void buildScriptCancelled() {
         dumpBuildResult("buildScriptCancelled", result, request.source);
     }
     CHECK(result.status == contracts::BuildStatus::Cancelled);
-    CHECK(observed >= compilerBaseline + 2);
+    CHECK(observed >= 2);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
-    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
-    fs::remove_all(dir);
+    CHECK(waitUntil([&] {
+        if (!ownCompilerProcessIdsForBuildTests().empty()) return false;
+        return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
+    }, 5000));
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptTimedOut() {
@@ -1153,7 +1156,6 @@ void buildScriptTimedOut() {
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(1);
 
-    const int compilerBaseline = compilerProcessCountForBuildTests();
     const contracts::BuildResult result = buildScript(environment, request);
     if (result.status != contracts::BuildStatus::TimedOut) {
         dumpBuildResult("buildScriptTimedOut", result, request.source);
@@ -1161,8 +1163,8 @@ void buildScriptTimedOut() {
     CHECK(result.status == contracts::BuildStatus::TimedOut);
     checkBuildEcho(result, request, environment);
     CHECK(result.artifactPathUtf8.empty());
-    CHECK(waitUntil([&] { return compilerProcessCountForBuildTests() <= compilerBaseline; }, 5000));
-    fs::remove_all(dir);
+    CHECK(waitUntil([&] { return ownCompilerProcessIdsForBuildTests().empty(); }, 5000));
+    CHECK(removeTempDir(dir));
 }
 
 void buildScriptToolchainUnavailable() {
@@ -1193,7 +1195,7 @@ void buildScriptToolchainUnavailable() {
     CHECK(result.artifactPathUtf8.empty());
     CHECK(result.diagnostics.empty());
     CHECK(result.logUtf8.find("missing-compiler.exe") != std::string::npos);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 #if !defined(_WIN32)
@@ -1228,7 +1230,7 @@ void buildScriptCompilerFailureReason() {
                     logOf("exit 3"));
     checkBytesEqual("reported failure log", "fatal: no space left\n",
                     logOf("echo 'fatal: no space left' >&2; exit 1"));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 #endif
 
@@ -1659,7 +1661,7 @@ void preambleParameterOrderAndMapping() {
     CHECK(preambleOk);
     CHECK(initOk);
     CHECK(processOk);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void compilesForInteractiveFixes() {
@@ -1873,7 +1875,7 @@ void buildScriptParameterIssuesWarn() {
         CHECK(result.logUtf8.find("dynamic_filter.cpp:3: warning: No slider for 'frozen'")
               != std::string::npos);
         CHECK(result.logUtf8.find("No slider for 'gain'") == std::string::npos);
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
     }
 
     // A failing build: the same warning alongside the compiler error.
@@ -1909,7 +1911,7 @@ void buildScriptParameterIssuesWarn() {
         }
         CHECK(result.logUtf8.find("dynamic_filter.cpp:1: warning: No slider for 'probe'")
               != std::string::npos);
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
     }
 
     // The log stays bounded by maxLogBytes; diagnostics and status do not move.
@@ -1930,39 +1932,47 @@ void buildScriptParameterIssuesWarn() {
         CHECK(result.logUtf8.size() <= 16U);
         CHECK(result.logTruncated);
         CHECK(scriptDiagnostics(result).size() == 1U);
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
     }
 }
 
 int main() {
-    numbersIgnoreCLocale();
-    generatedSourceGoldens();
-    catalogGoldens();
-    generatedSymbolGoldens();
-    buildLogGoldens();
-    documentGoldens();
-    analysisBuilderMatchesGenerator();
-    scriptEnvironmentDetection();
-    configurationIds();
-    generatedDefaultsRoundTrip();
-    interactiveLiteralDefaults();
-    parameterIssues();
-    nonParameterLinesStayLive();
-    preambleParameterOrderAndMapping();
-    realCompiles();
-    compilesForInteractiveFixes();
-    buildScriptSucceeded();
-    buildScriptPreservesLeadingConditionalIncludes();
-    buildScriptFailedMapping();
-    buildScriptWarningOnly();
-    buildScriptParameterIssuesWarn();
-    buildScriptCancelledBeforePreparingScratch();
-    buildScriptCancelled();
-    buildScriptTimedOut();
-    buildScriptToolchainUnavailable();
+    try {
+        numbersIgnoreCLocale();
+        generatedSourceGoldens();
+        catalogGoldens();
+        generatedSymbolGoldens();
+        buildLogGoldens();
+        documentGoldens();
+        analysisBuilderMatchesGenerator();
+        scriptEnvironmentDetection();
+        configurationIds();
+        generatedDefaultsRoundTrip();
+        interactiveLiteralDefaults();
+        parameterIssues();
+        nonParameterLinesStayLive();
+        preambleParameterOrderAndMapping();
+        realCompiles();
+        compilesForInteractiveFixes();
+        buildScriptSucceeded();
+        buildScriptPreservesLeadingConditionalIncludes();
+        buildScriptFailedMapping();
+        buildScriptWarningOnly();
+        buildScriptParameterIssuesWarn();
+        buildScriptCancelledBeforePreparingScratch();
+        buildScriptCancelled();
+        buildScriptTimedOut();
+        buildScriptToolchainUnavailable();
 #if !defined(_WIN32)
-    buildScriptCompilerFailureReason();
+        buildScriptCompilerFailureReason();
 #endif
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "script_tests: uncaught exception: %s\n", e.what());
+        return 1;
+    } catch (...) {
+        std::fprintf(stderr, "script_tests: uncaught non-std exception\n");
+        return 1;
+    }
     if (g_failures == 0) {
         std::printf("script_tests: all checks passed\n");
         return 0;

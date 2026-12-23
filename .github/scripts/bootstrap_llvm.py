@@ -36,19 +36,51 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def extract_tools(archive: Path, destination: Path, expected: str = SHA256) -> None:
-    """Verify the archive and copy only the selected tool files."""
-    if sha256_file(archive) != expected:
-        raise SystemExit("LLVM archive SHA-256 mismatch")
-    destination.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, "r:xz") as stream:
+def find_seven_zip() -> str | None:
+    found = shutil.which("7z")
+    if found:
+        return found
+    program_files = os.environ.get("ProgramFiles")
+    if program_files:
+        candidate = Path(program_files) / "7-Zip" / "7z.exe"
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def _extract_selected_members(tar_path: Path, destination: Path, *, mode: str) -> None:
+    with tarfile.open(tar_path, mode) as stream:
         members = stream.getmembers()
         for name in TOOLS:
             matches = [m for m in members if m.name.endswith("/bin/" + name)]
             if len(matches) != 1 or not (matches[0].isfile() or matches[0].islnk()):
                 raise SystemExit(f"LLVM archive must contain exactly one bin/{name}")
             with stream.extractfile(matches[0]) as source, (destination / name).open("wb") as target:
-                shutil.copyfileobj(source, target)
+                shutil.copyfileobj(source, target, 1024 * 1024)
+
+
+def extract_tools(archive: Path, destination: Path, expected: str = SHA256, *,
+                  seven_zip: str | None = None) -> None:
+    """Verify the archive and copy only the selected tool files."""
+    if sha256_file(archive) != expected:
+        raise SystemExit("LLVM archive SHA-256 mismatch")
+    destination.mkdir(parents=True, exist_ok=True)
+    decompressor = find_seven_zip() if seven_zip is None else seven_zip
+    if decompressor:
+        # Native 7-Zip decompresses .tar.xz far faster than Python's single-threaded
+        # lzma stream, and tarfile then resolves bin/ hardlinks in O(1) on the raw .tar.
+        with tempfile.TemporaryDirectory(prefix="llvm-tar-", dir=archive.parent) as unpack:
+            unpack_dir = Path(unpack)
+            subprocess.run(
+                [decompressor, "x", "-y", "-bb0", "-bd", "-mmt=4", f"-o{unpack_dir}", str(archive)],
+                check=True,
+            )
+            tars = sorted(unpack_dir.glob("*.tar"))
+            if len(tars) != 1:
+                raise SystemExit(f"Expected one unpacked LLVM tar archive, found {len(tars)}")
+            _extract_selected_members(tars[0], destination, mode="r:")
+            return
+    _extract_selected_members(archive, destination, mode="r:xz")
 
 
 def main() -> None:

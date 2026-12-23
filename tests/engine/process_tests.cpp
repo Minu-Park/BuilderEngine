@@ -106,7 +106,7 @@ void cancelTerminatesWholeTree() {
     }
     CHECK(seen == 2);
     CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void timeoutTerminatesTree() {
@@ -129,7 +129,7 @@ void timeoutTerminatesTree() {
     const long long grandchild = std::atoll(readFile(pids).c_str());
     CHECK(grandchild > 0);
     CHECK(waitUntil([&] { return !pidAlive(grandchild); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void leftoverDescendantsAreKilledAfterExit() {
@@ -148,7 +148,7 @@ void leftoverDescendantsAreKilledAfterExit() {
     const long long grandchild = std::atoll(readFile(pids).c_str());
     CHECK(grandchild > 0);
     CHECK(waitUntil([&] { return !pidAlive(grandchild); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void crashAndFailedStart() {
@@ -171,7 +171,7 @@ void crashAndFailedStart() {
     auto crashed = runProcess(runSpec);
     CHECK(crashed.status == ProcessStatus::Crashed);
     CHECK(crashed.error == "stopped with exception code 0xC0000005");
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 #else
     auto crashed = runProcess(sh("kill -SEGV $$"));
     CHECK(crashed.status == ProcessStatus::Crashed);
@@ -259,7 +259,7 @@ void compileAndRunInUnicodePath() {
     auto bad = runProcess(compile);
     CHECK(bad.status == ProcessStatus::Exited && bad.exitCode != 0);
     CHECK(bad.standardError.find("undefined_symbol") != std::string::npos);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 // Cancelling a real compile kills the driver and its clang -cc1 child.
@@ -283,56 +283,62 @@ void cancelRealCompile() {
 #endif
     compile.workingDirectory = utf8Path(dir);
     CancelToken token;
-    // Cancel only once the driver and its separate -cc1 child both run.
+    // Cancel only once this test's driver and its separate -cc1 child both run.
     int observed = 0;
+    const long long selfPid = currentProcessIdForTests();
+    const std::vector<std::string> compilerExes{"clang++.exe", "clang.exe"};
+    std::vector<long long> trackedPids;
     std::thread canceller([&] {
-#if defined(_WIN32)
-        // Toolhelp snapshot: the clang++ driver plus its clang -cc1 child.
         waitUntil([&] {
-            observed = int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+            const auto pids = descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes);
+            for (long long pid : pids) {
+                if (std::find(trackedPids.begin(), trackedPids.end(), pid) == trackedPids.end())
+                    trackedPids.push_back(pid);
+            }
+            observed = int(pids.size());
             return observed >= 2;
         }, 15000);
-#else
-        waitUntil([&] {
-            const auto out = runProcess(sh("pgrep -f 'heavy[.]cpp' | wc -l")).standardOutput;
-            observed = std::atoi(out.c_str());
-            return observed >= 2;
-        }, 10000);
-#endif
         token.cancel();
     });
     auto r = runProcess(compile, token);
     canceller.join();
     CHECK(r.status == ProcessStatus::Cancelled);
     CHECK(observed >= 2);
+    CHECK(waitUntil([&] {
+        if (!descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes).empty()) return false;
+        return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
+    }, 5000));
 #if defined(_WIN32)
-    auto clangProcessCount = [] {
-        return int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
-    };
-    CHECK(waitUntil([&] { return clangProcessCount() == 0; }, 5000));
     CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
 #else
-    CHECK(waitUntil([&] { return std::atoi(runProcess(sh("pgrep -f 'heavy[.]cpp' | wc -l")).standardOutput.c_str()) == 0; }, 2000));
     // No process of that group survives (pgrep -g <pgid>).
     auto left = runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true"));
     CHECK(waitUntil([&] { return runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true")).standardOutput.empty(); }, 2000));
     (void)left;
 #endif
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 } // namespace
 
 int main() {
-    exitCodeAndCapture();
-    largeInterleavedOutputDoesNotDeadlock();
-    cancelTerminatesWholeTree();
-    timeoutTerminatesTree();
-    leftoverDescendantsAreKilledAfterExit();
-    crashAndFailedStart();
-    environmentSnapshotAndStdin();
-    compileAndRunInUnicodePath();
-    cancelRealCompile();
+    try {
+        exitCodeAndCapture();
+        largeInterleavedOutputDoesNotDeadlock();
+        cancelTerminatesWholeTree();
+        timeoutTerminatesTree();
+        leftoverDescendantsAreKilledAfterExit();
+        crashAndFailedStart();
+        environmentSnapshotAndStdin();
+        compileAndRunInUnicodePath();
+        cancelRealCompile();
+    } catch (const std::exception& e) {
+        std::cerr << "process_tests: uncaught exception: " << e.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "process_tests: uncaught non-std exception\n";
+        return 1;
+    }
     if (g_failures == 0) {
         std::cout << "process_tests: ALL PASSED\n";
         return 0;

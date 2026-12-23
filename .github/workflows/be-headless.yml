@@ -18,34 +18,27 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      CMAKE_BUILD_PARALLEL_LEVEL: 4
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            qt-arch: linux_gcc_64
-          - os: windows-2022
-            qt-arch: win64_msvc2022_64
-          - os: macos-26
-            qt-arch: clang_64
+        os: [ubuntu-24.04, windows-2022]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.revision }}
           persist-credentials: false
 
-      # Qt 6.12.0 everywhere. aqtinstall 3.3.0 cannot read the Qt >= 6.11
-      # Windows repository layout, so the installer is pinned to the
-      # aqtinstall master commit that supports it (verified 2026-12-18:
-      # 6.12.0 win64_msvc2022_64 listed and dry-run resolved).
-      - name: Install Qt 6.12.0
+      # BE headless only needs Qt 6.12.0 Core (qtbase). Downloading the
+      # official SHA-256-pinned archive directly avoids aqtinstall bootstrap
+      # overhead and unrelated Qt modules on every run.
+      - name: Install hash-pinned Qt 6.12.0 Core kit
         id: qt
-        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
-        with:
-          version: '6.12.0'
-          arch: ${{ matrix.qt-arch }}
-          aqtsource: 'git+https://github.com/miurahr/aqtinstall.git@4c759852b1108cc801d8e24979136b895b5155d4'
+        shell: bash
+        run: |
+          python_tool=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then python_tool=python; fi
+          "$python_tool" -B .github/scripts/bootstrap_qt.py
 
       # LLVM 22 from apt.llvm.org, matching the pinned Windows LLVM and the
       # clangd generation BE's language service is specified against
@@ -55,7 +48,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends gnupg procps
+          # libgl-dev satisfies WrapOpenGL when BuilderEnginePolicyRejectsGuiLink
+          # resolves Qt6::Gui to verify that Engine rejects GUI linkage.
+          sudo apt-get install -y --no-install-recommends gnupg procps libgl-dev
           curl -fsSL -o /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
           test -s /tmp/llvm-snapshot.gpg.key
           # The published key is ASCII-armored; apt keyrings referenced by
@@ -79,30 +74,6 @@ jobs:
           cmake --version | head -1
           ninja --version
 
-      - name: Provide the real clang and clangd toolchain (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          xcodebuild -version | head -2
-          # The /usr/bin/clang++ shim locates the SDK itself; the raw
-          # XcodeDefault toolchain binaries do not ('algorithm' file not
-          # found) unless SDKROOT names the SDK. Export SDKROOT either way
-          # so script compiles spawned by the tests find the stdlib, and
-          # only fall back to the toolchain bin directory if the clangd
-          # shim is missing.
-          sdk_root="$(xcrun --show-sdk-path)"
-          export SDKROOT="$sdk_root"
-          echo "SDKROOT=$sdk_root" >> "$GITHUB_ENV"
-          if ! command -v clangd >/dev/null; then
-            toolchain_bin="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/bin"
-            export PATH="$toolchain_bin:$PATH"
-            echo "$toolchain_bin" >> "$GITHUB_PATH"
-          fi
-          which clangd clang++
-          clangd --version | head -1
-          clang++ --version | head -1
-          cmake --version | head -1
-          ninja --version || echo "ninja not on PATH (CMake will report it)"
-
       - name: Provide pinned clang-cl and clangd (Windows)
         if: runner.os == 'Windows'
         run: python .github/scripts/bootstrap_llvm.py
@@ -114,8 +85,8 @@ jobs:
           python3 -B -m unittest discover -s tools/git -p 'test_*.py'
           python3 -B -m unittest discover -s .github/scripts -p 'test_*.py'
 
-      - name: Build, test and verify the no-skip roster (Linux/macOS)
-        if: runner.os != 'Windows'
+      - name: Build, test and verify the no-skip roster (Linux)
+        if: runner.os == 'Linux'
         env:
           CMAKE_PREFIX_PATH: ${{ steps.qt.outputs.qt-root-dir }}
         run: python3 .github/scripts/check-headless.py

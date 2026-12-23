@@ -53,9 +53,28 @@ EXPECTED_TESTS = {
 SKIP_MARKER = re.compile(r"^skip \S+(?: \S+)?: ", re.M)
 
 
+DEFAULT_CTEST_PARALLEL = 4
+
+
 def run(*command):
     print("+", *command, flush=True)
     subprocess.run(command, cwd=ROOT, check=True)
+
+
+def ctest_parallelism(env=None, *, cpu_count=None):
+    """Select parallel ctest worker count from env or host CPUs, capped to host cores."""
+    source = os.environ if env is None else env
+    raw = (source.get("BE_CTEST_PARALLEL_LEVEL") or source.get("CMAKE_BUILD_PARALLEL_LEVEL") or "").strip()
+    if raw:
+        if not raw.isdigit() or int(raw) < 1:
+            raise SystemExit(f"Invalid CTest parallelism setting: {raw!r}")
+        requested = int(raw)
+    else:
+        requested = DEFAULT_CTEST_PARALLEL
+    cores = os.cpu_count() if cpu_count is None else cpu_count
+    if cores and cores >= 1:
+        return min(requested, cores)
+    return requested
 
 
 def configure_command(preset):
@@ -116,12 +135,14 @@ def main():
     run("cmake", "--build", "--preset", preset)
     report = BUILD / "ctest-junit.xml"
     log = BUILD / "ctest.log"
-    print("+", "ctest", "--preset", preset, "--no-tests=error", "--output-junit", str(report), flush=True)
+    parallel = ctest_parallelism()
+    ctest_cmd = [
+        "ctest", "--preset", preset, "--parallel", str(parallel),
+        "--no-tests=error", "--output-junit", str(report),
+    ]
+    print("+", *ctest_cmd, flush=True)
     with log.open("wb") as stream:
-        result = subprocess.run(
-            ["ctest", "--preset", preset, "--no-tests=error",
-             "--output-junit", str(report)],
-            cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
+        result = subprocess.run(ctest_cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT)
     data = log.read_bytes() if log.is_file() else b""
     try:
         sys.stdout.buffer.write(data)

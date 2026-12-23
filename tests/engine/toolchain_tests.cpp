@@ -44,7 +44,7 @@ bool startsWith(const std::string& text, const std::string& prefix) {
 fs::path makeTempDir(const char* tag) {
     const fs::path dir = fs::temp_directory_path()
         / ("builder-toolchain-" + std::string(tag) + "-" + std::to_string(currentProcessIdForTests()));
-    fs::remove_all(dir);
+    removeTempDir(dir);
     fs::create_directories(dir);
     return dir;
 }
@@ -1097,7 +1097,7 @@ void realCompileBuildsSharedLibrary() {
         CHECK(fs::exists(pathFromUtf8(plan->outputPath)));
     }
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 #if defined(_WIN32)
@@ -1149,11 +1149,7 @@ void msvcCompileKeepsUnicodePathsAndLog() {
     CHECK(contains(bad.log, "'" + korean + "'"));
     if (!contains(bad.log, korean)) std::cerr << bad.log << "\n";
     // Helpers that cl.exe started can hold the directory for a moment.
-    CHECK(waitUntil([&dir] {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        return !ec;
-    }, 10000));
+    CHECK(removeTempDir(dir));
 }
 #endif
 
@@ -1198,7 +1194,7 @@ void realCompileLinksConfiguredStaticLibrary() {
         }
     }
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 #endif
 
@@ -1235,21 +1231,19 @@ void cancelLongCompileTerminatesCompiler() {
 
     CancelToken token;
     int observed = 0;
+    const long long selfPid = currentProcessIdForTests();
+    const std::vector<std::string> compilerExes{"clang++.exe", "clang.exe"};
+    std::vector<long long> trackedPids;
     std::thread canceller([&] {
-#if defined(_WIN32)
         waitUntil([&] {
-            observed = int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
+            const auto pids = descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes);
+            for (long long pid : pids) {
+                if (std::find(trackedPids.begin(), trackedPids.end(), pid) == trackedPids.end())
+                    trackedPids.push_back(pid);
+            }
+            observed = int(pids.size());
             return observed >= 2;
         }, 15000);
-#else
-        waitUntil([&] {
-            ProcessSpec probe;
-            probe.program = "/bin/sh";
-            probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
-            observed = std::atoi(runProcess(probe).standardOutput.c_str());
-            return observed >= 2;
-        }, 10000);
-#endif
         token.cancel();
     });
 
@@ -1262,21 +1256,12 @@ void cancelLongCompileTerminatesCompiler() {
     CHECK(outcome.status == ProcessStatus::Cancelled);
     CHECK(observed >= 2);
 
-#if defined(_WIN32)
-    auto compilerProcessCount = [] {
-        return int(processIdsByExeName("clang++.exe").size() + processIdsByExeName("clang.exe").size());
-    };
-    CHECK(waitUntil([&] { return compilerProcessCount() == 0; }, 5000));
-#else
     CHECK(waitUntil([&] {
-        ProcessSpec probe;
-        probe.program = "/bin/sh";
-        probe.arguments = {"-c", "pgrep -f 'heavy[.]cpp' | wc -l"};
-        return std::atoi(runProcess(probe).standardOutput.c_str()) == 0;
-    }, 2000));
-#endif
+        if (!descendantCompilerProcessIds(selfPid, "heavy.cpp", compilerExes).empty()) return false;
+        return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
+    }, 5000));
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 #if defined(_WIN32)
@@ -1313,29 +1298,37 @@ void windowsToolchainDetectionIsComplete() {
 
 int main(int argc, char* argv[]) {
     const char* argv0 = argc > 0 ? argv[0] : "";
-    registryPersistsConfiguredEntries();
-    registryReportsFailedWrites();
-    registryIgnoresPredecessorKeys();
-    registryWithoutSettingsPathRemainsInMemory();
-    registryKeepsLinkAndRuntimeSearchSeparate();
-    linkLibraryValidationNormalizesAndMatchesExactly();
-    headerOnlyLibraryIsValidWithoutLinkDirectories();
-    buildArgumentsNormalizeDashL(argv0);
-    compilePlanUsesCompilerSpecificStandardFlag(argv0);
-    toolPathsDoNotAssumeConsumerLayout(argv0);
-    clangClToolchainErrorDecision();
-    changeHandlerAndRevisionFireExactlyOnRealChanges();
-    fingerprintIsStableAndSensitive();
-    orderedLibrariesChangeHeaderSelectionAndBuildIdentity();
-    realCompileBuildsSharedLibrary();
+    try {
+        registryPersistsConfiguredEntries();
+        registryReportsFailedWrites();
+        registryIgnoresPredecessorKeys();
+        registryWithoutSettingsPathRemainsInMemory();
+        registryKeepsLinkAndRuntimeSearchSeparate();
+        linkLibraryValidationNormalizesAndMatchesExactly();
+        headerOnlyLibraryIsValidWithoutLinkDirectories();
+        buildArgumentsNormalizeDashL(argv0);
+        compilePlanUsesCompilerSpecificStandardFlag(argv0);
+        toolPathsDoNotAssumeConsumerLayout(argv0);
+        clangClToolchainErrorDecision();
+        changeHandlerAndRevisionFireExactlyOnRealChanges();
+        fingerprintIsStableAndSensitive();
+        orderedLibrariesChangeHeaderSelectionAndBuildIdentity();
+        realCompileBuildsSharedLibrary();
 #if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
-    realCompileLinksConfiguredStaticLibrary();
+        realCompileLinksConfiguredStaticLibrary();
 #endif
-    cancelLongCompileTerminatesCompiler();
+        cancelLongCompileTerminatesCompiler();
 #if defined(_WIN32)
-    windowsToolchainDetectionIsComplete();
-    msvcCompileKeepsUnicodePathsAndLog();
+        windowsToolchainDetectionIsComplete();
+        msvcCompileKeepsUnicodePathsAndLog();
 #endif
+    } catch (const std::exception& e) {
+        std::cerr << "toolchain_tests: uncaught exception: " << e.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "toolchain_tests: uncaught non-std exception\n";
+        return 1;
+    }
     if (g_failures == 0) {
         std::cout << "toolchain_tests: ALL PASSED\n";
         return 0;
