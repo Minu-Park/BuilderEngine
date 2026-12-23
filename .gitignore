@@ -2,3 +2,5 @@ build/
 .DS_Store
 /out/
 build-editor/
+__pycache__/
+*.pyc
