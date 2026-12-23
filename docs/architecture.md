@@ -918,7 +918,10 @@ Up/Down steps, styled only from theme roles), and
 an empty build shows a `secondaryText` hint instead. Save and open failures
 are reported through the view's `errorOccurred(title, message)` signal for the
 host to present; dialogs themselves stay with the host (`requestOpen`,
-`saveAsRequested`).
+`saveAsRequested`). Opening a file already in this editor selects the existing
+buffer, including its unsaved edits, rather than creating another independently
+savable copy. The lower-level workspace import still creates a fresh document
+when a caller explicitly requests one.
 
 ### Host mounting (QQuickWidget)
 

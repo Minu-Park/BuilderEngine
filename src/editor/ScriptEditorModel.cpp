@@ -6,6 +6,7 @@
 #include "builder/script/language.hpp"
 
 #include <QDir>
+#include <QFileInfo>
 #include <QPointer>
 #include <QScopeGuard>
 #include <QUuid>
@@ -242,6 +243,21 @@ void ScriptEditorModel::removeCurrent() {
 }
 
 QVariantMap ScriptEditorModel::openFile(const QString& path) {
+    // Interactive Open reselects a live editor buffer, not a new import.
+    // Use the canonical name only to match an existing file; keep the
+    // workspace's original path and its normal read errors for new files.
+    const QString canonical = QFileInfo(path).canonicalFilePath();
+    if (!canonical.isEmpty()) {
+        for (const auto& state : workspace_.documents()) {
+            if (!state.filePath.empty()
+                && QFileInfo(QString::fromUtf8(state.filePath)).canonicalFilePath() == canonical) {
+                if (workspace_.select(state.id).isOk()) {
+                    return {{QStringLiteral("ok"), true}, {QStringLiteral("message"), QString()}};
+                }
+                break;
+            }
+        }
+    }
     const auto imported = workspace_.importFile(path.toStdString());
     if (imported.isErr()) {
         return QVariantMap{{QStringLiteral("ok"), false},
