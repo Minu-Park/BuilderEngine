@@ -5,8 +5,7 @@ import Playground.UI 1.0 as Ui
 // caller-owned authoritative state, like the other Ui controls: a drag or
 // a key only updates the transient preview and emits valueRequested, and
 // the preview clears when the caller publishes a new value. Step size
-// follows the parameter decimals (10^-decimals, at most 3 places, matching
-// the legacy slider scale); every request is quantized to a step from
+// follows the displayed precision (10^-decimals); every request is quantized to a step from
 // `minimum` and clamped to [minimum, maximum]. Colors and sizes come from
 // Ui.Theme roles/metrics only.
 Item {
@@ -22,13 +21,9 @@ Item {
     property bool _hasPreview: false
     property real _previewValue: 0
     readonly property real displayValue: _hasPreview ? _previewValue : value
-    readonly property real stepValue: {
-        var places = Math.max(0, Math.min(3, decimals))
-        var scale = 1
-        for (var i = 0; i < places; ++i)
-            scale *= 10
-        return 1 / scale
-    }
+    // Both controls format their numbers with toFixed, which accepts 0–100 places.
+    readonly property int precision: Math.max(0, Math.min(100, decimals))
+    readonly property real stepValue: Math.pow(10, -precision)
     readonly property real fraction: maximum > minimum
         ? Math.max(0, Math.min(1, (displayValue - minimum) / (maximum - minimum)))
         : 0
@@ -52,8 +47,10 @@ Item {
     function quantize(candidate: real): real {
         var clamped = clampValue(candidate)
         var steps = Math.round((clamped - minimum) / stepValue)
-        var places = Math.max(0, Math.min(3, decimals))
-        return clampValue(Number((minimum + steps * stepValue).toFixed(places)))
+        // A finite bound can exceed the range of the intermediate step count.
+        if (!Number.isFinite(steps))
+            return clamped
+        return clampValue(Number((minimum + steps * stepValue).toFixed(precision)))
     }
 
     function requestValue(candidate: real) {

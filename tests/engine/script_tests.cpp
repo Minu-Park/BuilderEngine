@@ -1400,6 +1400,9 @@ void interactiveLiteralDefaults() {
     expectParam("double probe = 16777217.0f; // @interactive", 16777216.0);
     expectParam("double probe = -16777217.0F; // @interactive", -16777216.0);
     expectParam("int probe = 16777217.0f; // @interactive", 16777216.0);
+    // The exposed default is the value assigned by C++, not the fractional literal.
+    expectParam("int probe = 2.9; // @interactive", 2.0);
+    expectParam("int probe = -2.9; // @interactive", -2.0);
     expectParam("double probe = 0.1f; // @interactive", static_cast<double>(0.1f));
     expectParam("double probe = 0.1L; // @interactive", static_cast<double>(0.1L));
     expectParam("float probe = 0.1f; // @interactive", static_cast<double>(0.1f));

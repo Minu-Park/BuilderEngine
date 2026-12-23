@@ -136,17 +136,8 @@ FocusScope {
         return parameter ? Number(parameter.value) : 0
     }
 
-    function formatParameterValue(parameter) {
-        if (!parameter)
-            return ""
-        var decimals = Number(parameter.decimals)
-        return decimals === 0 ? String(Math.round(Number(parameter.value)))
-                              : Number(parameter.value).toFixed(decimals)
-    }
-
-    function formatParameterBound(bound, decimals) {
-        var places = Number(decimals)
-        return places === 0 ? String(Math.round(Number(bound))) : Number(bound).toFixed(places)
+    function formatParameterNumber(value, decimals) {
+        return decimals === 0 ? String(Math.round(Number(value))) : Number(value).toFixed(decimals)
     }
 
     // "Ln N, Col M" of the caret, as legacy (logical lines, 1-based), from
@@ -560,17 +551,14 @@ FocusScope {
                                             Layout.preferredWidth: Ui.Theme.metrics["FIELD_CONTENT_HEIGHT"] * 6
                                             Layout.minimumWidth: 0
                                             valueText: parameterRow.parameter
-                                                       ? root.formatParameterValue(parameterRow.parameter) : ""
-                                            intMode: !parameterRow.parameter || Number(parameterRow.parameter.decimals) === 0
-                                            decimals: parameterRow.parameter ? Number(parameterRow.parameter.decimals) : 0
+                                                       ? root.formatParameterNumber(parameterRow.parameter.value, decimals) : ""
+                                            intMode: decimals === 0
+                                            decimals: parameterSlider.precision
                                             minimumText: parameterRow.parameter
-                                                         ? root.formatParameterBound(parameterRow.parameter.minimum,
-                                                                                     parameterRow.parameter.decimals) : ""
+                                                         ? root.formatParameterNumber(parameterRow.parameter.minimum, decimals) : ""
                                             maximumText: parameterRow.parameter
-                                                         ? root.formatParameterBound(parameterRow.parameter.maximum,
-                                                                                     parameterRow.parameter.decimals) : ""
-                                            stepText: parameterRow.parameter && Number(parameterRow.parameter.decimals) === 0
-                                                      ? "1" : "0.1"
+                                                         ? root.formatParameterNumber(parameterRow.parameter.maximum, decimals) : ""
+                                            stepText: parameterSlider.stepValue.toFixed(decimals)
                                             placeholderText: parameterRow.parameter
                                                              ? String(parameterRow.parameter.displayName) : ""
                                             onCommitRequested: (text) => {
@@ -585,6 +573,7 @@ FocusScope {
                                         }
 
                                         ParameterSlider {
+                                            id: parameterSlider
                                             objectName: "ProcessingParamSlider"
                                             visible: !parameterRow.isBool
                                             Layout.alignment: Qt.AlignVCenter

@@ -528,8 +528,8 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
         const double intMin = static_cast<double>(std::numeric_limits<int>::min());
         const double intMax = static_cast<double>(std::numeric_limits<int>::max());
         if (typeStr == "int") {
-            const double truncated = std::trunc(literal.value);
-            if (truncated < intMin || truncated > intMax) {
+            literal.value = std::trunc(literal.value);
+            if (literal.value < intMin || literal.value > intMax) {
                 return false;
             }
         }
