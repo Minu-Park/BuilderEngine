@@ -21,12 +21,14 @@
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -412,11 +414,37 @@ inline void writeFile(const std::filesystem::path& path, const std::string& text
     std::ofstream out(path, std::ios::binary); out << text;
 }
 
+// Removes a temporary test directory, retrying briefly on transient Windows
+// sharing/handle teardown delays after compiler or helper subprocesses exit.
+inline bool removeTempDir(const std::filesystem::path& dir, int timeoutMs = 10000) {
+    std::error_code lastError;
+    const bool removed = waitUntil([&] {
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+        if (ec) {
+            lastError = ec;
+            return false;
+        }
+        std::error_code existsEc;
+        const bool stillExists = std::filesystem::exists(dir, existsEc);
+        if (existsEc) {
+            lastError = existsEc;
+            return false;
+        }
+        return !stillExists;
+    }, timeoutMs);
+    if (!removed && lastError) {
+        std::fprintf(stderr, "removeTempDir(%s) failed: %s\n",
+                     utf8Path(dir).c_str(), lastError.message().c_str());
+    }
+    return removed;
+}
+
 // Fresh temp dir whose name contains Hangul, an emoji and spaces.
 inline std::filesystem::path unicodeTempDir(const char* tag) {
     const std::string name = std::string("builder engine 한글 경로 😀 ") + tag + "-" + std::to_string(currentProcessIdForTests());
     auto base = std::filesystem::temp_directory_path() / pathFromUtf8(name);
-    std::filesystem::remove_all(base);
+    removeTempDir(base);
     std::filesystem::create_directories(base);
     return base;
 }

@@ -44,7 +44,7 @@ bool startsWith(const std::string& text, const std::string& prefix) {
 fs::path makeTempDir(const char* tag) {
     const fs::path dir = fs::temp_directory_path()
         / ("builder-toolchain-" + std::string(tag) + "-" + std::to_string(currentProcessIdForTests()));
-    fs::remove_all(dir);
+    removeTempDir(dir);
     fs::create_directories(dir);
     return dir;
 }
@@ -1097,7 +1097,7 @@ void realCompileBuildsSharedLibrary() {
         CHECK(fs::exists(pathFromUtf8(plan->outputPath)));
     }
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 #if defined(_WIN32)
@@ -1149,11 +1149,7 @@ void msvcCompileKeepsUnicodePathsAndLog() {
     CHECK(contains(bad.log, "'" + korean + "'"));
     if (!contains(bad.log, korean)) std::cerr << bad.log << "\n";
     // Helpers that cl.exe started can hold the directory for a moment.
-    CHECK(waitUntil([&dir] {
-        std::error_code ec;
-        fs::remove_all(dir, ec);
-        return !ec;
-    }, 10000));
+    CHECK(removeTempDir(dir));
 }
 #endif
 
@@ -1198,7 +1194,7 @@ void realCompileLinksConfiguredStaticLibrary() {
         }
     }
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 #endif
 
@@ -1265,7 +1261,7 @@ void cancelLongCompileTerminatesCompiler() {
         return std::none_of(trackedPids.begin(), trackedPids.end(), [](long long pid) { return pidAlive(pid); });
     }, 5000));
 
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 #if defined(_WIN32)
@@ -1302,29 +1298,37 @@ void windowsToolchainDetectionIsComplete() {
 
 int main(int argc, char* argv[]) {
     const char* argv0 = argc > 0 ? argv[0] : "";
-    registryPersistsConfiguredEntries();
-    registryReportsFailedWrites();
-    registryIgnoresPredecessorKeys();
-    registryWithoutSettingsPathRemainsInMemory();
-    registryKeepsLinkAndRuntimeSearchSeparate();
-    linkLibraryValidationNormalizesAndMatchesExactly();
-    headerOnlyLibraryIsValidWithoutLinkDirectories();
-    buildArgumentsNormalizeDashL(argv0);
-    compilePlanUsesCompilerSpecificStandardFlag(argv0);
-    toolPathsDoNotAssumeConsumerLayout(argv0);
-    clangClToolchainErrorDecision();
-    changeHandlerAndRevisionFireExactlyOnRealChanges();
-    fingerprintIsStableAndSensitive();
-    orderedLibrariesChangeHeaderSelectionAndBuildIdentity();
-    realCompileBuildsSharedLibrary();
+    try {
+        registryPersistsConfiguredEntries();
+        registryReportsFailedWrites();
+        registryIgnoresPredecessorKeys();
+        registryWithoutSettingsPathRemainsInMemory();
+        registryKeepsLinkAndRuntimeSearchSeparate();
+        linkLibraryValidationNormalizesAndMatchesExactly();
+        headerOnlyLibraryIsValidWithoutLinkDirectories();
+        buildArgumentsNormalizeDashL(argv0);
+        compilePlanUsesCompilerSpecificStandardFlag(argv0);
+        toolPathsDoNotAssumeConsumerLayout(argv0);
+        clangClToolchainErrorDecision();
+        changeHandlerAndRevisionFireExactlyOnRealChanges();
+        fingerprintIsStableAndSensitive();
+        orderedLibrariesChangeHeaderSelectionAndBuildIdentity();
+        realCompileBuildsSharedLibrary();
 #if defined(BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR)
-    realCompileLinksConfiguredStaticLibrary();
+        realCompileLinksConfiguredStaticLibrary();
 #endif
-    cancelLongCompileTerminatesCompiler();
+        cancelLongCompileTerminatesCompiler();
 #if defined(_WIN32)
-    windowsToolchainDetectionIsComplete();
-    msvcCompileKeepsUnicodePathsAndLog();
+        windowsToolchainDetectionIsComplete();
+        msvcCompileKeepsUnicodePathsAndLog();
 #endif
+    } catch (const std::exception& e) {
+        std::cerr << "toolchain_tests: uncaught exception: " << e.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "toolchain_tests: uncaught non-std exception\n";
+        return 1;
+    }
     if (g_failures == 0) {
         std::cout << "toolchain_tests: ALL PASSED\n";
         return 0;

@@ -106,7 +106,7 @@ void cancelTerminatesWholeTree() {
     }
     CHECK(seen == 2);
     CHECK(waitUntil([&] { return !pidAlive(r.processId); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void timeoutTerminatesTree() {
@@ -129,7 +129,7 @@ void timeoutTerminatesTree() {
     const long long grandchild = std::atoll(readFile(pids).c_str());
     CHECK(grandchild > 0);
     CHECK(waitUntil([&] { return !pidAlive(grandchild); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void leftoverDescendantsAreKilledAfterExit() {
@@ -148,7 +148,7 @@ void leftoverDescendantsAreKilledAfterExit() {
     const long long grandchild = std::atoll(readFile(pids).c_str());
     CHECK(grandchild > 0);
     CHECK(waitUntil([&] { return !pidAlive(grandchild); }, 2000));
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 void crashAndFailedStart() {
@@ -171,7 +171,7 @@ void crashAndFailedStart() {
     auto crashed = runProcess(runSpec);
     CHECK(crashed.status == ProcessStatus::Crashed);
     CHECK(crashed.error == "stopped with exception code 0xC0000005");
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 #else
     auto crashed = runProcess(sh("kill -SEGV $$"));
     CHECK(crashed.status == ProcessStatus::Crashed);
@@ -259,7 +259,7 @@ void compileAndRunInUnicodePath() {
     auto bad = runProcess(compile);
     CHECK(bad.status == ProcessStatus::Exited && bad.exitCode != 0);
     CHECK(bad.standardError.find("undefined_symbol") != std::string::npos);
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 // Cancelling a real compile kills the driver and its clang -cc1 child.
@@ -316,21 +316,29 @@ void cancelRealCompile() {
     CHECK(waitUntil([&] { return runProcess(sh("pgrep -g " + std::to_string(r.processId) + " || true")).standardOutput.empty(); }, 2000));
     (void)left;
 #endif
-    fs::remove_all(dir);
+    CHECK(removeTempDir(dir));
 }
 
 } // namespace
 
 int main() {
-    exitCodeAndCapture();
-    largeInterleavedOutputDoesNotDeadlock();
-    cancelTerminatesWholeTree();
-    timeoutTerminatesTree();
-    leftoverDescendantsAreKilledAfterExit();
-    crashAndFailedStart();
-    environmentSnapshotAndStdin();
-    compileAndRunInUnicodePath();
-    cancelRealCompile();
+    try {
+        exitCodeAndCapture();
+        largeInterleavedOutputDoesNotDeadlock();
+        cancelTerminatesWholeTree();
+        timeoutTerminatesTree();
+        leftoverDescendantsAreKilledAfterExit();
+        crashAndFailedStart();
+        environmentSnapshotAndStdin();
+        compileAndRunInUnicodePath();
+        cancelRealCompile();
+    } catch (const std::exception& e) {
+        std::cerr << "process_tests: uncaught exception: " << e.what() << "\n";
+        return 1;
+    } catch (...) {
+        std::cerr << "process_tests: uncaught non-std exception\n";
+        return 1;
+    }
     if (g_failures == 0) {
         std::cout << "process_tests: ALL PASSED\n";
         return 0;
