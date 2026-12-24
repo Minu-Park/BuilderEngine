@@ -345,8 +345,8 @@ public:
     ScalarChannel& confidence() { return _confidence; }
     const ScalarChannel& confidence() const { return _confidence; }
     bool sampleIsValid(int x, int y) const { return _z.sampleIsValid(x, y); }
-    std::optional<double> dx() const { return !_xValuesPresent && _width >= 2 && std::isfinite(_xScale) && _xScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_xScale))) : std::nullopt; }
-    std::optional<double> dy() const { return !_yValuesPresent && _height >= 2 && std::isfinite(_yScale) && _yScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_yScale))) : std::nullopt; }
+    std::optional<double> dx() const { return _xyMode != 0 && !_xValuesPresent && _width >= 2 && std::isfinite(_xScale) && _xScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_xScale))) : std::nullopt; }
+    std::optional<double> dy() const { return _xyMode != 0 && !_yValuesPresent && _height >= 2 && std::isfinite(_yScale) && _yScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_yScale))) : std::nullopt; }
     const unsigned char* rgbData() const {
         _dynamicFilterRequireBorrow(_dynamicFilterRgbEpoch);
         return _rgb;

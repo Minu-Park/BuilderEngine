@@ -2588,7 +2588,7 @@ void generatedEchoInputs() {
 
 const char* kWrapperSafetyScript = R"SCRIPT(
 #include <stdexcept>
-int mode = 0; // @interactive-range(0, 11)
+int mode = 0; // @interactive-range(0, 12)
 if (mode == 0) {
     float xyz[6] = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F};
     unsigned char rgb[6] = {10U, 20U, 30U, 40U, 50U, 60U};
@@ -2683,6 +2683,17 @@ if (mode == 0) {
         for (int i = 0; i < 16; ++i) complete = complete && cloned.data()[i] == parent[i];
     }
     cout << "unknownCloneComplete=" << (complete ? 1 : 0) << endl;
+    show(Image::create(1, 1, ImagePixelFormat::Mono8));
+} else if (mode == 11) {
+    const float z[4] = {1.0F, 2.0F, 3.0F, 4.0F};
+    const auto range = [&](int xyMode) {
+        return Range(z, 2, 2, LengthUnit::Mm, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+                     nullptr, xyMode, 0.5, 0.25, 1.0, 0.0, 0.0, 0.0);
+    };
+    const Range pixels = range(0);
+    const Range physical = range(1);
+    cout << "pixelPitch=" << (pixels.dx() || pixels.dy() ? 1 : 0)
+         << " physicalPitch=" << physical.dx().value_or(0.0) << "," << physical.dy().value_or(0.0) << endl;
     show(Image::create(1, 1, ImagePixelFormat::Mono8));
 } else {
     const Frame frame = get();
@@ -2848,6 +2859,11 @@ void generatedWrapperPayloadSafety() {
     CHECK(!failed && code == ProcessFailureCode::None);
     CHECK(logContains(logs, "unknownCloneComplete=1"));
 
+    // The scales of a pixel grid are no pitch.
+    CHECK(invoke(11.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "pixelPitch=0 physicalPitch=0.5,0.25"));
+
     // BorrowedInput memory is guaranteed to span step*height, so cloning it
     // keeps the last row's padding bytes as the old full copy did.
     {
@@ -2861,7 +2877,7 @@ void generatedWrapperPayloadSafety() {
         borrowedInput.stride = 8;
         borrowedInput.pixelFormat = 1;
         borrowedInput.bitsPerPixel = 8;
-        runtime.setParameter(0, 11.0);
+        runtime.setParameter(0, 12.0);
         outputs.clear();
         logs.clear();
         CHECK(runtime.process(borrowedInput, callbacks, &failed, &code));
