@@ -60,9 +60,9 @@ create()
 cv::Mat	
 data	<b>data()</b><p>Strictly read-only views: <code>const unsigned char* Image::data() const</code>, <code>const float* RangeChannel::data() const</code>, and <code>const float* PointCloud::data() const</code>. Write through <code>mutableData()</code>, which detaches only the addressed plane.</p>
 data()	
-dx	<b>std::optional&lt;double&gt; dx() const</b><p>Uniform X pitch <code>|xScale()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty when explicit X values exist, the range has fewer than two columns, or the scale is not finite and non-zero.</p>
+dx	<b>std::optional&lt;double&gt; dx() const</b><p>Uniform X pitch <code>|xScale()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty for a pixel grid, and when explicit X values exist, the range has fewer than two columns, or the scale is not finite and non-zero.</p>
 dx()	
-dy	<b>std::optional&lt;double&gt; dy() const</b><p>Uniform Y pitch <code>|yScale()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty when explicit Y values exist, the range has fewer than two rows, or the scale is not finite and non-zero.</p>
+dy	<b>std::optional&lt;double&gt; dy() const</b><p>Uniform Y pitch <code>|yScale()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty for a pixel grid, and when explicit Y values exist, the range has fewer than two rows, or the scale is not finite and non-zero.</p>
 dy()	
 endl	
 foobar	

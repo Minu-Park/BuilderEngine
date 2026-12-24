@@ -210,7 +210,7 @@ std::string helpHtml(std::string_view token, std::string_view /*lineText*/) {
     }
     if (token == "dx" || token == "dy") {
         const bool isX = token == "dx";
-        std::string text = "<b>std::optional&lt;double&gt; %1() const</b><p>Uniform %2 pitch <code>|%3()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty when explicit %2 values exist, the range has fewer than two %4, or the scale is not finite and non-zero.</p>";
+        std::string text = "<b>std::optional&lt;double&gt; %1() const</b><p>Uniform %2 pitch <code>|%3()|</code>, in <code>nativeUnit()</code> for uniform physical geometry. Empty for a pixel grid, and when explicit %2 values exist, the range has fewer than two %4, or the scale is not finite and non-zero.</p>";
         replaceAllToken(text, "%1", std::string(token));
         replaceAllToken(text, "%2", isX ? "X" : "Y");
         replaceAllToken(text, "%3", isX ? "xScale" : "yScale");
@@ -260,7 +260,7 @@ std::string referenceText() {
 - `get()` projects the image list and one geometry cohort as before, and the host no longer synthesizes a point cloud into it: a Range without an explicit PointCloud peer in that cohort exposes an empty `pointCloud()`. To publish points derived from a Range, call `range.toPointCloud()` on demand and publish its owned result with `show(...)` or `frame.setPointCloud(...)`: packed XYZ in millimeters in row-major order, RGB carried when `rgbData()` is present, intensity/confidence not exposed. A sample becomes a point only when `sampleIsValid(x,y)` holds and its physical X/Y/Z in millimeters are all finite (explicit paired X/Y planes, or uniform `xOffset() + x * xScale()` / `yOffset() + y * yScale()` when no X/Y planes exist, both converted from `nativeUnit()`; Z uses `zScale()`/`zOffset()`). Calibration (`xScale()/xOffset()/zScale()/zOffset()`) is `double`, so coordinates are bit-identical to GraphicsEngine's derived point cloud. It returns an empty `PointCloud` (not an error) for an invalid range, pixel-grid geometry, or no valid samples, and calling it does not add a point cloud to `get()`. Loop the channels manually only for a custom point selection.
 - `get()` returns `Frame` by value: keep it in a named variable (`auto frame = get();`) before binding references such as `const auto& range = frame.range();`.
 )REF";
-    prompt += R"REF(- X/Y geometry is either explicit paired planes or uniform metadata; missing coordinates remain unavailable. `Range::dx()`/`dy()` return `std::optional<double>` uniform pitch and are empty when explicit X/Y values exist.
+    prompt += R"REF(- X/Y geometry is either explicit paired planes or uniform metadata; missing coordinates remain unavailable. `Range::dx()`/`dy()` return `std::optional<double>` uniform pitch and are empty for a pixel grid and when explicit X/Y values exist.
 - Range Z samples are stored natively: `z * zScale() + zOffset()` is expressed in `nativeUnit()` (`LengthUnit::Mm`, `LengthUnit::Um`, or `LengthUnit::Nm`).
 )REF";
 
