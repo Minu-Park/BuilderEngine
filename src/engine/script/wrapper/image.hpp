@@ -1,9 +1,9 @@
 enum class ImagePixelFormat {
     Unknown = 0,
     Mono8,
-    Mono10Packed,
-    Mono12Packed,
-    Mono14Packed,
+    Mono10,
+    Mono12,
+    Mono14,
     Mono16,
     Mono32,
     Binary,
@@ -12,28 +12,27 @@ enum class ImagePixelFormat {
     YCbCr422_8,
     YCbCr422_8_CbYCrY,
     RGBA32,
-    RGB30,
     RGB48,
     BGR48,
-    RGB10Packed,
-    RGB12Packed,
-    RGB14Packed,
-    BGR10Packed,
-    BGR12Packed,
-    BGR14Packed,
-    RGBA10Packed,
-    RGBA12Packed,
-    RGBA14Packed,
+    RGB10,
+    RGB12,
+    RGB14,
+    BGR10,
+    BGR12,
+    BGR14,
+    RGBA10,
+    RGBA12,
+    RGBA14,
     RGBA64,
     BGRA32,
-    BGRA10Packed,
-    BGRA12Packed,
-    BGRA14Packed,
+    BGRA10,
+    BGRA12,
+    BGRA14,
     BGRA64,
     RGBX32,
-    RGBX10Packed,
-    RGBX12Packed,
-    RGBX14Packed,
+    RGBX10,
+    RGBX12,
+    RGBX14,
     RGBX64,
     BayerGR8,
     BayerGR10,
@@ -73,34 +72,41 @@ enum class ImagePixelFormat {
     Mono32Float
 };
 
+// How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
+enum class ImagePacking {
+    Packed = 0,  // without gaps, lowest bit first (GenICam Mono12p)
+    LowBits,     // in the low bits of 16-bit words
+    HighBits,    // in the high bits of 16-bit words
+    PackedPairs  // two samples in three bytes (GigE Vision Mono12Packed)
+};
+
 int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     switch (format) {
     case ImagePixelFormat::RGB24:
     case ImagePixelFormat::BGR24:
-    case ImagePixelFormat::RGB30:
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
-    case ImagePixelFormat::RGB10Packed:
-    case ImagePixelFormat::RGB12Packed:
-    case ImagePixelFormat::RGB14Packed:
-    case ImagePixelFormat::BGR10Packed:
-    case ImagePixelFormat::BGR12Packed:
-    case ImagePixelFormat::BGR14Packed:
+    case ImagePixelFormat::RGB10:
+    case ImagePixelFormat::RGB12:
+    case ImagePixelFormat::RGB14:
+    case ImagePixelFormat::BGR10:
+    case ImagePixelFormat::BGR12:
+    case ImagePixelFormat::BGR14:
         return 3;
     case ImagePixelFormat::RGBA32:
-    case ImagePixelFormat::RGBA10Packed:
-    case ImagePixelFormat::RGBA12Packed:
-    case ImagePixelFormat::RGBA14Packed:
+    case ImagePixelFormat::RGBA10:
+    case ImagePixelFormat::RGBA12:
+    case ImagePixelFormat::RGBA14:
     case ImagePixelFormat::RGBA64:
     case ImagePixelFormat::BGRA32:
-    case ImagePixelFormat::BGRA10Packed:
-    case ImagePixelFormat::BGRA12Packed:
-    case ImagePixelFormat::BGRA14Packed:
+    case ImagePixelFormat::BGRA10:
+    case ImagePixelFormat::BGRA12:
+    case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
-    case ImagePixelFormat::RGBX10Packed:
-    case ImagePixelFormat::RGBX12Packed:
-    case ImagePixelFormat::RGBX14Packed:
+    case ImagePixelFormat::RGBX10:
+    case ImagePixelFormat::RGBX12:
+    case ImagePixelFormat::RGBX14:
     case ImagePixelFormat::RGBX64:
         return 4;
     default:
@@ -153,6 +159,31 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     }
 }
 
+static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePacking packing) {
+    int bits = 0;
+    switch (format) {
+    case ImagePixelFormat::Mono10: case ImagePixelFormat::RGB10: case ImagePixelFormat::BGR10:
+    case ImagePixelFormat::RGBA10: case ImagePixelFormat::BGRA10: case ImagePixelFormat::RGBX10:
+    case ImagePixelFormat::BayerGR10: case ImagePixelFormat::BayerRG10: case ImagePixelFormat::BayerGB10: case ImagePixelFormat::BayerBG10:
+    case ImagePixelFormat::BiColorRGBG10: case ImagePixelFormat::BiColorGRGB10: case ImagePixelFormat::BiColorBGRG10: case ImagePixelFormat::BiColorGBGR10:
+        bits = 10; break;
+    case ImagePixelFormat::Mono12: case ImagePixelFormat::RGB12: case ImagePixelFormat::BGR12:
+    case ImagePixelFormat::RGBA12: case ImagePixelFormat::BGRA12: case ImagePixelFormat::RGBX12:
+    case ImagePixelFormat::BayerGR12: case ImagePixelFormat::BayerRG12: case ImagePixelFormat::BayerGB12: case ImagePixelFormat::BayerBG12:
+    case ImagePixelFormat::BiColorRGBG12: case ImagePixelFormat::BiColorGRGB12: case ImagePixelFormat::BiColorBGRG12: case ImagePixelFormat::BiColorGBGR12:
+        bits = 12; break;
+    case ImagePixelFormat::Mono14: case ImagePixelFormat::RGB14: case ImagePixelFormat::BGR14:
+    case ImagePixelFormat::RGBA14: case ImagePixelFormat::BGRA14: case ImagePixelFormat::RGBX14:
+    case ImagePixelFormat::BayerGR14: case ImagePixelFormat::BayerRG14: case ImagePixelFormat::BayerGB14: case ImagePixelFormat::BayerBG14:
+        bits = 14; break;
+    default:
+        return _dynamicFilterDefaultBitsPerPixel(format);
+    }
+    if (packing == ImagePacking::LowBits || packing == ImagePacking::HighBits) bits = 16;
+    else if (packing == ImagePacking::PackedPairs) bits = 12;
+    return bits * defaultChannelsForPixelFormat(format);
+}
+
 static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixelFormat format, int bitsPerPixel) {
     if (width <= 0) return 0;
     const int resolvedBits = bitsPerPixel > 0 ? bitsPerPixel : _dynamicFilterDefaultBitsPerPixel(format);
@@ -179,11 +210,11 @@ public:
         : _dynamicFilterOrigin(source._dynamicFilterOrigin), _storage(source._storage), _data(source._data),
           _width(source._width), _height(source._height), _channels(source._channels), _step(source._step),
           _pixelFormat(source._pixelFormat), _bitsPerPixel(source._bitsPerPixel), _sourceFormat(source._sourceFormat),
-          _bitAlignment(source._bitAlignment), _dynamicFilterEpoch(source._dynamicFilterEpoch),
+          _packing(source._packing), _dynamicFilterEpoch(source._dynamicFilterEpoch),
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
-            _storage = _dynamicFilterCopyReadableStorage(source._dynamicFilterOrigin, source._data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+            _storage = _dynamicFilterCopyReadableStorage(source._dynamicFilterOrigin, source._data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel, _packing);
             _data = _storage.get();
             _dynamicFilterWritableExposed = false;
         }
@@ -239,7 +270,7 @@ public:
 
     static Image _dynamicFilterBorrowedInput(const unsigned char* data, int width, int height, int channels, int step,
                                              ImagePixelFormat pixelFormat, int bitsPerPixel, int sourceFormat,
-                                             int bitAlignment, std::uint64_t epoch) {
+                                             ImagePacking packing, std::uint64_t epoch) {
         Image result;
         result._dynamicFilterOrigin = data ? _dynamicFilterStorageOrigin::BorrowedInput : _dynamicFilterStorageOrigin::Empty;
         result._data = data;
@@ -250,14 +281,14 @@ public:
         result._pixelFormat = pixelFormat;
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
-        result._bitAlignment = bitAlignment;
+        result._packing = packing;
         result._dynamicFilterEpoch = epoch;
         return result;
     }
 
     static Image _dynamicFilterMakeOwnedUninitialized(int width, int height, int channels, int step,
                                                       ImagePixelFormat pixelFormat, int bitsPerPixel,
-                                                      int sourceFormat, int bitAlignment) {
+                                                      int sourceFormat, ImagePacking packing) {
         const auto total = _dynamicFilterStorageBytes(width, height, step);
         Image result;
         result._dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
@@ -270,7 +301,7 @@ public:
         result._pixelFormat = pixelFormat;
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
-        result._bitAlignment = bitAlignment;
+        result._packing = packing;
         result._dynamicFilterWritableExposed = false;
         return result;
     }
@@ -290,7 +321,7 @@ public:
     bool _dynamicFilterNeedsEmitSnapshot() const {
         if (_dynamicFilterOrigin != _dynamicFilterStorageOrigin::ExternalBorrow || !_data
             || _width <= 0 || _height <= 0 || _step <= 0) return false;
-        return _dynamicFilterBorrowedRowExtent(_width, _channels, _step, _pixelFormat, _bitsPerPixel) < static_cast<std::size_t>(_step);
+        return _dynamicFilterBorrowedRowExtent(_width, _channels, _step, _pixelFormat, _bitsPerPixel, _packing) < static_cast<std::size_t>(_step);
     }
 
     const unsigned char* data() const {
@@ -305,7 +336,7 @@ public:
             _dynamicFilterWritableExposed = true;
             return _storage.get();
         }
-        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel, _packing);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;
@@ -337,8 +368,8 @@ public:
         return _storage[static_cast<std::size_t>(y) * static_cast<std::size_t>(_step) +
             static_cast<std::size_t>(x) * static_cast<std::size_t>(_channels) + static_cast<std::size_t>(c)];
     }
-    int bitAlignment() const { return _bitAlignment; }
-    Image& setBitAlignment(int value) { _bitAlignment = value; return *this; }
+    ImagePacking packing() const { return _packing; }
+    Image& setPacking(ImagePacking value) { _packing = value; return *this; }
     double sampleAt(int y, int x) const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return std::numeric_limits<double>::quiet_NaN();
@@ -409,7 +440,7 @@ public:
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return Image{};
         _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
-        auto storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        auto storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel, _packing);
         Image result;
         result._dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         result._storage = std::move(storage);
@@ -421,7 +452,7 @@ public:
         result._pixelFormat = _pixelFormat;
         result._bitsPerPixel = _bitsPerPixel;
         result._sourceFormat = _sourceFormat;
-        result._bitAlignment = _bitAlignment;
+        result._packing = _packing;
         result._dynamicFilterEpoch = 0;
         result._dynamicFilterWritableExposed = false;
         return result;
@@ -441,25 +472,26 @@ public:
     }
 
 private:
-    static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+    static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel, ImagePacking packing) {
         if (step <= 0) return 0;
         if (pixelFormat == ImagePixelFormat::Unknown && bitsPerPixel <= 0) return static_cast<std::size_t>(step);
         std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bitsPerPixel);
-        const auto byFormatDefault = _dynamicFilterMinRowBytes(width, channels, pixelFormat, 0);
-        if (byFormatDefault > extent) extent = byFormatDefault;
+        const int storedBits = _dynamicFilterStoredBitsPerPixel(pixelFormat, packing);
+        const auto byFormat = _dynamicFilterMinRowBytes(width, channels, pixelFormat, storedBits);
+        if (byFormat > extent) extent = byFormat;
         const auto byChannels = width > 0 ? static_cast<std::size_t>(width) * static_cast<std::size_t>(channels > 0 ? channels : 1) : std::size_t{0};
         if (byChannels > extent) extent = byChannels;
         const auto stride = static_cast<std::size_t>(step);
         return extent < stride ? extent : stride;
     }
-    static std::shared_ptr<unsigned char[]> _dynamicFilterCopyReadableStorage(_dynamicFilterStorageOrigin origin, const unsigned char* data, int width, int height, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel) {
+    static std::shared_ptr<unsigned char[]> _dynamicFilterCopyReadableStorage(_dynamicFilterStorageOrigin origin, const unsigned char* data, int width, int height, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel, ImagePacking packing) {
         const auto total = _dynamicFilterStorageBytes(width, height, step);
         auto storage = _dynamicFilterAllocUninitialized<unsigned char>(total);
         if (total == 0) return storage;
         if (!data) { std::memset(storage.get(), 0, total); return storage; }
         std::size_t copyBytes = total;
         if (origin == _dynamicFilterStorageOrigin::ExternalBorrow) {
-            const auto extent = _dynamicFilterBorrowedRowExtent(width, channels, step, pixelFormat, bitsPerPixel);
+            const auto extent = _dynamicFilterBorrowedRowExtent(width, channels, step, pixelFormat, bitsPerPixel, packing);
             const auto readable = static_cast<std::size_t>(height - 1) * static_cast<std::size_t>(step) + extent;
             copyBytes = readable < total ? readable : total;
         }
@@ -478,7 +510,7 @@ private:
     }
     void _dynamicFilterDetach() {
         if (_dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && _storage && _storage.use_count() == 1) return;
-        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel);
+        _storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel, _packing);
         _data = _storage.get();
         _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
         _dynamicFilterEpoch = 0;
@@ -496,7 +528,7 @@ private:
         swap(_pixelFormat, other._pixelFormat);
         swap(_bitsPerPixel, other._bitsPerPixel);
         swap(_sourceFormat, other._sourceFormat);
-        swap(_bitAlignment, other._bitAlignment);
+        swap(_packing, other._packing);
         swap(_dynamicFilterEpoch, other._dynamicFilterEpoch);
         swap(_dynamicFilterWritableExposed, other._dynamicFilterWritableExposed);
     }
@@ -510,7 +542,7 @@ private:
     ImagePixelFormat _pixelFormat = ImagePixelFormat::Unknown;
     int _bitsPerPixel = 0;
     int _sourceFormat = 0;
-    int _bitAlignment = 0;
+    ImagePacking _packing = ImagePacking::Packed;
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
 };

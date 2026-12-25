@@ -55,7 +55,7 @@ struct RuntimeImageResourceView
 {
     const unsigned char* data = nullptr;
     std::int32_t width = 0, height = 0, channels = 0, stride = 0, pixelFormat = 0, bitsPerPixel = 0, sourceFormat = 0;
-    std::int32_t bitAlignment = 0;
+    std::int32_t packing = 0;
     const char* id = nullptr;
     const char* displayName = nullptr;
     const char* groupId = nullptr;
