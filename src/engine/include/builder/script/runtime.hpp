@@ -247,6 +247,7 @@ struct RuntimeImageResource
     RuntimeResourceDescriptor descriptor;
     RuntimeImage image;
     std::int32_t packing = 0;
+    std::int32_t significantBits = 0; // Bits of each sample that carry the value; 0 is unknown.
 };
 
 /** @brief One atomic owned frame snapshot emitted by a generated script. */
@@ -423,6 +424,10 @@ static_assert(offsetof(RuntimeImageResourceView, width) == sizeof(const unsigned
 static_assert(offsetof(RuntimeImageResourceView, id)
     == sizeof(const unsigned char*) + 8U * sizeof(std::int32_t));
 static_assert(offsetof(RuntimeImageResourceView, registration) % alignof(std::int32_t) == 0U);
+static_assert(offsetof(RuntimeImageResourceView, significantBits)
+    == offsetof(RuntimeImageResourceView, registration) + sizeof(std::int32_t));
+// An image list is an array, so the size is part of the layout: it must stay that of 1.0.0.
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeImageResourceView) == 80U);
 static_assert(offsetof(RuntimeFrameView, range) == sizeof(RuntimeFrameView::Image));
 static_assert(offsetof(RuntimeFrameView, pointCloud) == offsetof(RuntimeFrameView, range) + sizeof(RuntimeRangeView));
 static_assert(offsetof(RuntimeFrameView, presentMask) == offsetof(RuntimeFrameView, pointCloud) + sizeof(RuntimePointCloudView));
@@ -608,6 +613,7 @@ private:
     SetScriptLogCallbackFunc _setLogCallback = nullptr;
     SetScriptFrameOutputCallbackFunc _setFrameOutputCallback = nullptr;
     ReleaseScriptImageOutputFunc _releaseImageOutput = nullptr;
+    bool _writesSignificantBits = false; // The library exports kImageSignificantBitsSymbolName.
     std::vector<RuntimeParameterSpec> _specs;
     std::vector<double> _paramValues;
     LogCallback _logCallback;

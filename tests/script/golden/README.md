@@ -67,6 +67,10 @@ generated source).
   in `namespace DynamicFilterAbi` and names those structs through
   `DynamicFilter*View` aliases instead of declaring its own copies, and each
   wrapper header closes the unnamed namespace it opens.
+- Significant bits of images: `Image::significantBits()` /
+  `setSignificantBits()`, the field of the image resource view that carries
+  them, and the `script_images_carry_significant_bits` export. They add lines
+  before the user script, so the line numbers in `fixtures/logs` moved too.
 
 ## Formats
 

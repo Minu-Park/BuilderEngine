@@ -61,6 +61,12 @@ struct RuntimeImageResourceView
     const char* groupId = nullptr;
     const char* registeredResourceId = nullptr;
     std::int32_t registration = 0;
+    /**
+     * @brief Bits of each sample that carry the value, such as 12 for a Mono12 image stored as Mono16; 0 is unknown.
+     * @note Fills the former tail padding, so the size of the struct is that of 1.0.0. A library written before this
+     *       field leaves it undefined; see kImageSignificantBitsSymbolName.
+     */
+    std::int32_t significantBits = 0;
 };
 
 /** @brief Fixed-width C ABI view for one atomic frame callback. */

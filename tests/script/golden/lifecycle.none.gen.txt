@@ -1,16 +1,16 @@
-userScriptStartLine=1840
+userScriptStartLine=1852
 sourceMap=13
-1906	4	0	-1
-1904	4	4	6
+1918	4	0	-1
+1916	4	4	6
 27	0	0	-1
 -1	-1	0	-1
-1910	4	0	-1
+1922	4	0	-1
 -1	-1	0	-1
-1918	12	0	-1
-1919	12	0	-1
-1920	12	0	-1
+1930	12	0	-1
+1931	12	0	-1
+1932	12	0	-1
 -1	-1	0	-1
-1931	4	0	-1
+1943	4	0	-1
 -1	-1	0	-1
 -1	-1	0	-1
 ---TEXT---
@@ -147,6 +147,12 @@ struct RuntimeImageResourceView
     const char* groupId = nullptr;
     const char* registeredResourceId = nullptr;
     std::int32_t registration = 0;
+    /**
+     * @brief Bits of each sample that carry the value, such as 12 for a Mono12 image stored as Mono16; 0 is unknown.
+     * @note Fills the former tail padding, so the size of the struct is that of 1.0.0. A library written before this
+     *       field leaves it undefined; see kImageSignificantBitsSymbolName.
+     */
+    std::int32_t significantBits = 0;
 };
 
 /** @brief Fixed-width C ABI view for one atomic frame callback. */
@@ -609,7 +615,7 @@ public:
         : _dynamicFilterOrigin(source._dynamicFilterOrigin), _storage(source._storage), _data(source._data),
           _width(source._width), _height(source._height), _channels(source._channels), _step(source._step),
           _pixelFormat(source._pixelFormat), _bitsPerPixel(source._bitsPerPixel), _sourceFormat(source._sourceFormat),
-          _packing(source._packing), _dynamicFilterEpoch(source._dynamicFilterEpoch),
+          _packing(source._packing), _significantBits(source._significantBits), _dynamicFilterEpoch(source._dynamicFilterEpoch),
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
@@ -669,7 +675,7 @@ public:
 
     static Image _dynamicFilterBorrowedInput(const unsigned char* data, int width, int height, int channels, int step,
                                              ImagePixelFormat pixelFormat, int bitsPerPixel, int sourceFormat,
-                                             ImagePacking packing, std::uint64_t epoch) {
+                                             ImagePacking packing, int significantBits, std::uint64_t epoch) {
         Image result;
         result._dynamicFilterOrigin = data ? _dynamicFilterStorageOrigin::BorrowedInput : _dynamicFilterStorageOrigin::Empty;
         result._data = data;
@@ -681,6 +687,7 @@ public:
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
         result._packing = packing;
+        result._significantBits = significantBits;
         result._dynamicFilterEpoch = epoch;
         return result;
     }
@@ -769,6 +776,8 @@ public:
     }
     ImagePacking packing() const { return _packing; }
     Image& setPacking(ImagePacking value) { _packing = value; return *this; }
+    int significantBits() const { return _significantBits; }
+    Image& setSignificantBits(int value) { _significantBits = value; return *this; }
     double sampleAt(int y, int x) const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return std::numeric_limits<double>::quiet_NaN();
@@ -822,6 +831,7 @@ public:
         result._bitsPerPixel = _bitsPerPixel;
         result._sourceFormat = _sourceFormat;
         result._packing = _packing;
+        result._significantBits = _significantBits;
         result._dynamicFilterEpoch = 0;
         result._dynamicFilterWritableExposed = false;
         return result;
@@ -905,6 +915,7 @@ private:
         swap(_bitsPerPixel, other._bitsPerPixel);
         swap(_sourceFormat, other._sourceFormat);
         swap(_packing, other._packing);
+        swap(_significantBits, other._significantBits);
         swap(_dynamicFilterEpoch, other._dynamicFilterEpoch);
         swap(_dynamicFilterWritableExposed, other._dynamicFilterWritableExposed);
     }
@@ -919,6 +930,7 @@ private:
     int _bitsPerPixel = 0;
     int _sourceFormat = 0;
     ImagePacking _packing = ImagePacking::Packed;
+    int _significantBits = 0;
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
 };
@@ -1569,7 +1581,7 @@ public:
         if(range) { _rangeId=range->resourceId?range->resourceId:"range"; _rangeName=range->displayName?range->displayName:"Range"; _rangeGroup=range->groupId?range->groupId:"script.output"; }
         if(points) { _pointId=points->resourceId?points->resourceId:"point-cloud"; _pointName=points->displayName?points->displayName:"Point Cloud"; _pointGroup=points->groupId?points->groupId:"script.output"; }
         if(data) {
-            Image image = epoch!=0 ? Image::_dynamicFilterBorrowedInput(data,width,height,channels,step,format,bits,source,ImagePacking::Packed,epoch)
+            Image image = epoch!=0 ? Image::_dynamicFilterBorrowedInput(data,width,height,channels,step,format,bits,source,ImagePacking::Packed,0,epoch)
                                    : Image(data,width,height,channels,step,format,bits,source);
             _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,image});
         }
@@ -1737,14 +1749,14 @@ Frame get() {
         for (std::int32_t index=0; index<_inputImageCount; ++index) {
             const auto& value=_inputImages[index];
             Image image=Image::_dynamicFilterBorrowedInput(value.data,value.width,value.height,value.channels,value.stride,
-                static_cast<ImagePixelFormat>(value.pixelFormat),value.bitsPerPixel,value.sourceFormat,static_cast<ImagePacking>(value.packing),epoch);
+                static_cast<ImagePixelFormat>(value.pixelFormat),value.bitsPerPixel,value.sourceFormat,static_cast<ImagePacking>(value.packing),value.significantBits,epoch);
             result._dynamicFilterAppendResource(Frame::ImageResource{
                 value.id?value.id:"", value.displayName?value.displayName:"Image",
                 value.groupId?value.groupId:"", value.registeredResourceId?value.registeredResourceId:"",
                 value.registration, image});
         }
     } else if (_imgData) {
-        Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,epoch);
+        Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,0,epoch);
         result._dynamicFilterAppendResource(Frame::ImageResource{"image","Image","script.output","",0,image});
     }
     return result;
@@ -1793,7 +1805,7 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
         images[index]={published->data(),published->width(),published->height(),published->channels(),published->step(),published->pixelFormatValue(),
             published->bitsPerPixel(),published->sourceFormat(),static_cast<std::int32_t>(published->packing()),
             resource->id.c_str(),resource->displayName.c_str(),resource->groupId.c_str(),resource->registeredResourceId.c_str(),
-            resource->registration};
+            resource->registration,published->significantBits()};
     }
     DynamicFilterFrameView view;
     if (count>0) { view.presentMask|=1U; view.images=images; view.imageCount=count; }
@@ -1813,7 +1825,7 @@ static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutput
     }
     DynamicFilterImageResourceView imageView{published->data(),published->width(),published->height(),published->channels(),published->step(),
         published->pixelFormatValue(),published->bitsPerPixel(),published->sourceFormat(),static_cast<std::int32_t>(published->packing()),
-        "image","Image","script.output",nullptr,0};
+        "image","Image","script.output",nullptr,0,published->significantBits()};
     DynamicFilterFrameView view;
     view.presentMask=1U;
     view.images=&imageView;
@@ -1919,11 +1931,11 @@ static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
     int shared = static_cast<int>(10);
-#line 1841 "dynamic_filter.cpp"
+#line 1853 "dynamic_filter.cpp"
     // preamble declaration
     // [interactive parameter] int shared = 10; // @interactive
     // [hoisted] #include <array>
-#line 1845 "dynamic_filter.cpp"
+#line 1857 "dynamic_filter.cpp"
         int initLocal = shared;
     while (true) {
         co_await std::suspend_always{};
@@ -1931,7 +1943,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         shared = static_cast<int>((_dynamicFilterScriptParamCount > 0) ? _dynamicFilterScriptParams[0] : 10);
         try {
         [&]() {
-#line 1847 "dynamic_filter.cpp"
+#line 1859 "dynamic_filter.cpp"
             auto img = get().image();
             ++shared;
             show(img);
@@ -1944,7 +1956,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
             _dynamicFilterReportException("Script", "unknown exception type");
         }
     }
-#line 1851 "dynamic_filter.cpp"
+#line 1863 "dynamic_filter.cpp"
         // cleanup comment
     co_return;
 }
@@ -1962,6 +1974,9 @@ DYNAMIC_FILTER_EXPORT void set_script_frame_output_callback(DynamicFilterFrameOu
 DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {
     (void)leaseId; // Output snapshots are copied before the callback returns.
 }
+
+// Tells the runtime that the image views of this library have the field.
+DYNAMIC_FILTER_EXPORT std::int32_t script_images_carry_significant_bits() noexcept { return 1; }
 
 DYNAMIC_FILTER_EXPORT const char* builder_engine_version() { return "<version>"; }
 

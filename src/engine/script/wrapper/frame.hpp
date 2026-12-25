@@ -11,7 +11,7 @@ public:
         if(range) { _rangeId=range->resourceId?range->resourceId:"range"; _rangeName=range->displayName?range->displayName:"Range"; _rangeGroup=range->groupId?range->groupId:"script.output"; }
         if(points) { _pointId=points->resourceId?points->resourceId:"point-cloud"; _pointName=points->displayName?points->displayName:"Point Cloud"; _pointGroup=points->groupId?points->groupId:"script.output"; }
         if(data) {
-            Image image = epoch!=0 ? Image::_dynamicFilterBorrowedInput(data,width,height,channels,step,format,bits,source,ImagePacking::Packed,epoch)
+            Image image = epoch!=0 ? Image::_dynamicFilterBorrowedInput(data,width,height,channels,step,format,bits,source,ImagePacking::Packed,0,epoch)
                                    : Image(data,width,height,channels,step,format,bits,source);
             _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,image});
         }
@@ -179,14 +179,14 @@ Frame get() {
         for (std::int32_t index=0; index<_inputImageCount; ++index) {
             const auto& value=_inputImages[index];
             Image image=Image::_dynamicFilterBorrowedInput(value.data,value.width,value.height,value.channels,value.stride,
-                static_cast<ImagePixelFormat>(value.pixelFormat),value.bitsPerPixel,value.sourceFormat,static_cast<ImagePacking>(value.packing),epoch);
+                static_cast<ImagePixelFormat>(value.pixelFormat),value.bitsPerPixel,value.sourceFormat,static_cast<ImagePacking>(value.packing),value.significantBits,epoch);
             result._dynamicFilterAppendResource(Frame::ImageResource{
                 value.id?value.id:"", value.displayName?value.displayName:"Image",
                 value.groupId?value.groupId:"", value.registeredResourceId?value.registeredResourceId:"",
                 value.registration, image});
         }
     } else if (_imgData) {
-        Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,epoch);
+        Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,0,epoch);
         result._dynamicFilterAppendResource(Frame::ImageResource{"image","Image","script.output","",0,image});
     }
     return result;
@@ -235,7 +235,7 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
         images[index]={published->data(),published->width(),published->height(),published->channels(),published->step(),published->pixelFormatValue(),
             published->bitsPerPixel(),published->sourceFormat(),static_cast<std::int32_t>(published->packing()),
             resource->id.c_str(),resource->displayName.c_str(),resource->groupId.c_str(),resource->registeredResourceId.c_str(),
-            resource->registration};
+            resource->registration,published->significantBits()};
     }
     DynamicFilterFrameView view;
     if (count>0) { view.presentMask|=1U; view.images=images; view.imageCount=count; }
@@ -255,7 +255,7 @@ static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutput
     }
     DynamicFilterImageResourceView imageView{published->data(),published->width(),published->height(),published->channels(),published->step(),
         published->pixelFormatValue(),published->bitsPerPixel(),published->sourceFormat(),static_cast<std::int32_t>(published->packing()),
-        "image","Image","script.output",nullptr,0};
+        "image","Image","script.output",nullptr,0,published->significantBits()};
     DynamicFilterFrameView view;
     view.presentMask=1U;
     view.images=&imageView;

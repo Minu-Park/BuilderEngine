@@ -54,6 +54,7 @@ bool isGeneratedCompletion(std::string_view completionText) {
         "RuntimeOutputDestinationView",
         "RuntimePointCloudView",
         "RuntimeRangeView",
+        "script_images_carry_significant_bits",
         "storeImageLease",
         "retainInputImageOutput",
         "_bitsPerPixel",
