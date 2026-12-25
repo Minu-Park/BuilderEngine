@@ -852,9 +852,10 @@ the shared `WorkerRetirement` helper.
 `ScriptEditorModel` owns one `ScriptWorkspace` and one `BuildClient`: it
 attaches the workspace's current document to the bridge the QML view sets,
 forwards `coreEdited` to `ScriptWorkspace::documentEdited`, and re-syncs on
-workspace changes. Removing the current document attaches the neighbor the
-workspace will select before the removal (and then `forgetDocument`s the
-removed id), so the bridge never sees a destroyed document. Builds capture
+workspace changes. `ScriptWorkspace::remove()` destroys the document only after
+its change handler has returned; the model attaches the newly selected document
+there and `forgetDocument`s the removed id, so the bridge never sees a destroyed
+document whoever removes it. Builds capture
 {document, native version, store revision, source}, log the mapped compiler
 lines plus a status line into the bounded console (`ScriptConsoleModel`, a
 list model with `kConsoleLimit` rows: one row insertion per build result and

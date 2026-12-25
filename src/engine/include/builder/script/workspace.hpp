@@ -92,7 +92,9 @@ public:
     // (the existing rebuild-on-switch behavior).
     WorkspaceResult<DocumentState> select(std::string_view id);
     // Removes a document and selects its neighbor (same index, else the
-    // last); the final document cannot be removed (Unavailable).
+    // last); the final document cannot be removed (Unavailable). The
+    // engine::Document lives until the change handler has returned, so a
+    // view that presents it can switch to another document there.
     WorkspaceResult<std::monostate> remove(std::string_view id,
                                            std::optional<std::uint64_t> revision = std::nullopt);
     // Saves UTF-8 bytes atomically (temporary file in the destination

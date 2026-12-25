@@ -210,36 +210,7 @@ void ScriptEditorModel::removeCurrent() {
     if (!canRemove()) {
         return;
     }
-    const std::vector<builder::script::DocumentState> states = workspace_.documents();
-    const int index = workspace_.currentIndex();
-    if (index < 0 || index >= static_cast<int>(states.size())) {
-        return;
-    }
-    const std::string removedId = states[static_cast<size_t>(index)].id;
-    const builder::engine::DocumentId removedNativeId = states[static_cast<size_t>(index)].documentId;
-    // The neighbor the workspace will select after the removal: the
-    // following document (which shifts into this index), else the previous.
-    const int neighborIndex =
-        index + 1 < static_cast<int>(states.size()) ? index + 1 : index - 1;
-    const std::string neighborId = states[static_cast<size_t>(neighborIndex)].id;
-    // Attach the neighbor before removing, so the bridge never presents (or
-    // touches) the document being destroyed.
-    if (attachedId_ != neighborId) {
-        attachedId_ = neighborId;
-        if (!parameters_.isEmpty()) {
-            parameters_.clear();
-            emit parametersChanged();
-        }
-    }
-    if (bridge_) {
-        if (builder::engine::Document* neighbor = workspace_.document(neighborId)) {
-            bridge_->attachDocument(neighbor);
-        }
-    }
-    const auto removed = workspace_.remove(removedId);
-    if (removed.isOk() && bridge_) {
-        bridge_->forgetDocument(removedNativeId);
-    }
+    workspace_.remove(workspace_.currentId());
 }
 
 QVariantMap ScriptEditorModel::openFile(const QString& path) {
@@ -526,10 +497,26 @@ void ScriptEditorModel::publishDocumentsIfChanged() {
     if (projection == publishedDocuments_ && index == publishedIndex_ && status == publishedSaveStatus_) {
         return;
     }
+    forgetRemovedDocuments();
     publishedDocuments_ = std::move(projection);
     publishedIndex_ = index;
     publishedSaveStatus_ = status;
     emit documentsChanged();
+}
+
+void ScriptEditorModel::forgetRemovedDocuments() {
+    std::vector<builder::engine::DocumentId> present;
+    for (const builder::script::DocumentState& state : workspace_.documents()) {
+        present.push_back(state.documentId);
+    }
+    if (bridge_) {
+        for (const builder::engine::DocumentId id : knownDocuments_) {
+            if (std::find(present.begin(), present.end(), id) == present.end()) {
+                bridge_->forgetDocument(id);
+            }
+        }
+    }
+    knownDocuments_ = std::move(present);
 }
 
 void ScriptEditorModel::onBridgeEdited() {

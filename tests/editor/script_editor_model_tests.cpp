@@ -260,9 +260,8 @@ private slots:
 
     void removalAttachesNeighborFirst() {
         // The bridge must present the neighbor before the workspace destroys
-        // the removed document. With the wrong order the bridge would hold a
-        // dangling pointer here (a hard failure under AddressSanitizer); with
-        // the right order every use below touches the neighbor's document.
+        // the removed document. With the wrong order the bridge reads a
+        // destroyed document (a hard failure under AddressSanitizer).
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");
         auto& workspace = v.model->workspace();
@@ -290,6 +289,36 @@ private slots:
         v.type(QStringLiteral("z"));
         QCoreApplication::processEvents();
         QCOMPARE(v.currentText(), QStringLiteral("twoz\n"));
+        QVERIFY(v.bridge->viewMatchesCore());
+    }
+
+    void hostRemovesPresentedDocument() {
+        // An API or agent removes documents through workspace(), not through
+        // removeCurrent, also the one on the screen (see above for the order).
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        auto& workspace = v.model->workspace();
+        QVERIFY(workspace.replaceText(workspace.currentId(), "zero\n").isOk());
+        const std::string first = workspace.currentId();
+        v.model->newScript();
+        QVERIFY(workspace.replaceText(workspace.currentId(), "one\n").isOk());
+        v.model->newScript();
+        QVERIFY(workspace.replaceText(workspace.currentId(), "two\n").isOk());
+        QCoreApplication::processEvents();
+        v.setCursor(2);
+
+        QVERIFY(workspace.remove(workspace.currentId()).isOk());
+        QCoreApplication::processEvents();
+        QCOMPARE(v.bridge->coreText(), QStringLiteral("one\n"));
+        QVERIFY(v.bridge->viewMatchesCore());
+
+        QVERIFY(workspace.remove(first).isOk());
+        QCoreApplication::processEvents();
+        QCOMPARE(v.model->documents().size(), 1);
+        v.setCursor(3);
+        v.type(QStringLiteral("z"));
+        QCoreApplication::processEvents();
+        QCOMPARE(v.currentText(), QStringLiteral("onez\n"));
         QVERIFY(v.bridge->viewMatchesCore());
     }
 

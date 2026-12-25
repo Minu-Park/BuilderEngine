@@ -38,10 +38,10 @@ class CodeDocumentBridge;
 // bridge from it (CodeDocumentBridge::syncAttachedDocument, no work when
 // the projected revision is current) and re-emits it as documentsChanged.
 //
-// Lifetime: the bridge never sees a destroyed document. removeCurrent
-// attaches the neighbor the workspace will select before removing, then
-// calls forgetDocument for the removed id; host code removes the current
-// document only through removeCurrent (other documents directly).
+// Lifetime: the bridge never sees a destroyed document. The workspace keeps
+// a removed document alive until its change handler has returned; the
+// handler attaches the document that is current now and forgets the removed
+// one. So the model and host code may remove any document.
 //
 // GUI thread only. Starts with one untitled document holding
 // script::document::defaultTemplate().
@@ -212,6 +212,7 @@ private:
     void onBuildFinished(const builder::contracts::BuildResult& result);
     void appendConsole(QString text, QString style, int line = 0, std::string documentId = {});
     void publishDocumentsIfChanged();
+    void forgetRemovedDocuments();
 
     builder::script::ScriptWorkspace workspace_;
     BuildClient* buildClient_ = nullptr;  // child QObject
@@ -230,6 +231,8 @@ private:
     ScriptConsoleModel* console_ = nullptr;  // child QObject
     // Last published documents projection, for change detection.
     QVariantList publishedDocuments_;
+    // Documents the bridge may keep state for; removed ones are forgotten.
+    std::vector<builder::engine::DocumentId> knownDocuments_;
     int publishedIndex_ = -1;
     QString publishedSaveStatus_;
 };
