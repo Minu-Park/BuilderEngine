@@ -1,11 +1,11 @@
-userScriptStartLine=1776
+userScriptStartLine=1835
 sourceMap=6
-1814	4	0	-1
-1815	4	0	-1
-1816	4	0	-1
-1817	4	0	-1
-1818	4	0	-1
-1819	4	0	-1
+1873	4	0	-1
+1874	4	0	-1
+1875	4	0	-1
+1876	4	0	-1
+1877	4	0	-1
+1878	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -414,6 +414,19 @@ int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::RGBX14:
     case ImagePixelFormat::RGBX64:
         return 4;
+    case ImagePixelFormat::BiColorRGBG8:
+    case ImagePixelFormat::BiColorRGBG10:
+    case ImagePixelFormat::BiColorRGBG12:
+    case ImagePixelFormat::BiColorGRGB8:
+    case ImagePixelFormat::BiColorGRGB10:
+    case ImagePixelFormat::BiColorGRGB12:
+    case ImagePixelFormat::BiColorBGRG8:
+    case ImagePixelFormat::BiColorBGRG10:
+    case ImagePixelFormat::BiColorBGRG12:
+    case ImagePixelFormat::BiColorGBGR8:
+    case ImagePixelFormat::BiColorGBGR10:
+    case ImagePixelFormat::BiColorGBGR12:
+        return 2;
     default:
         return 1;
     }
@@ -455,6 +468,11 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
         return 48;
+    case ImagePixelFormat::BiColorRGBG8:
+    case ImagePixelFormat::BiColorGRGB8:
+    case ImagePixelFormat::BiColorBGRG8:
+    case ImagePixelFormat::BiColorGBGR8:
+        return 16;
     case ImagePixelFormat::RGBA64:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX64:
@@ -464,29 +482,93 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     }
 }
 
-static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePacking packing) {
-    int bits = 0;
+// Bits of one sample that takes neither whole bytes nor whole words; 0 for every other format.
+static int _dynamicFilterPartialSampleBits(ImagePixelFormat format) {
     switch (format) {
     case ImagePixelFormat::Mono10: case ImagePixelFormat::RGB10: case ImagePixelFormat::BGR10:
     case ImagePixelFormat::RGBA10: case ImagePixelFormat::BGRA10: case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::BayerGR10: case ImagePixelFormat::BayerRG10: case ImagePixelFormat::BayerGB10: case ImagePixelFormat::BayerBG10:
     case ImagePixelFormat::BiColorRGBG10: case ImagePixelFormat::BiColorGRGB10: case ImagePixelFormat::BiColorBGRG10: case ImagePixelFormat::BiColorGBGR10:
-        bits = 10; break;
+        return 10;
     case ImagePixelFormat::Mono12: case ImagePixelFormat::RGB12: case ImagePixelFormat::BGR12:
     case ImagePixelFormat::RGBA12: case ImagePixelFormat::BGRA12: case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::BayerGR12: case ImagePixelFormat::BayerRG12: case ImagePixelFormat::BayerGB12: case ImagePixelFormat::BayerBG12:
     case ImagePixelFormat::BiColorRGBG12: case ImagePixelFormat::BiColorGRGB12: case ImagePixelFormat::BiColorBGRG12: case ImagePixelFormat::BiColorGBGR12:
-        bits = 12; break;
+        return 12;
     case ImagePixelFormat::Mono14: case ImagePixelFormat::RGB14: case ImagePixelFormat::BGR14:
     case ImagePixelFormat::RGBA14: case ImagePixelFormat::BGRA14: case ImagePixelFormat::RGBX14:
     case ImagePixelFormat::BayerGR14: case ImagePixelFormat::BayerRG14: case ImagePixelFormat::BayerGB14: case ImagePixelFormat::BayerBG14:
-        bits = 14; break;
+        return 14;
     default:
-        return _dynamicFilterDefaultBitsPerPixel(format);
+        return 0;
     }
+}
+
+static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePacking packing) {
+    int bits = _dynamicFilterPartialSampleBits(format);
+    if (bits == 0) return _dynamicFilterDefaultBitsPerPixel(format);
     if (packing == ImagePacking::LowBits || packing == ImagePacking::HighBits) bits = 16;
     else if (packing == ImagePacking::PackedPairs) bits = 12;
     return bits * defaultChannelsForPixelFormat(format);
+}
+
+// Bits of the one sample of a Mono or Bayer pixel; 0 for formats whose pixel is not one number.
+static int _dynamicFilterSingleSampleBits(ImagePixelFormat format) {
+    if (defaultChannelsForPixelFormat(format) != 1) return 0;
+    switch (format) {
+    case ImagePixelFormat::Raw:
+    case ImagePixelFormat::Jpeg:
+        return 0;
+    default: {
+        const int bits = _dynamicFilterPartialSampleBits(format);
+        return bits != 0 ? bits : _dynamicFilterDefaultBitsPerPixel(format);
+    }
+    }
+}
+
+// Reads one sample of 10, 12 or 14 bits, and only the bytes that hold it.
+static unsigned _dynamicFilterReadPartialSample(const unsigned char* row, std::size_t x, int bits, ImagePacking packing) {
+    const unsigned mask = (1U << bits) - 1U;
+    if (packing == ImagePacking::LowBits || packing == ImagePacking::HighBits) {
+        const unsigned word = row[2U * x] | (static_cast<unsigned>(row[2U * x + 1U]) << 8U);
+        return packing == ImagePacking::LowBits ? word & mask : word >> (16 - bits);
+    }
+    if (packing == ImagePacking::PackedPairs) {
+        const unsigned char* pair = row + x / 2U * 3U;
+        const unsigned low = (x % 2U ? pair[1] >> 4U : pair[1]) & (mask >> 8U);
+        return (static_cast<unsigned>(pair[x % 2U ? 2 : 0]) << (bits - 8)) | low;
+    }
+    const std::size_t bit = x * static_cast<std::size_t>(bits);
+    const int shift = static_cast<int>(bit % 8U);
+    unsigned value = 0;
+    for (int byte = 0; byte * 8 < shift + bits; ++byte)
+        value |= static_cast<unsigned>(row[bit / 8U + static_cast<std::size_t>(byte)]) << (8 * byte);
+    return (value >> shift) & mask;
+}
+
+// Writes one sample of 10, 12 or 14 bits and keeps the bits of its neighbors.
+static void _dynamicFilterWritePartialSample(unsigned char* row, std::size_t x, int bits, ImagePacking packing, unsigned value) {
+    if (packing == ImagePacking::LowBits || packing == ImagePacking::HighBits) {
+        const unsigned word = packing == ImagePacking::LowBits ? value : value << (16 - bits);
+        row[2U * x] = static_cast<unsigned char>(word);
+        row[2U * x + 1U] = static_cast<unsigned char>(word >> 8U);
+        return;
+    }
+    if (packing == ImagePacking::PackedPairs) {
+        unsigned char* pair = row + x / 2U * 3U;
+        const unsigned mask = ((1U << bits) - 1U) >> 8U;
+        const unsigned shift = x % 2U ? 4U : 0U;
+        pair[x % 2U ? 2 : 0] = static_cast<unsigned char>(value >> (bits - 8));
+        pair[1] = static_cast<unsigned char>((pair[1] & ~(mask << shift)) | ((value & mask) << shift));
+        return;
+    }
+    const std::size_t bit = x * static_cast<std::size_t>(bits);
+    const int shift = static_cast<int>(bit % 8U);
+    const unsigned mask = ((1U << bits) - 1U) << shift;
+    for (int byte = 0; byte * 8 < shift + bits; ++byte) {
+        unsigned char& target = row[bit / 8U + static_cast<std::size_t>(byte)];
+        target = static_cast<unsigned char>((target & ~(mask >> (8 * byte))) | ((value << shift) >> (8 * byte)));
+    }
 }
 
 static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixelFormat format, int bitsPerPixel) {
@@ -679,67 +761,37 @@ public:
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return std::numeric_limits<double>::quiet_NaN();
         if (y < 0 || x < 0 || y >= _height || x >= _width) return std::numeric_limits<double>::quiet_NaN();
-        std::size_t sampleBytes = 0;
-        if (_pixelFormat == ImagePixelFormat::Mono8) sampleBytes = 1;
-        else if (_pixelFormat == ImagePixelFormat::Mono16) sampleBytes = 2;
-        else if (_pixelFormat == ImagePixelFormat::Mono32 || _pixelFormat == ImagePixelFormat::Mono32Signed ||
-                 _pixelFormat == ImagePixelFormat::Mono32Float) sampleBytes = 4;
-        else throw std::runtime_error("sampleAt requires an unpacked monochrome image");
-        _dynamicFilterRequireStride(static_cast<std::size_t>(_width) * sampleBytes);
+        const int bits = _dynamicFilterRequireSingleSample("sampleAt");
         const unsigned char* row = _data + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-        if (_pixelFormat == ImagePixelFormat::Mono8) return row[x];
-        if (_pixelFormat == ImagePixelFormat::Mono16) { std::uint16_t v; std::memcpy(&v, row + x * 2, 2); return v; }
-        if (_pixelFormat == ImagePixelFormat::Mono32) { std::uint32_t v; std::memcpy(&v, row + x * 4, 4); return v; }
-        if (_pixelFormat == ImagePixelFormat::Mono32Signed) { std::int32_t v; std::memcpy(&v, row + x * 4, 4); return v; }
-        if (_pixelFormat == ImagePixelFormat::Mono32Float) { float v; std::memcpy(&v, row + x * 4, 4); return v; }
-        throw std::runtime_error("sampleAt requires an unpacked monochrome image");
+        const auto column = static_cast<std::size_t>(x);
+        if (bits == 8) return row[column];
+        if (bits == 16) { std::uint16_t v; std::memcpy(&v, row + column * 2U, 2); return v; }
+        if (bits < 16) return _dynamicFilterReadPartialSample(row, column, bits, _packing);
+        if (_pixelFormat == ImagePixelFormat::Mono32Signed) { std::int32_t v; std::memcpy(&v, row + column * 4U, 4); return v; }
+        if (_pixelFormat == ImagePixelFormat::Mono32Float) { float v; std::memcpy(&v, row + column * 4U, 4); return v; }
+        std::uint32_t v; std::memcpy(&v, row + column * 4U, 4); return v;
     }
     void setSample(int y, int x, double value) {
         _dynamicFilterRequireValidBorrow();
         if (!isValid() || y < 0 || x < 0 || y >= _height || x >= _width) throw std::out_of_range("Image sample index");
-        std::size_t sampleBytes = 0;
-        if (_pixelFormat == ImagePixelFormat::Mono8) sampleBytes = 1;
-        else if (_pixelFormat == ImagePixelFormat::Mono16) sampleBytes = 2;
-        else if (_pixelFormat == ImagePixelFormat::Mono32 || _pixelFormat == ImagePixelFormat::Mono32Signed ||
-                 _pixelFormat == ImagePixelFormat::Mono32Float) sampleBytes = 4;
-        else throw std::out_of_range("Unsupported image format or sample range");
-        _dynamicFilterRequireStride(static_cast<std::size_t>(_width) * sampleBytes);
+        const int bits = _dynamicFilterRequireSingleSample("setSample");
         if (_pixelFormat == ImagePixelFormat::Mono32Float) {
             if (std::isfinite(value) && std::abs(value) > std::numeric_limits<float>::max()) throw std::out_of_range("float32 sample");
-            _dynamicFilterDetach();
-            unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-            const float v = static_cast<float>(value); std::memcpy(row + static_cast<std::size_t>(x) * 4U, &v, 4); return;
+        } else {
+            if (!std::isfinite(value) || value != std::trunc(value)) throw std::out_of_range("Integral sample required");
+            const bool negative = _pixelFormat == ImagePixelFormat::Mono32Signed;
+            const double range = std::ldexp(1.0, negative ? bits - 1 : bits);
+            if (value < (negative ? -range : 0.0) || value > range - 1.0) throw std::out_of_range("Sample value out of range");
         }
-        if (!std::isfinite(value) || value != std::trunc(value)) throw std::out_of_range("Integral sample required");
-        if (_pixelFormat == ImagePixelFormat::Mono8) {
-            if (value < 0 || value > 255) throw std::out_of_range("Unsupported image format or sample range");
-            _dynamicFilterDetach();
-            unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-            row[x] = static_cast<unsigned char>(value);
-            return;
-        }
-        if (_pixelFormat == ImagePixelFormat::Mono16) {
-            if (value < 0 || value > 65535) throw std::out_of_range("Unsupported image format or sample range");
-            _dynamicFilterDetach();
-            unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-            const std::uint16_t v = static_cast<std::uint16_t>(value); std::memcpy(row + static_cast<std::size_t>(x) * 2U, &v, 2);
-            return;
-        }
-        if (_pixelFormat == ImagePixelFormat::Mono32) {
-            if (value < 0 || value > 4294967295.0) throw std::out_of_range("Unsupported image format or sample range");
-            _dynamicFilterDetach();
-            unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-            const std::uint32_t v = static_cast<std::uint32_t>(value); std::memcpy(row + static_cast<std::size_t>(x) * 4U, &v, 4);
-            return;
-        }
-        if (_pixelFormat == ImagePixelFormat::Mono32Signed) {
-            if (value < -2147483648.0 || value > 2147483647.0) throw std::out_of_range("Unsupported image format or sample range");
-            _dynamicFilterDetach();
-            unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
-            const std::int32_t v = static_cast<std::int32_t>(value); std::memcpy(row + static_cast<std::size_t>(x) * 4U, &v, 4);
-            return;
-        }
-        throw std::out_of_range("Unsupported image format or sample range");
+        _dynamicFilterDetach();
+        unsigned char* row = _storage.get() + static_cast<std::size_t>(y) * static_cast<std::size_t>(_step);
+        const auto column = static_cast<std::size_t>(x);
+        if (bits == 8) row[column] = static_cast<unsigned char>(value);
+        else if (bits == 16) { const auto v = static_cast<std::uint16_t>(value); std::memcpy(row + column * 2U, &v, 2); }
+        else if (bits < 16) _dynamicFilterWritePartialSample(row, column, bits, _packing, static_cast<unsigned>(value));
+        else if (_pixelFormat == ImagePixelFormat::Mono32Float) { const auto v = static_cast<float>(value); std::memcpy(row + column * 4U, &v, 4); }
+        else if (_pixelFormat == ImagePixelFormat::Mono32Signed) { const auto v = static_cast<std::int32_t>(value); std::memcpy(row + column * 4U, &v, 4); }
+        else { const auto v = static_cast<std::uint32_t>(value); std::memcpy(row + column * 4U, &v, 4); }
     }
     Image clone() const {
         _dynamicFilterRequireValidBorrow();
@@ -809,6 +861,13 @@ private:
         const auto strideBytes = static_cast<std::size_t>(step);
         if (static_cast<std::size_t>(height) > (512U * 1024U * 1024U) / strideBytes) throw std::runtime_error("Invalid image storage size");
         return static_cast<std::size_t>(height) * strideBytes;
+    }
+    int _dynamicFilterRequireSingleSample(const char* call) const {
+        const int bits = _dynamicFilterSingleSampleBits(_pixelFormat);
+        if (bits == 0 || (_packing == ImagePacking::PackedPairs && bits == 14))
+            throw std::runtime_error(std::string(call) + " requires a monochrome or Bayer image");
+        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, 1, _pixelFormat, _dynamicFilterStoredBitsPerPixel(_pixelFormat, _packing)));
+        return bits;
     }
     void _dynamicFilterRequireStride(std::size_t minRowBytes) const {
         if (_step <= 0 || static_cast<std::size_t>(_step) < minRowBytes) throw std::runtime_error("Invalid image stride");
@@ -1820,7 +1879,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     try {
     [&]() {
     // USER SCRIPT START
-#line 1777 "dynamic_filter.cpp"
+#line 1836 "dynamic_filter.cpp"
     // 한국어 주석 😀 이모지
     auto img = get().image(); // 처리 완료 🎉
     int 카운트 = 1; // @interactive

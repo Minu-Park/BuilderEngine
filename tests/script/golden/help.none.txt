@@ -110,7 +110,7 @@ range	<b>const Range&amp; range() const</b><p>Borrowed organized-range component
 range()	
 rangeFromMat	
 rangeFromMat()	
-sampleAt	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Typed unpacked Mono8/16/32/Signed/Float sample access. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
+sampleAt	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Reads or writes the one sample of a Mono or Bayer pixel, of 8 to 32 bits and in every <code>packing()</code>, so an image as the camera sent it needs no unpacking. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
 sampleAt()	
 sampleIsValid	<b>bool sampleIsValid(int x, int y) const</b><p>False for out-of-bounds samples, a zero validity-mask bit, or a non-finite value.</p>
 sampleIsValid()	
@@ -120,7 +120,7 @@ setPointCloud
 setPointCloud()	
 setRange	
 setRange()	
-setSample	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Typed unpacked Mono8/16/32/Signed/Float sample access. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
+setSample	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Reads or writes the one sample of a Mono or Bayer pixel, of 8 to 32 bits and in every <code>packing()</code>, so an image as the camera sent it needs no unpacking. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
 setSample()	
 show	<b>show(value) / show(value, name) / showWindow(value, name)</b><p>Publishes one complete <code>Image</code>, <code>Range</code>, <code>PointCloud</code>, or <code>Frame</code> to a typed destination. Unnamed <code>show(value)</code> takes the next anonymous tab ordinal (1-based, assigned per synchronous invocation and counting only unnamed calls; inputless asynchronous unnamed output uses ordinal 1) and never targets the raw Original. <code>show(value, name)</code> takes that named tab and <code>showWindow(value, name)</code> that named window; the two may share a name. A repeated call to the same named destination replaces its frame. Names are trimmed, nonempty, case-sensitive, and at most 128 UTF-16 code units; <code>Original</code> is reserved for tabs case-insensitively. A blank or otherwise invalid explicit name, or any invalid output, rejects the whole invocation and publishes nothing.</p>
 show()	
