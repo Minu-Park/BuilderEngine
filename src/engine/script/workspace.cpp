@@ -327,7 +327,6 @@ WorkspaceResult<std::monostate> ScriptWorkspace::remove(std::string_view id,
     const engine::DocumentId nativeId = entries_[index].documentId;
     const bool wasCurrent = currentId_ == id;
     entries_.erase(entries_.begin() + index);
-    documents_.removeDocument(nativeId);
     if (wasCurrent) {
         const std::size_t next = std::min<std::size_t>(static_cast<std::size_t>(index),
                                                         entries_.size() - 1);
@@ -337,6 +336,8 @@ WorkspaceResult<std::monostate> ScriptWorkspace::remove(std::string_view id,
     if (onChanged_) {
         onChanged_();
     }
+    // Last, because an editor may present this document until the handler attaches another one.
+    documents_.removeDocument(nativeId);
     return WorkspaceResult<std::monostate>::ok(std::monostate{});
 }
 
