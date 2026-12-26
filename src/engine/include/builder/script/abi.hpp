@@ -12,6 +12,8 @@ namespace builder::script {
 
 // Exported per-frame entry point name in generated libraries.
 inline constexpr const char* kProcessSymbolName = "process_frame";
+// Optional separate ABI entry point; absence means the existing typed input contract only.
+inline constexpr const char* kProcessWithSourcesSymbolName = "process_frame_with_sources_v1";
 
 // Exported semantic-version entry point (`const char* ()`, "MAJOR.MINOR.PATCH").
 inline constexpr const char* kVersionSymbolName = "builder_engine_version";

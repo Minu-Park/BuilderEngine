@@ -44,6 +44,7 @@ bool isGeneratedCompletion(std::string_view completionText) {
         "isInputImagePointer",
         "kInputImagePoolLimit",
         "process_frame",
+        "process_frame_with_sources_v1",
         "release_script",
         "release_script_image_output",
         "releaseImageOutput",

@@ -589,13 +589,13 @@ GeneratedSource generateUnifiedSource(
         source += "DYNAMIC_FILTER_EXPORT std::int32_t release_script() noexcept { return _dynamicFilterStatusOk; }\n\n";
     }
 
-    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame(\n";
+    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(\n";
     source += "    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,\n";
     source += "    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,\n";
     source += "    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,\n";
     source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
-    source += "    const double* params, std::int32_t paramCount) noexcept {\n\n";
-    source += "    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount);\n\n";
+    source += "    const double* params, std::int32_t paramCount, const DynamicFilterOriginalInputView* originals) noexcept {\n\n";
+    source += "    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, originals);\n\n";
     source += "    _dynamicFilterFrameStart = DynamicFilterClock::now();\n";
     source += "    _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;\n\n";
 
@@ -642,6 +642,15 @@ GeneratedSource generateUnifiedSource(
         source += "    return _dynamicFilterStatusOk;\n";
     }
 
+    source += "}\n";
+    // Preserve the exact legacy entry point for old runtimes and previously compiled clients.
+    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame(\n";
+    source += "    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,\n";
+    source += "    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,\n";
+    source += "    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,\n";
+    source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
+    source += "    const double* params, std::int32_t paramCount) noexcept {\n";
+    source += "    return process_frame_with_sources_v1(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, params, paramCount, nullptr);\n";
     source += "}\n";
     source += "}\n";
     return result;

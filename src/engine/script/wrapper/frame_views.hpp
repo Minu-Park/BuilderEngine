@@ -1,6 +1,8 @@
 using DynamicFilterRangeView = DynamicFilterAbi::RuntimeRangeView;
 using DynamicFilterPointCloudView = DynamicFilterAbi::RuntimePointCloudView;
 using DynamicFilterImageResourceView = DynamicFilterAbi::RuntimeImageResourceView;
+using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
+using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
 using DynamicFilterOutputDestinationView = DynamicFilterAbi::RuntimeOutputDestinationView;
 static DynamicFilterOutputDestinationView _dynamicFilterAnonymousDestination() { return DynamicFilterOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U}; }

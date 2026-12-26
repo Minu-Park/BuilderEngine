@@ -69,6 +69,29 @@ struct RuntimeImageResourceView
     std::int32_t significantBits = 0;
 };
 
+/** Versioned optional read-only original source input. No existing view layout changes. */
+struct RuntimeOriginalPartViewV1
+{
+    const unsigned char* data = nullptr;
+    std::uint64_t byteCount = 0U;
+};
+
+struct RuntimeOriginalComponentViewV1
+{
+    const char* id = nullptr;
+    // Opaque descriptor owned and encoded by the source engine (not an ABI-native struct).
+    const unsigned char* layoutRecord = nullptr;
+    std::uint64_t layoutRecordBytes = 0U;
+    const RuntimeOriginalPartViewV1* parts = nullptr;
+    std::uint32_t partCount = 0U;
+};
+
+struct RuntimeOriginalInputViewV1
+{
+    const RuntimeOriginalComponentViewV1* components = nullptr;
+    std::uint32_t componentCount = 0U;
+};
+
 /** @brief Fixed-width C ABI view for one atomic frame callback. */
 struct RuntimeFrameView
 {

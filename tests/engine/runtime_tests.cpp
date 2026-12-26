@@ -2630,6 +2630,80 @@ void generatedEchoInputs() {
     cleanupDir(dir);
 }
 
+void originalSourcesAreOptionalAndInvocationScoped() {
+    const char* script = R"SCRIPT(
+static OriginalComponent previous;
+auto sources = getOriginalComponents();
+cout << "count=" << sources.size() << " previous=" << previous.isValid() << endl;
+if (sources.size() == 1U) {
+    auto component = sources[0];
+    cout << component.id() << " layout=" << component.layoutBytes()
+         << " parts=" << component.partCount() << " data=" << int(component.partData(0)[0])
+         << "," << int(component.partData(1)[0]) << endl;
+    previous = component;
+}
+show(Image::create(2, 1, ImagePixelFormat::Mono8));
+)SCRIPT";
+    fs::path dir;
+    const auto generated = buildGenerated("runtime-original-sources", script, &dir);
+    if (!generated) return;
+    Runtime runtime;
+    std::string log;
+    runtime.setLogCallback([&](const std::string& message, bool) { log += message; });
+    CHECK(loadOk(runtime, *generated, kProcessSymbolName));
+    CHECK(runtime.initialize());
+    const unsigned char layout[] = {0x01, 0x02, 0x03};
+    const unsigned char first[] = {17, 18};
+    const unsigned char second[] = {41, 42, 43};
+    const RuntimeOriginalPartViewV1 parts[] = {{first, sizeof(first)}, {second, sizeof(second)}};
+    const RuntimeOriginalComponentViewV1 component{"raw-0", layout, sizeof(layout), parts, 2U};
+    const RuntimeOriginalInputViewV1 originals{&component, 1U};
+    RuntimeInput typed;
+    RuntimeProcessCallbacks callbacks;
+    int shown = 0;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++shown; };
+    CHECK(runtime.processWithSources(typed, originals, callbacks));
+    CHECK(shown == 1 && log.find("count=1 previous=0") != std::string::npos);
+    CHECK(log.find("raw-0 layout=3 parts=2 data=17,41") != std::string::npos);
+    log.clear();
+    CHECK(runtime.process(typed, callbacks));
+    CHECK(shown == 2 && log.find("count=0 previous=0") != std::string::npos);
+    runtime.release();
+    std::string reason;
+    const char* old = R"FIXTURE(
+#include "builder/script/runtime.hpp"
+#include "builder/version.hpp"
+#if defined(_WIN32)
+#define OLD_EXPORT extern "C" __declspec(dllexport)
+#else
+#define OLD_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+using namespace builder::script;
+OLD_EXPORT const char* builder_engine_version() { return "1.0.0"; }
+OLD_EXPORT const char* builder_engine_build_identity() { return "1.0.0+old-fixture"; }
+OLD_EXPORT std::int32_t initialize_script() { return 0; }
+OLD_EXPORT std::int32_t release_script() { return 0; }
+static int calls = 0;
+OLD_EXPORT int old_calls() { return calls; }
+OLD_EXPORT std::int32_t process_frame(const unsigned char*, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*, const RuntimeImageResourceView*,
+    std::int32_t, const double*, std::int32_t) { ++calls; return 0; }
+)FIXTURE";
+    const auto legacyDir = dir / "legacy";
+    const auto legacy = compileFixture(legacyDir, "old.cpp", old, {}, &reason);
+    CHECK(legacy.has_value());
+    if (legacy) {
+        CHECK(loadOk(runtime, *legacy, kProcessSymbolName));
+        CHECK(runtime.initialize());
+        bool failed = true;
+        CHECK(!runtime.processWithSources(typed, originals, callbacks, &failed));
+        CHECK(!failed && fixtureCounter(*legacy, "old_calls") == 1);
+        runtime.release();
+    }
+    cleanupDir(dir);
+}
+
 const char* kSignificantBitsScript = R"SCRIPT(
 int mode = 0; // @interactive-range(0, 5)
 auto frame = get();
@@ -3439,7 +3513,11 @@ void generatedLifecycleSurvivesException() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--original-sources") {
+        originalSourcesAreOptionalAndInvocationScoped();
+        return g_failures == 0 ? 0 : 1;
+    }
     destinationValidation();
     runtimeValueTypes();
     fixtureLifecycle();
@@ -3461,6 +3539,7 @@ int main() {
     generatedPublishOnlyCompleted();
     generatedEchoInputs();
     significantBitsTravelThroughAScript();
+    originalSourcesAreOptionalAndInvocationScoped();
     generatedWrapperPayloadSafety();
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();

@@ -394,6 +394,20 @@ by older-major runtimes. This contract governs loading an
 already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
+
+Optional original-source input (version 1): a separate
+`process_frame_with_sources_v1` export accepts the unchanged legacy input
+plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
+it calls the existing `process_frame` export with the original argument
+list. The existing `RuntimeInput`, `RuntimeFrameView` and the 80-byte
+`RuntimeImageResourceView` retain their layout. A host supplies ordered
+read-only part byte spans and an opaque source-engine layout record; BE
+neither defines nor translates source format identities. `getOriginalComponents()`
+provides invocation-scoped views, empty outside the invocation or on an
+older runtime. This is input-only: typed `show()` and output callbacks
+retain their existing contract. Introduction of the optional export in a
+released build follows the additive minor-version rule above.
+
   `initialize()` runs `@init` once with the defaults written in the
   script, unaffected by slider values; a failure status or exception logs
   through the log callback, returns false, and `isLoaded()` stays
