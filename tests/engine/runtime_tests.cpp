@@ -2588,7 +2588,7 @@ void generatedEchoInputs() {
 
 const char* kWrapperSafetyScript = R"SCRIPT(
 #include <stdexcept>
-int mode = 0; // @interactive-range(0, 12)
+int mode = 0; // @interactive-range(0, 13)
 if (mode == 0) {
     float xyz[6] = {1.0F, 2.0F, 3.0F, 4.0F, 5.0F, 6.0F};
     unsigned char rgb[6] = {10U, 20U, 30U, 40U, 50U, 60U};
@@ -2694,6 +2694,60 @@ if (mode == 0) {
     const Range physical = range(1);
     cout << "pixelPitch=" << (pixels.dx() || pixels.dy() ? 1 : 0)
          << " physicalPitch=" << physical.dx().value_or(0.0) << "," << physical.dy().value_or(0.0) << endl;
+    show(Image::create(1, 1, ImagePixelFormat::Mono8));
+} else if (mode == 12) {
+    // Two rows of three samples, 8 bytes apart; nothing is readable after the last sample.
+    const auto add = [](Frame& frame, const char* id, ImagePacking packing, std::size_t rowBytes) {
+        std::vector<unsigned char> source(8U + rowBytes);
+        for (std::size_t i = 0; i < source.size(); ++i) source[i] = static_cast<unsigned char>(i + 1U);
+        Image image(source.data(), 3, 2, 1, 8, ImagePixelFormat::Mono10);
+        frame.addImage(id, image.setPacking(packing));
+    };
+    Frame frame;
+    add(frame, "packed", ImagePacking::Packed, 4U);
+    add(frame, "low", ImagePacking::LowBits, 6U);
+    add(frame, "high", ImagePacking::HighBits, 6U);
+    add(frame, "pairs", ImagePacking::PackedPairs, 5U);
+    show(frame);
+} else if (mode == 13) {
+    // Codes 0x123, 0xABC and 0xF0F as cameras send them, in the smallest buffer.
+    const auto reads = [](ImagePacking packing, std::vector<unsigned char> bytes) {
+        Image image(bytes.data(), 3, 1, 1, static_cast<int>(bytes.size()), ImagePixelFormat::Mono12);
+        image.setPacking(packing);
+        return image.sampleAt(0, 0) == 0x123 && image.sampleAt(0, 1) == 0xABC && image.sampleAt(0, 2) == 0xF0F;
+    };
+    const bool layouts = reads(ImagePacking::Packed, {0x23, 0xC1, 0xAB, 0x0F, 0x0F})
+        && reads(ImagePacking::LowBits, {0x23, 0x01, 0xBC, 0x0A, 0x0F, 0x0F})
+        && reads(ImagePacking::HighBits, {0x30, 0x12, 0xC0, 0xAB, 0xF0, 0xF0})
+        && reads(ImagePacking::PackedPairs, {0x12, 0xC3, 0xAB, 0xF0, 0x0F});
+    // A written sample keeps its neighbors in every format and packing.
+    bool written = true;
+    int cases = 0;
+    const std::pair<ImagePixelFormat, int> formats[] = {
+        {ImagePixelFormat::Mono10, 10}, {ImagePixelFormat::Mono12, 12}, {ImagePixelFormat::Mono14, 14},
+        {ImagePixelFormat::BayerRG10, 10}, {ImagePixelFormat::BayerGB12, 12}, {ImagePixelFormat::BayerBG14, 14},
+        {ImagePixelFormat::BayerGR8, 8}, {ImagePixelFormat::BayerRG16, 16}};
+    for (const auto& [format, bits] : formats)
+        for (const ImagePacking packing : {ImagePacking::Packed, ImagePacking::LowBits, ImagePacking::HighBits, ImagePacking::PackedPairs}) {
+            if (packing == ImagePacking::PackedPairs && bits == 14) continue;
+            Image image = Image::create(5, 2, format, bits, 11);
+            image.setPacking(packing);
+            const int top = (1 << bits) - 1;
+            for (const int first : {top, 1}) {
+                const auto code = [&](int y, int x) { return (first + 37 * x + 101 * y) & top; };
+                for (int y = 0; y < 2; ++y) for (int x : {4, 0, 3, 1, 2}) image.setSample(y, x, code(y, x));
+                for (int y = 0; y < 2; ++y) for (int x = 0; x < 5; ++x) written = written && image.sampleAt(y, x) == code(y, x);
+            }
+            try { image.setSample(0, 0, top + 1); written = false; } catch (const std::out_of_range&) {}
+            ++cases;
+        }
+    // A color pixel is not one number, and 14 bits do not come in pairs.
+    int refused = 0;
+    for (const ImagePixelFormat format : {ImagePixelFormat::RGB24, ImagePixelFormat::BiColorRGBG8, ImagePixelFormat::Mono14}) {
+        Image image = Image::create(2, 1, format, 32, 8);
+        try { image.setPacking(ImagePacking::PackedPairs).sampleAt(0, 0); } catch (const std::runtime_error&) { ++refused; }
+    }
+    cout << "layouts=" << layouts << " written=" << written << " cases=" << cases << " refused=" << refused << endl;
     show(Image::create(1, 1, ImagePixelFormat::Mono8));
 } else {
     const Frame frame = get();
@@ -2864,6 +2918,29 @@ void generatedWrapperPayloadSafety() {
     CHECK(!failed && code == ProcessFailureCode::None);
     CHECK(logContains(logs, "pixelPitch=0 physicalPitch=0.5,0.25"));
 
+    // The packing decides how much of the last row belongs to the image, and it reaches the output.
+    CHECK(invoke(12.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(outputs.size() == 1U && outputs[0].images.size() == 4U);
+    if (outputs.size() == 1U && outputs[0].images.size() == 4U) {
+        const std::size_t rowBytes[] = {4U, 6U, 6U, 5U};
+        for (std::size_t index = 0; index < 4U; ++index) {
+            const RuntimeImageResource& resource = outputs[0].images[index];
+            CHECK(resource.packing == static_cast<std::int32_t>(index));
+            CHECK(resource.image.size == 16U && resource.image.data());
+            if (resource.image.size != 16U || !resource.image.data()) continue;
+            for (std::size_t i = 0; i < 16U; ++i) {
+                const std::size_t end = 8U + rowBytes[index];
+                CHECK(resource.image.data()[i] == (i < end ? i + 1U : 0U));
+            }
+        }
+    }
+
+    // Samples of 10, 12 and 14 bits are read and written where they lie.
+    CHECK(invoke(13.0, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(logContains(logs, "layouts=1 written=1 cases=30 refused=3"));
+
     // BorrowedInput memory is guaranteed to span step*height, so cloning it
     // keeps the last row's padding bytes as the old full copy did.
     {
@@ -2877,7 +2954,7 @@ void generatedWrapperPayloadSafety() {
         borrowedInput.stride = 8;
         borrowedInput.pixelFormat = 1;
         borrowedInput.bitsPerPixel = 8;
-        runtime.setParameter(0, 12.0);
+        runtime.setParameter(0, 14.0);
         outputs.clear();
         logs.clear();
         CHECK(runtime.process(borrowedInput, callbacks, &failed, &code));

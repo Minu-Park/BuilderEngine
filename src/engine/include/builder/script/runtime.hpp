@@ -246,7 +246,7 @@ struct RuntimeImageResource
 {
     RuntimeResourceDescriptor descriptor;
     RuntimeImage image;
-    std::int32_t bitAlignment = 0;
+    std::int32_t packing = 0;
 };
 
 /** @brief One atomic owned frame snapshot emitted by a generated script. */

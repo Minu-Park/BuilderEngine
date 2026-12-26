@@ -103,7 +103,7 @@ namespace {
     std::size_t imageBytes=0;
     for(const auto& image : input.images) {
         if(!image.data || image.width<=0 || image.height<=0 || image.stride<=0 || image.pixelFormat<=0
-            || !image.id || !*image.id || image.bitAlignment<0 || image.bitAlignment>2
+            || !image.id || !*image.id || image.packing<0 || image.packing>3
             || static_cast<std::size_t>(image.height)>512U*1024U*1024U/static_cast<std::size_t>(image.stride)) return false;
         const auto bytes=static_cast<std::size_t>(image.height)*image.stride;
         if(imageBytes>512U*1024U*1024U-bytes) return false;
@@ -471,7 +471,7 @@ private:
                 const auto bytes = static_cast<std::size_t>(value.height) * static_cast<std::size_t>(value.stride);
                 if (totalBytes > kMaxImageBytes - bytes) return false;
                 totalBytes += bytes;
-                if (!value.id || !*value.id || value.bitAlignment < 0 || value.bitAlignment > 2
+                if (!value.id || !*value.id || value.packing < 0 || value.packing > 3
                     || value.registration < 0 || value.registration > 3) {
                     return false;
                 }
@@ -1095,7 +1095,7 @@ void Runtime::dispatchScriptFrame(
                 const auto& value=view->images[index];
                 RuntimeImageResource resource;
                 resource.descriptor={value.id,value.displayName?value.displayName:"",value.groupId?value.groupId:"",value.registeredResourceId?value.registeredResourceId:"",value.registration};
-                resource.bitAlignment=value.bitAlignment;
+                resource.packing=value.packing;
                 resource.image = makeRuntimeImage(
                     value.data, value.width, value.height, value.stride, value.pixelFormat, value.bitsPerPixel,
                     value.sourceFormat, ImageLeaseGuard(0, releaseImage), loader, snapshotFactory, independent);
