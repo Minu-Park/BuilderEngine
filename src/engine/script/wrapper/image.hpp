@@ -292,7 +292,7 @@ public:
         : _dynamicFilterOrigin(source._dynamicFilterOrigin), _storage(source._storage), _data(source._data),
           _width(source._width), _height(source._height), _channels(source._channels), _step(source._step),
           _pixelFormat(source._pixelFormat), _bitsPerPixel(source._bitsPerPixel), _sourceFormat(source._sourceFormat),
-          _packing(source._packing), _dynamicFilterEpoch(source._dynamicFilterEpoch),
+          _packing(source._packing), _significantBits(source._significantBits), _dynamicFilterEpoch(source._dynamicFilterEpoch),
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
@@ -352,7 +352,7 @@ public:
 
     static Image _dynamicFilterBorrowedInput(const unsigned char* data, int width, int height, int channels, int step,
                                              ImagePixelFormat pixelFormat, int bitsPerPixel, int sourceFormat,
-                                             ImagePacking packing, std::uint64_t epoch) {
+                                             ImagePacking packing, int significantBits, std::uint64_t epoch) {
         Image result;
         result._dynamicFilterOrigin = data ? _dynamicFilterStorageOrigin::BorrowedInput : _dynamicFilterStorageOrigin::Empty;
         result._data = data;
@@ -364,6 +364,7 @@ public:
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
         result._packing = packing;
+        result._significantBits = significantBits;
         result._dynamicFilterEpoch = epoch;
         return result;
     }
@@ -452,6 +453,8 @@ public:
     }
     ImagePacking packing() const { return _packing; }
     Image& setPacking(ImagePacking value) { _packing = value; return *this; }
+    int significantBits() const { return _significantBits; }
+    Image& setSignificantBits(int value) { _significantBits = value; return *this; }
     double sampleAt(int y, int x) const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return std::numeric_limits<double>::quiet_NaN();
@@ -505,6 +508,7 @@ public:
         result._bitsPerPixel = _bitsPerPixel;
         result._sourceFormat = _sourceFormat;
         result._packing = _packing;
+        result._significantBits = _significantBits;
         result._dynamicFilterEpoch = 0;
         result._dynamicFilterWritableExposed = false;
         return result;
@@ -588,6 +592,7 @@ private:
         swap(_bitsPerPixel, other._bitsPerPixel);
         swap(_sourceFormat, other._sourceFormat);
         swap(_packing, other._packing);
+        swap(_significantBits, other._significantBits);
         swap(_dynamicFilterEpoch, other._dynamicFilterEpoch);
         swap(_dynamicFilterWritableExposed, other._dynamicFilterWritableExposed);
     }
@@ -602,6 +607,7 @@ private:
     int _bitsPerPixel = 0;
     int _sourceFormat = 0;
     ImagePacking _packing = ImagePacking::Packed;
+    int _significantBits = 0;
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
 };

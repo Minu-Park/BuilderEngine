@@ -20,4 +20,9 @@ inline constexpr const char* kVersionSymbolName = "builder_engine_version";
 // e.g. "0.1.0+g<12-hex>" or the plain version outside a git checkout.
 inline constexpr const char* kBuildIdentitySymbolName = "builder_engine_build_identity";
 
+// Optional export (`std::int32_t ()`). A library that has it writes
+// `RuntimeImageResourceView::significantBits` of its output images. The runtime
+// reads the field of any other library as 0.
+inline constexpr const char* kImageSignificantBitsSymbolName = "script_images_carry_significant_bits";
+
 } // namespace builder::script

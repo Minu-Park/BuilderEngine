@@ -10,3 +10,6 @@ DYNAMIC_FILTER_EXPORT void set_script_frame_output_callback(DynamicFilterFrameOu
 DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {
     (void)leaseId; // Output snapshots are copied before the callback returns.
 }
+
+// Tells the runtime that the image views of this library have the field.
+DYNAMIC_FILTER_EXPORT std::int32_t script_images_carry_significant_bits() noexcept { return 1; }

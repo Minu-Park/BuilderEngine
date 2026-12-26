@@ -97,13 +97,21 @@ namespace {
     return true;
 }
 
+constexpr std::int32_t kMaxFrameImages = 1024;
+
+[[nodiscard]] constexpr bool validSignificantBits(const std::int32_t bits) noexcept
+{
+    return bits >= 0 && bits <= 32;
+}
+
 [[nodiscard]] bool validInputView(const RuntimeInput& input) noexcept
 {
-    if (input.images.size()>1024U) return false;
+    if (input.images.size() > static_cast<std::size_t>(kMaxFrameImages)) return false;
     std::size_t imageBytes=0;
     for(const auto& image : input.images) {
         if(!image.data || image.width<=0 || image.height<=0 || image.stride<=0 || image.pixelFormat<=0
             || !image.id || !*image.id || image.packing<0 || image.packing>3
+            || !validSignificantBits(image.significantBits)
             || static_cast<std::size_t>(image.height)>512U*1024U*1024U/static_cast<std::size_t>(image.stride)) return false;
         const auto bytes=static_cast<std::size_t>(image.height)*image.stride;
         if(imageBytes>512U*1024U*1024U-bytes) return false;
@@ -452,7 +460,7 @@ private:
 {
     constexpr std::size_t kMaxImageBytes = 512U * 1024U * 1024U;
     if ((view.presentMask & ~7U) != 0U || view.presentMask == 0U) return false;
-    if (view.imageCount < 0 || view.imageCount > 1024 || (view.imageCount != 0 && !view.images)) return false;
+    if (view.imageCount < 0 || view.imageCount > kMaxFrameImages || (view.imageCount != 0 && !view.images)) return false;
     if (view.imageCount > 0 && (view.presentMask & 1U) == 0U) return false;
     const auto validImage = [](const unsigned char* data, const std::int32_t width, const std::int32_t height,
                                const std::int32_t stride, const std::int32_t pixelFormat) {
@@ -472,6 +480,7 @@ private:
                 if (totalBytes > kMaxImageBytes - bytes) return false;
                 totalBytes += bytes;
                 if (!value.id || !*value.id || value.packing < 0 || value.packing > 3
+                    || !validSignificantBits(value.significantBits)
                     || value.registration < 0 || value.registration > 3) {
                     return false;
                 }
@@ -615,6 +624,7 @@ bool Runtime::loadLibrary(
     void* releaseFunc = loader->resolve("release_script");
     void* frameOutputSetupFunc = loader->resolve("set_script_frame_output_callback");
     void* imageReleaseFunc = loader->resolve("release_script_image_output");
+    const bool writesSignificantBits = loader->resolve(kImageSignificantBitsSymbolName) != nullptr;
     void* versionFunc = loader->resolve(kVersionSymbolName);
     if (!versionFunc) {
         if (error) {
@@ -668,6 +678,7 @@ bool Runtime::loadLibrary(
     _setLogCallback = reinterpret_cast<SetScriptLogCallbackFunc>(logSetupFunc);
     _setFrameOutputCallback = reinterpret_cast<SetScriptFrameOutputCallbackFunc>(frameOutputSetupFunc);
     _releaseImageOutput = reinterpret_cast<ReleaseScriptImageOutputFunc>(imageReleaseFunc);
+    _writesSignificantBits = writesSignificantBits;
     _lifecycleNeedsRelease = _loader != nullptr;
     _lifecycleInitialized = false;
     _lifecycleFailed = false;
@@ -881,6 +892,7 @@ void Runtime::releaseCurrentLibrary()
     _setLogCallback = nullptr;
     _setFrameOutputCallback = nullptr;
     _releaseImageOutput = nullptr;
+    _writesSignificantBits = false;
     _lifecycleNeedsRelease = false;
     _lifecycleInitialized = false;
     _lifecycleFailed = false;
@@ -999,8 +1011,10 @@ void Runtime::dispatchScriptFrame(
     ImageSnapshotFactory snapshotFactory;
     SampleStorageFactory sampleStorageFactory;
     FrameViewSink asyncViewSink;
+    bool writesSignificantBits = false;
     {
         std::lock_guard<std::mutex> lock(self->_mutex);
+        writesSignificantBits = self->_writesSignificantBits;
         snapshotFactory = self->_imageSnapshotFactory;
         sampleStorageFactory = self->_sampleStorageFactory;
         if (independent) asyncViewSink = self->_outputViewSink;
@@ -1048,6 +1062,24 @@ void Runtime::dispatchScriptFrame(
                 : "show() rejected an invalid frame payload.",
             true);
     };
+    // A library without the field leaves there whatever its memory held, so its images are read as unknown.
+    RuntimeFrameView knownView;
+    RuntimeImageViewBuffer knownImages;
+    if (!writesSignificantBits && view->images && view->imageCount > 0 && view->imageCount <= kMaxFrameImages) {
+        try {
+            for (std::int32_t index = 0; index < view->imageCount; ++index) {
+                knownImages.push_back(view->images[index]);
+                knownImages.back().significantBits = 0;
+            }
+        } catch (const std::exception& exception) {
+            if (leaseId && releaseImage) releaseImage(leaseId);
+            reportCallbackFailure(exception.what());
+            return;
+        }
+        knownView = *view;
+        knownView.images = knownImages.data();
+        view = &knownView;
+    }
     // Every component declared in presentMask must validate. A malformed
     // component rejects the complete frame before anything is copied; inside a
     // synchronous invocation it also rejects every other output of it.
@@ -1096,6 +1128,7 @@ void Runtime::dispatchScriptFrame(
                 RuntimeImageResource resource;
                 resource.descriptor={value.id,value.displayName?value.displayName:"",value.groupId?value.groupId:"",value.registeredResourceId?value.registeredResourceId:"",value.registration};
                 resource.packing=value.packing;
+                resource.significantBits=value.significantBits;
                 resource.image = makeRuntimeImage(
                     value.data, value.width, value.height, value.stride, value.pixelFormat, value.bitsPerPixel,
                     value.sourceFormat, ImageLeaseGuard(0, releaseImage), loader, snapshotFactory, independent);

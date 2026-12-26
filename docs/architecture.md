@@ -384,9 +384,14 @@ Runtime interface may change only additively: exported symbols, the
 field order and types of the shared view structs, the callback table
 and failure semantics. A new minor may add optional exports that older
 libraries lack and the Runtime must tolerate their absence; patch
-releases change neither side. Any breaking change bumps the major,
-and such a library is then rejected by older-major runtimes. This
-contract governs loading an already-built library only:
+releases change neither side. An image list crosses the interface as an
+array, so `RuntimeImageResourceView` keeps its size: `significantBits`
+fills its former tail padding, the export
+`script_images_carry_significant_bits` announces it, and the Runtime
+reads it as 0 (unknown) from a library without that export. Any
+breaking change bumps the major, and such a library is then rejected
+by older-major runtimes. This contract governs loading an
+already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
   `initialize()` runs `@init` once with the defaults written in the

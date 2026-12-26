@@ -439,6 +439,25 @@ FIXTURE_EXPORT std::int32_t process_multi_images(
     return 0;
 }
 
+// This library was written before RuntimeImageResourceView::significantBits: it does not export
+// script_images_carry_significant_bits, and its memory holds an arbitrary value there.
+FIXTURE_EXPORT std::int32_t process_undefined_significant_bits(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) {
+    static const unsigned char pixel = 61U;
+    static RuntimeImageResourceView image;
+    image = RuntimeImageResourceView{&pixel, 1, 1, 1, 1, 1, 8, 0, 0, "old", "Old", "", "", 0, -858993460};
+    RuntimeFrameView frame{};
+    frame.presentMask = 1U;
+    frame.images = &image;
+    frame.imageCount = 1;
+    emit(anonymousDest(), frame);
+    return 0;
+}
+
 FIXTURE_EXPORT std::int32_t process_lease_image(
     const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
     std::int32_t, std::int32_t, std::int32_t,
@@ -1474,6 +1493,31 @@ void namedWindowAndTypedOutputs() {
                 CHECK(frame.images[1].image.width == 1 && frame.images[1].image.height == 2);
             }
         }
+        runtime.release();
+    }
+
+    // Images of a library that does not know the field read as "unknown", for the owned copy and the view sink.
+    {
+        Runtime runtime;
+        CHECK(loadOk(runtime, lib, "process_undefined_significant_bits"));
+        CHECK(runtime.initialize());
+        std::vector<std::int32_t> bits;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            for (const auto& image : frame.images) {
+                CHECK(image.descriptor.id == "old" && image.image.data()[0] == 61U);
+                bits.push_back(image.significantBits);
+            }
+        };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        callbacks.frameOutput = {};
+        callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView& view) {
+            for (std::int32_t index = 0; index < view.imageCount; ++index)
+                bits.push_back(view.images[index].significantBits);
+            return true;
+        };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(bits == std::vector<std::int32_t>({0, 0}));
         runtime.release();
     }
 
@@ -2586,6 +2630,84 @@ void generatedEchoInputs() {
     cleanupDir(dir);
 }
 
+const char* kSignificantBitsScript = R"SCRIPT(
+int mode = 0; // @interactive-range(0, 5)
+auto frame = get();
+const Image& input = frame.image();
+cout << input.significantBits() << endl;
+if (mode == 0) {
+    show(frame);
+} else if (mode == 1) {
+    Image changed = input;
+    changed.setSample(0, 0, 7);
+    show(changed);
+} else if (mode == 2) {
+    Image assigned;
+    assigned = input.clone();
+    Image moved = std::move(assigned);
+    show(moved);
+} else if (mode == 3) {
+    show(input.clone().setSignificantBits(14));
+} else if (mode == 4) {
+    show(Image::create(2, 1, ImagePixelFormat::Mono16));
+} else {
+    show(input.clone().setSignificantBits(33));
+}
+)SCRIPT";
+
+/** The depth of a Mono12 image stored as Mono16 goes into the script and comes out with every form of the image. */
+void significantBitsTravelThroughAScript() {
+    fs::path dir;
+    const std::optional<std::string> lib = buildGenerated("runtime-significant-bits", kSignificantBitsScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::string log;
+    runtime.setLogCallback([&](const std::string& message, bool) { log += message; });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(kSignificantBitsScript)));
+    CHECK(runtime.initialize());
+
+    const std::uint16_t samples[] = {4095U, 100U};
+    RuntimeInput input;
+    RuntimeImageResourceView view{};
+    view.data = reinterpret_cast<const unsigned char*>(samples);
+    view.width = 2;
+    view.height = 1;
+    view.channels = 1;
+    view.stride = 4;
+    view.pixelFormat = 5; // ImagePixelFormat::Mono16
+    view.bitsPerPixel = 16;
+    view.id = "mono12";
+    view.significantBits = 12;
+    input.images.push_back(view);
+
+    std::vector<std::int32_t> shown;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+        for (const auto& image : frame.images) shown.push_back(image.significantBits);
+    };
+    const auto invoke = [&](double mode) {
+        runtime.setParameter(0, mode);
+        shown.clear();
+        log.clear();
+        return runtime.process(input, callbacks);
+    };
+    const std::pair<double, std::int32_t> expected[] = {{0.0, 12}, {1.0, 12}, {2.0, 12}, {3.0, 14}, {4.0, 0}};
+    for (const auto& [mode, bits] : expected) {
+        CHECK(invoke(mode));
+        CHECK(shown == std::vector<std::int32_t>({bits}));
+        CHECK(log.find("12") != std::string::npos);
+    }
+    // More bits than any sample has refuses the output, as an invalid bit alignment does.
+    CHECK(!invoke(5.0));
+    CHECK(shown.empty());
+    input.images.back().significantBits = -1;
+    CHECK(!invoke(0.0));
+
+    runtime.release();
+    cleanupDir(dir);
+}
+
 const char* kWrapperSafetyScript = R"SCRIPT(
 #include <stdexcept>
 int mode = 0; // @interactive-range(0, 13)
@@ -3302,6 +3424,7 @@ int main() {
     unicodePathAndDependency();
     generatedPublishOnlyCompleted();
     generatedEchoInputs();
+    significantBitsTravelThroughAScript();
     generatedWrapperPayloadSafety();
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
