@@ -2869,7 +2869,31 @@ if (mode == 0) {
         Image image = Image::create(2, 1, format, 32, 8);
         try { image.setPacking(ImagePacking::PackedPairs).sampleAt(0, 0); } catch (const std::runtime_error&) { ++refused; }
     }
-    cout << "layouts=" << layouts << " written=" << written << " cases=" << cases << " refused=" << refused << endl;
+    // Bytes are components only in formats that say so, whatever number of bits the source reported.
+    const auto byteAccess = [](ImagePixelFormat format, ImagePacking packing, int reported) {
+        unsigned char bytes[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        Image image(bytes, 2, 1, 0, 8, format, reported);
+        image.setPacking(packing);
+        int allowed = 0;
+        try { allowed += image.at(0, 1) == bytes[image.channels()]; } catch (const std::runtime_error&) {}
+        try { image.mutableAt(0, 1) = 9; allowed += image.at(0, 1) == 9; } catch (const std::runtime_error&) {}
+        return allowed;
+    };
+    bool bytesOnly = true;
+    for (const int reported : {0, 8, 12, 16}) {
+        for (const ImagePacking packing : {ImagePacking::Packed, ImagePacking::LowBits, ImagePacking::HighBits, ImagePacking::PackedPairs})
+            for (const ImagePixelFormat format : {ImagePixelFormat::Mono12, ImagePixelFormat::BayerRG10})
+                bytesOnly = bytesOnly && byteAccess(format, packing, reported) == 0;
+        for (const ImagePixelFormat format : {ImagePixelFormat::Mono16, ImagePixelFormat::Binary, ImagePixelFormat::YCbCr422_8})
+            bytesOnly = bytesOnly && byteAccess(format, ImagePacking::Packed, reported) == 0;
+        for (const ImagePixelFormat format : {ImagePixelFormat::Mono8, ImagePixelFormat::BayerGB8, ImagePixelFormat::BGR24, ImagePixelFormat::BiColorRGBG8})
+            bytesOnly = bytesOnly && byteAccess(format, ImagePacking::Packed, reported) == 2;
+    }
+    // A row that is too short for its samples is refused, although the reported bits would fit.
+    try { Image(std::vector<unsigned char>(8).data(), 4, 1, 1, 6, ImagePixelFormat::Mono12, 8).setPacking(ImagePacking::LowBits).clone(); bytesOnly = false; }
+    catch (const std::runtime_error&) {}
+    try { Image::create(4, 1, ImagePixelFormat::Mono16, 8); bytesOnly = false; } catch (const std::invalid_argument&) {}
+    cout << "layouts=" << layouts << " written=" << written << " cases=" << cases << " refused=" << refused << " bytesOnly=" << bytesOnly << endl;
     show(Image::create(1, 1, ImagePixelFormat::Mono8));
 } else {
     const Frame frame = get();
@@ -3061,7 +3085,7 @@ void generatedWrapperPayloadSafety() {
     // Samples of 10, 12 and 14 bits are read and written where they lie.
     CHECK(invoke(13.0, &failed, &code));
     CHECK(!failed && code == ProcessFailureCode::None);
-    CHECK(logContains(logs, "layouts=1 written=1 cases=30 refused=3"));
+    CHECK(logContains(logs, "layouts=1 written=1 cases=30 refused=3 bytesOnly=1"));
 
     // BorrowedInput memory is guaranteed to span step*height, so cloning it
     // keeps the last row's padding bytes as the old full copy did.

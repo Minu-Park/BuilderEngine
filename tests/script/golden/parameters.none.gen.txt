@@ -1,26 +1,26 @@
-userScriptStartLine=1847
+userScriptStartLine=1873
 sourceMap=21
-1884	4	4	8
-1885	4	7	11
-1886	4	6	8
-1887	4	5	8
-1888	4	5	7
-1889	4	5	9
-1890	0	8	6
-1891	4	4	9
-1892	4	7	10
-1893	4	7	7
-1894	4	7	12
-1895	4	7	12
-1896	4	7	8
-1897	4	4	13
-1898	4	7	6
-1899	3	5	6
-1922	4	0	-1
-1923	4	0	-1
-1900	4	7	8
-1901	4	4	8
-1926	4	0	-1
+1910	4	4	8
+1911	4	7	11
+1912	4	6	8
+1913	4	5	8
+1914	4	5	7
+1915	4	5	9
+1916	0	8	6
+1917	4	4	9
+1918	4	7	10
+1919	4	7	7
+1920	4	7	12
+1921	4	7	12
+1922	4	7	8
+1923	4	4	13
+1924	4	7	6
+1925	3	5	6
+1948	4	0	-1
+1949	4	0	-1
+1926	4	7	8
+1927	4	4	8
+1952	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -479,6 +479,11 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::Mono32Signed:
     case ImagePixelFormat::Mono32Float:
         return 32;
+    case ImagePixelFormat::Binary:
+        return 1;
+    case ImagePixelFormat::YCbCr422_8:
+    case ImagePixelFormat::YCbCr422_8_CbYCrY:
+        return 16;
     case ImagePixelFormat::RGB24:
     case ImagePixelFormat::BGR24:
         return 24;
@@ -525,9 +530,13 @@ static int _dynamicFilterPartialSampleBits(ImagePixelFormat format) {
     }
 }
 
-static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePacking packing) {
+// Bits from one pixel to the next. The reported number describes the source and counts only for a format of unknown size.
+static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePacking packing, int reportedBits) {
     int bits = _dynamicFilterPartialSampleBits(format);
-    if (bits == 0) return _dynamicFilterDefaultBitsPerPixel(format);
+    if (bits == 0) {
+        bits = _dynamicFilterDefaultBitsPerPixel(format);
+        return bits != 0 ? bits : reportedBits;
+    }
     if (packing == ImagePacking::LowBits || packing == ImagePacking::HighBits) bits = 16;
     else if (packing == ImagePacking::PackedPairs) bits = 12;
     return bits * defaultChannelsForPixelFormat(format);
@@ -539,6 +548,9 @@ static int _dynamicFilterSingleSampleBits(ImagePixelFormat format) {
     switch (format) {
     case ImagePixelFormat::Raw:
     case ImagePixelFormat::Jpeg:
+    case ImagePixelFormat::Binary:
+    case ImagePixelFormat::YCbCr422_8:
+    case ImagePixelFormat::YCbCr422_8_CbYCrY:
         return 0;
     default: {
         const int bits = _dynamicFilterPartialSampleBits(format);
@@ -592,13 +604,14 @@ static void _dynamicFilterWritePartialSample(unsigned char* row, std::size_t x, 
     }
 }
 
-static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixelFormat format, int bitsPerPixel) {
+static std::size_t _dynamicFilterRowBytes(int width, int bitsPerPixel) {
+    return (static_cast<std::size_t>(width) * static_cast<std::size_t>(bitsPerPixel) + 7U) / 8U;
+}
+
+static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixelFormat format, ImagePacking packing, int reportedBits) {
     if (width <= 0) return 0;
-    const int resolvedBits = bitsPerPixel > 0 ? bitsPerPixel : _dynamicFilterDefaultBitsPerPixel(format);
-    if (resolvedBits > 0) {
-        const auto bits = static_cast<std::size_t>(width) * static_cast<std::size_t>(resolvedBits);
-        return (bits + 7U) / 8U;
-    }
+    const int bits = _dynamicFilterStoredBitsPerPixel(format, packing, reportedBits);
+    if (bits > 0) return _dynamicFilterRowBytes(width, bits);
     const auto perPixel = channels > 0 ? static_cast<std::size_t>(channels) : std::size_t{1};
     return static_cast<std::size_t>(width) * perPixel;
 }
@@ -612,13 +625,14 @@ public:
         : _dynamicFilterOrigin(data ? _dynamicFilterStorageOrigin::ExternalBorrow : _dynamicFilterStorageOrigin::Empty),
           _data(data), _width(width), _height(height),
           _channels(channels > 0 ? channels : defaultChannelsForPixelFormat(pixelFormat)), _step(step),
-          _pixelFormat(pixelFormat), _bitsPerPixel(bitsPerPixel), _sourceFormat(sourceFormat) {}
+          _pixelFormat(pixelFormat), _bitsPerPixel(bitsPerPixel), _sourceFormat(sourceFormat) { _dynamicFilterResolveLayout(); }
 
     Image(const Image& source)
         : _dynamicFilterOrigin(source._dynamicFilterOrigin), _storage(source._storage), _data(source._data),
           _width(source._width), _height(source._height), _channels(source._channels), _step(source._step),
           _pixelFormat(source._pixelFormat), _bitsPerPixel(source._bitsPerPixel), _sourceFormat(source._sourceFormat),
-          _packing(source._packing), _significantBits(source._significantBits), _dynamicFilterEpoch(source._dynamicFilterEpoch),
+          _packing(source._packing), _storedBits(source._storedBits), _minRowBytes(source._minRowBytes),
+          _significantBits(source._significantBits), _dynamicFilterEpoch(source._dynamicFilterEpoch),
           _dynamicFilterWritableExposed(source._dynamicFilterWritableExposed) {
         _dynamicFilterRequireBorrow(source._dynamicFilterEpoch);
         if (source._dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && source._dynamicFilterWritableExposed && source._storage) {
@@ -646,15 +660,13 @@ public:
             if (bits <= 0) throw std::invalid_argument("Image::create requires a known unpacked pixel format");
         }
         if (bits <= 0) throw std::invalid_argument("Image::create requires positive bitsPerPixel");
-        std::size_t minRowBytes = 0;
-        if (stride == 0) {
-            if (bits % 8 != 0) throw std::invalid_argument("Image::create cannot derive a stride for packed formats; pass stride explicitly");
-            minRowBytes = static_cast<std::size_t>(width) * (static_cast<std::size_t>(bits) / 8U);
-        } else {
-            minRowBytes = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bits);
-            if (stride < 0 || static_cast<std::size_t>(stride) < minRowBytes)
-                throw std::invalid_argument("Image::create stride is smaller than the minimum row size");
-        }
+        const std::size_t minRowBytes = _dynamicFilterRowBytes(width, bits);
+        if (stride == 0 && bits % 8 != 0)
+            throw std::invalid_argument("Image::create cannot derive a stride for packed formats; pass stride explicitly");
+        if (minRowBytes < _dynamicFilterMinRowBytes(width, channels, pixelFormat, ImagePacking::Packed, bits))
+            throw std::invalid_argument("Image::create bitsPerPixel is smaller than a pixel of the format");
+        if (stride != 0 && (stride < 0 || static_cast<std::size_t>(stride) < minRowBytes))
+            throw std::invalid_argument("Image::create stride is smaller than the minimum row size");
         if (minRowBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()))
             throw std::invalid_argument("Image::create stride overflows int");
         const int resolvedStride = stride == 0 ? static_cast<int>(minRowBytes) : stride;
@@ -672,6 +684,7 @@ public:
         result._step = resolvedStride;
         result._pixelFormat = pixelFormat;
         result._bitsPerPixel = bits;
+        result._dynamicFilterResolveLayout();
         result._dynamicFilterWritableExposed = false;
         return result;
     }
@@ -690,6 +703,7 @@ public:
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
         result._packing = packing;
+        result._dynamicFilterResolveLayout();
         result._significantBits = significantBits;
         result._dynamicFilterEpoch = epoch;
         return result;
@@ -711,6 +725,7 @@ public:
         result._bitsPerPixel = bitsPerPixel;
         result._sourceFormat = sourceFormat;
         result._packing = packing;
+        result._dynamicFilterResolveLayout();
         result._dynamicFilterWritableExposed = false;
         return result;
     }
@@ -740,7 +755,7 @@ public:
     unsigned char* mutableData() {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return nullptr;
-        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
+        _dynamicFilterRequireStride();
         if (_dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && _storage && _storage.use_count() == 1) {
             _dynamicFilterWritableExposed = true;
             return _storage.get();
@@ -755,10 +770,10 @@ public:
     unsigned char at(int y, int x, int c = 0) const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) throw std::out_of_range("Image::at on an invalid image");
-        if (_bitsPerPixel > _channels * 8) throw std::runtime_error("at() is byte access; use sampleAt/setSample for wide scalars");
+        _dynamicFilterRequireByteComponents("at");
         if (y < 0 || x < 0 || c < 0 || y >= _height || x >= _width || c >= _channels)
             throw std::out_of_range("Image::at index out of range");
-        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
+        _dynamicFilterRequireStride();
         const auto offset = static_cast<std::size_t>(y) * static_cast<std::size_t>(_step) +
             static_cast<std::size_t>(x) * static_cast<std::size_t>(_channels) + static_cast<std::size_t>(c);
         if (offset >= static_cast<std::size_t>(_height) * static_cast<std::size_t>(_step))
@@ -768,17 +783,17 @@ public:
     unsigned char& mutableAt(int y, int x, int c = 0) {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) throw std::out_of_range("Image::mutableAt on an invalid image");
-        if (_bitsPerPixel > _channels * 8) throw std::runtime_error("mutableAt() is byte access; use sampleAt/setSample for wide scalars");
+        _dynamicFilterRequireByteComponents("mutableAt");
         if (y < 0 || x < 0 || c < 0 || y >= _height || x >= _width || c >= _channels)
             throw std::out_of_range("Image::mutableAt index out of range");
-        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
+        _dynamicFilterRequireStride();
         _dynamicFilterDetach();
         _dynamicFilterWritableExposed = true;
         return _storage[static_cast<std::size_t>(y) * static_cast<std::size_t>(_step) +
             static_cast<std::size_t>(x) * static_cast<std::size_t>(_channels) + static_cast<std::size_t>(c)];
     }
     ImagePacking packing() const { return _packing; }
-    Image& setPacking(ImagePacking value) { _packing = value; return *this; }
+    Image& setPacking(ImagePacking value) { _packing = value; _dynamicFilterResolveLayout(); return *this; }
     int significantBits() const { return _significantBits; }
     Image& setSignificantBits(int value) { _significantBits = value; return *this; }
     double sampleAt(int y, int x) const {
@@ -820,7 +835,7 @@ public:
     Image clone() const {
         _dynamicFilterRequireValidBorrow();
         if (!isValid()) return Image{};
-        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _bitsPerPixel));
+        _dynamicFilterRequireStride();
         auto storage = _dynamicFilterCopyReadableStorage(_dynamicFilterOrigin, _data, _width, _height, _channels, _step, _pixelFormat, _bitsPerPixel, _packing);
         Image result;
         result._dynamicFilterOrigin = _dynamicFilterStorageOrigin::Owned;
@@ -834,6 +849,7 @@ public:
         result._bitsPerPixel = _bitsPerPixel;
         result._sourceFormat = _sourceFormat;
         result._packing = _packing;
+        result._dynamicFilterResolveLayout();
         result._significantBits = _significantBits;
         result._dynamicFilterEpoch = 0;
         result._dynamicFilterWritableExposed = false;
@@ -857,10 +873,7 @@ private:
     static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel, ImagePacking packing) {
         if (step <= 0) return 0;
         if (pixelFormat == ImagePixelFormat::Unknown && bitsPerPixel <= 0) return static_cast<std::size_t>(step);
-        std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, bitsPerPixel);
-        const int storedBits = _dynamicFilterStoredBitsPerPixel(pixelFormat, packing);
-        const auto byFormat = _dynamicFilterMinRowBytes(width, channels, pixelFormat, storedBits);
-        if (byFormat > extent) extent = byFormat;
+        std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, packing, bitsPerPixel);
         const auto byChannels = width > 0 ? static_cast<std::size_t>(width) * static_cast<std::size_t>(channels > 0 ? channels : 1) : std::size_t{0};
         if (byChannels > extent) extent = byChannels;
         const auto stride = static_cast<std::size_t>(step);
@@ -891,11 +904,20 @@ private:
         const int bits = _dynamicFilterSingleSampleBits(_pixelFormat);
         if (bits == 0 || (_packing == ImagePacking::PackedPairs && bits == 14))
             throw std::runtime_error(std::string(call) + " requires a monochrome or Bayer image");
-        _dynamicFilterRequireStride(_dynamicFilterMinRowBytes(_width, 1, _pixelFormat, _dynamicFilterStoredBitsPerPixel(_pixelFormat, _packing)));
+        _dynamicFilterRequireStride();
         return bits;
     }
-    void _dynamicFilterRequireStride(std::size_t minRowBytes) const {
-        if (_step <= 0 || static_cast<std::size_t>(_step) < minRowBytes) throw std::runtime_error("Invalid image stride");
+    void _dynamicFilterRequireByteComponents(const char* call) const {
+        if (_storedBits > _channels * 8 || (_storedBits > 0 && _storedBits < 8))
+            throw std::runtime_error(std::string(call) + "() is byte access; use sampleAt/setSample for wide scalars");
+    }
+    void _dynamicFilterRequireStride() const {
+        if (_step <= 0 || static_cast<std::size_t>(_step) < _minRowBytes) throw std::runtime_error("Invalid image stride");
+    }
+    // Every access checks the layout, so it is worked out once.
+    void _dynamicFilterResolveLayout() {
+        _storedBits = _dynamicFilterStoredBitsPerPixel(_pixelFormat, _packing, _bitsPerPixel);
+        _minRowBytes = _dynamicFilterMinRowBytes(_width, _channels, _pixelFormat, _packing, _bitsPerPixel);
     }
     void _dynamicFilterDetach() {
         if (_dynamicFilterOrigin == _dynamicFilterStorageOrigin::Owned && _storage && _storage.use_count() == 1) return;
@@ -918,6 +940,8 @@ private:
         swap(_bitsPerPixel, other._bitsPerPixel);
         swap(_sourceFormat, other._sourceFormat);
         swap(_packing, other._packing);
+        swap(_storedBits, other._storedBits);
+        swap(_minRowBytes, other._minRowBytes);
         swap(_significantBits, other._significantBits);
         swap(_dynamicFilterEpoch, other._dynamicFilterEpoch);
         swap(_dynamicFilterWritableExposed, other._dynamicFilterWritableExposed);
@@ -933,6 +957,8 @@ private:
     int _bitsPerPixel = 0;
     int _sourceFormat = 0;
     ImagePacking _packing = ImagePacking::Packed;
+    int _storedBits = 0;
+    std::size_t _minRowBytes = 0;
     int _significantBits = 0;
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
@@ -1927,7 +1953,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     try {
     [&]() {
     // USER SCRIPT START
-#line 1848 "dynamic_filter.cpp"
+#line 1874 "dynamic_filter.cpp"
     // [interactive parameter] int plainInt = 42; // @interactive
     // [interactive parameter] double plainDouble = 3.14; // @interactive
     // [interactive parameter] float floatVal = 2.5f; // @interactive
