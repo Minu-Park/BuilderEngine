@@ -405,8 +405,14 @@ read-only part byte spans and an opaque source-engine layout record; BE
 neither defines nor translates source format identities. `getOriginalComponents()`
 provides invocation-scoped views, empty outside the invocation or on an
 older runtime. This is input-only: typed `show()` and output callbacks
-retain their existing contract. Introduction of the optional export in a
-released build follows the additive minor-version rule above.
+retain their existing contract. The final integrated product 1.0 contract
+includes this optional input extension in its pinned BuilderEngine source
+snapshot. It is identified by the exact source commit and full build
+identity; the existing standalone `v1.0.0` tag is immutable and does not
+contain this export. This source integration does not establish a new
+standalone release or alter the released-build compatibility policy:
+a subsequent standalone tagged release containing the new optional export
+requires an approved additive minor version.
 
   `initialize()` runs `@init` once with the defaults written in the
   script, unaffected by slider values; a failure status or exception logs
