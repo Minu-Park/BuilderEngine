@@ -216,6 +216,12 @@ static int _dynamicFilterStoredBitsPerPixel(ImagePixelFormat format, ImagePackin
     return bits * defaultChannelsForPixelFormat(format);
 }
 
+// Components of one pixel. The given number counts only for a format of unknown size.
+static int _dynamicFilterChannels(ImagePixelFormat format, int given) {
+    const bool known = _dynamicFilterStoredBitsPerPixel(format, ImagePacking::Packed, 0) != 0;
+    return known || given <= 0 ? defaultChannelsForPixelFormat(format) : given;
+}
+
 // Bits of the one sample of a Mono or Bayer pixel; 0 for formats whose pixel is not one number.
 static int _dynamicFilterSingleSampleBits(ImagePixelFormat format) {
     if (defaultChannelsForPixelFormat(format) != 1) return 0;
@@ -298,7 +304,7 @@ public:
           int bitsPerPixel = 0, int sourceFormat = 0)
         : _dynamicFilterOrigin(data ? _dynamicFilterStorageOrigin::ExternalBorrow : _dynamicFilterStorageOrigin::Empty),
           _data(data), _width(width), _height(height),
-          _channels(channels > 0 ? channels : defaultChannelsForPixelFormat(pixelFormat)), _step(step),
+          _channels(_dynamicFilterChannels(pixelFormat, channels)), _step(step),
           _pixelFormat(pixelFormat), _bitsPerPixel(bitsPerPixel), _sourceFormat(sourceFormat) { _dynamicFilterResolveLayout(); }
 
     Image(const Image& source)
@@ -334,11 +340,11 @@ public:
             if (bits <= 0) throw std::invalid_argument("Image::create requires a known unpacked pixel format");
         }
         if (bits <= 0) throw std::invalid_argument("Image::create requires positive bitsPerPixel");
+        if (bits < _dynamicFilterStoredBitsPerPixel(pixelFormat, ImagePacking::Packed, bits))
+            throw std::invalid_argument("Image::create bitsPerPixel is smaller than a pixel of the format");
         const std::size_t minRowBytes = _dynamicFilterRowBytes(width, bits);
         if (stride == 0 && bits % 8 != 0)
             throw std::invalid_argument("Image::create cannot derive a stride for packed formats; pass stride explicitly");
-        if (minRowBytes < _dynamicFilterMinRowBytes(width, channels, pixelFormat, ImagePacking::Packed, bits))
-            throw std::invalid_argument("Image::create bitsPerPixel is smaller than a pixel of the format");
         if (stride != 0 && (stride < 0 || static_cast<std::size_t>(stride) < minRowBytes))
             throw std::invalid_argument("Image::create stride is smaller than the minimum row size");
         if (minRowBytes > static_cast<std::size_t>(std::numeric_limits<int>::max()))
@@ -371,7 +377,7 @@ public:
         result._data = data;
         result._width = width;
         result._height = height;
-        result._channels = channels > 0 ? channels : defaultChannelsForPixelFormat(pixelFormat);
+        result._channels = _dynamicFilterChannels(pixelFormat, channels);
         result._step = step;
         result._pixelFormat = pixelFormat;
         result._bitsPerPixel = bitsPerPixel;
@@ -547,9 +553,7 @@ private:
     static std::size_t _dynamicFilterBorrowedRowExtent(int width, int channels, int step, ImagePixelFormat pixelFormat, int bitsPerPixel, ImagePacking packing) {
         if (step <= 0) return 0;
         if (pixelFormat == ImagePixelFormat::Unknown && bitsPerPixel <= 0) return static_cast<std::size_t>(step);
-        std::size_t extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, packing, bitsPerPixel);
-        const auto byChannels = width > 0 ? static_cast<std::size_t>(width) * static_cast<std::size_t>(channels > 0 ? channels : 1) : std::size_t{0};
-        if (byChannels > extent) extent = byChannels;
+        const auto extent = _dynamicFilterMinRowBytes(width, channels, pixelFormat, packing, bitsPerPixel);
         const auto stride = static_cast<std::size_t>(step);
         return extent < stride ? extent : stride;
     }
@@ -582,7 +586,7 @@ private:
         return bits;
     }
     void _dynamicFilterRequireByteComponents(const char* call) const {
-        if (_storedBits > _channels * 8 || (_storedBits > 0 && _storedBits < 8))
+        if (_storedBits > 0 && _storedBits != _channels * 8)
             throw std::runtime_error(std::string(call) + "() is byte access; use sampleAt/setSample for wide scalars");
     }
     void _dynamicFilterRequireStride() const {
