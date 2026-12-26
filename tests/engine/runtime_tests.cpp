@@ -2632,7 +2632,10 @@ void generatedEchoInputs() {
 
 void originalSourcesAreOptionalAndInvocationScoped() {
     const char* script = R"SCRIPT(
-static OriginalComponent previous;
+OriginalComponent previous;
+@init
+cout << "init-count=" << getOriginalComponents().size() << endl;
+@endinit
 auto sources = getOriginalComponents();
 cout << "count=" << sources.size() << " previous=" << previous.isValid() << endl;
 if (sources.size() == 1U) {
@@ -2643,6 +2646,9 @@ if (sources.size() == 1U) {
     previous = component;
 }
 show(Image::create(2, 1, ImagePixelFormat::Mono8));
+@release
+cout << "release-count=" << getOriginalComponents().size() << " previous=" << previous.isValid() << endl;
+@endrelease
 )SCRIPT";
     fs::path dir;
     const auto generated = buildGenerated("runtime-original-sources", script, &dir);
@@ -2652,6 +2658,7 @@ show(Image::create(2, 1, ImagePixelFormat::Mono8));
     runtime.setLogCallback([&](const std::string& message, bool) { log += message; });
     CHECK(loadOk(runtime, *generated, kProcessSymbolName));
     CHECK(runtime.initialize());
+    CHECK(log.find("init-count=0") != std::string::npos);
     const unsigned char layout[] = {0x01, 0x02, 0x03};
     const unsigned char first[] = {17, 18};
     const unsigned char second[] = {41, 42, 43};
@@ -2669,6 +2676,7 @@ show(Image::create(2, 1, ImagePixelFormat::Mono8));
     CHECK(runtime.process(typed, callbacks));
     CHECK(shown == 2 && log.find("count=0 previous=0") != std::string::npos);
     runtime.release();
+    CHECK(log.find("release-count=0 previous=0") != std::string::npos);
     std::string reason;
     const char* old = R"FIXTURE(
 #include "builder/script/runtime.hpp"

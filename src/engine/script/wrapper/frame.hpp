@@ -135,7 +135,7 @@ static thread_local const DynamicFilterOriginalInputView* _inputOriginals = null
 class OriginalComponent {
 public:
     OriginalComponent() = default;
-    [[nodiscard]] bool isValid() const noexcept { return _view && _epoch && _epoch == _dynamicFilterCurrentEpoch(); }
+    [[nodiscard]] bool isValid() const noexcept { return _view && _dynamicFilterBorrowValid(_epoch); }
     [[nodiscard]] const char* id() const noexcept { return isValid() ? _view->id : ""; }
     [[nodiscard]] const unsigned char* layoutData() const noexcept { return isValid() ? _view->layoutRecord : nullptr; }
     [[nodiscard]] std::uint64_t layoutBytes() const noexcept { return isValid() ? _view->layoutRecordBytes : 0U; }
@@ -156,7 +156,7 @@ private:
 class OriginalComponents {
 public:
     [[nodiscard]] std::uint32_t size() const noexcept {
-        return _view && _epoch && _epoch == _dynamicFilterCurrentEpoch() ? _view->componentCount : 0U;
+        return _view && _dynamicFilterBorrowValid(_epoch) ? _view->componentCount : 0U;
     }
     [[nodiscard]] OriginalComponent operator[](std::uint32_t index) const noexcept {
         return index < size() ? OriginalComponent(&_view->components[index], _epoch) : OriginalComponent{};
@@ -170,7 +170,7 @@ private:
 
 /** Borrowed original byte views, valid only in the current invocation. */
 inline OriginalComponents getOriginalComponents() noexcept {
-    return OriginalComponents(_inputOriginals, _dynamicFilterCurrentEpoch());
+    return OriginalComponents(_inputOriginals, _dynamicFilterThreadActiveEpoch);
 }
 class DynamicFilterInvocationScope {
 public:

@@ -1,11 +1,11 @@
-userScriptStartLine=1880
+userScriptStartLine=1951
 sourceMap=6
 25	0	0	-1
-1917	4	4	4
-1918	4	7	6
-1926	4	0	-1
-1927	4	0	-1
-1928	4	0	-1
+1988	4	4	4
+1989	4	7	6
+1997	4	0	-1
+1998	4	0	-1
+1999	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -146,6 +146,29 @@ struct RuntimeImageResourceView
     std::int32_t significantBits = 0;
 };
 
+/** Versioned optional read-only original source input. No existing view layout changes. */
+struct RuntimeOriginalPartViewV1
+{
+    const unsigned char* data = nullptr;
+    std::uint64_t byteCount = 0U;
+};
+
+struct RuntimeOriginalComponentViewV1
+{
+    const char* id = nullptr;
+    // Opaque descriptor owned and encoded by the source engine (not an ABI-native struct).
+    const unsigned char* layoutRecord = nullptr;
+    std::uint64_t layoutRecordBytes = 0U;
+    const RuntimeOriginalPartViewV1* parts = nullptr;
+    std::uint32_t partCount = 0U;
+};
+
+struct RuntimeOriginalInputViewV1
+{
+    const RuntimeOriginalComponentViewV1* components = nullptr;
+    std::uint32_t componentCount = 0U;
+};
+
 /** @brief Fixed-width C ABI view for one atomic frame callback. */
 struct RuntimeFrameView
 {
@@ -192,6 +215,8 @@ struct RuntimeOutputDestinationView
 using DynamicFilterRangeView = DynamicFilterAbi::RuntimeRangeView;
 using DynamicFilterPointCloudView = DynamicFilterAbi::RuntimePointCloudView;
 using DynamicFilterImageResourceView = DynamicFilterAbi::RuntimeImageResourceView;
+using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
+using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
 using DynamicFilterOutputDestinationView = DynamicFilterAbi::RuntimeOutputDestinationView;
 static DynamicFilterOutputDestinationView _dynamicFilterAnonymousDestination() { return DynamicFilterOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U}; }
@@ -1720,16 +1745,61 @@ static int _sourceFormat = 0;
 static DynamicFilterRangeView _rangeView;
 static DynamicFilterPointCloudView _pointCloudView;
 static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;
+// Thread-local invocation state, never set outside the existing RAII invocation boundary.
+static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
+
+class OriginalComponent {
+public:
+    OriginalComponent() = default;
+    [[nodiscard]] bool isValid() const noexcept { return _view && _dynamicFilterBorrowValid(_epoch); }
+    [[nodiscard]] const char* id() const noexcept { return isValid() ? _view->id : ""; }
+    [[nodiscard]] const unsigned char* layoutData() const noexcept { return isValid() ? _view->layoutRecord : nullptr; }
+    [[nodiscard]] std::uint64_t layoutBytes() const noexcept { return isValid() ? _view->layoutRecordBytes : 0U; }
+    [[nodiscard]] std::uint32_t partCount() const noexcept { return isValid() ? _view->partCount : 0U; }
+    [[nodiscard]] const unsigned char* partData(std::uint32_t index) const noexcept {
+        return index < partCount() ? _view->parts[index].data : nullptr;
+    }
+    [[nodiscard]] std::uint64_t partBytes(std::uint32_t index) const noexcept {
+        return index < partCount() ? _view->parts[index].byteCount : 0U;
+    }
+private:
+    friend class OriginalComponents;
+    OriginalComponent(const DynamicFilterOriginalComponentView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalComponentView* _view = nullptr;
+    std::uint64_t _epoch = 0U;
+};
+
+class OriginalComponents {
+public:
+    [[nodiscard]] std::uint32_t size() const noexcept {
+        return _view && _dynamicFilterBorrowValid(_epoch) ? _view->componentCount : 0U;
+    }
+    [[nodiscard]] OriginalComponent operator[](std::uint32_t index) const noexcept {
+        return index < size() ? OriginalComponent(&_view->components[index], _epoch) : OriginalComponent{};
+    }
+private:
+    friend OriginalComponents getOriginalComponents() noexcept;
+    OriginalComponents(const DynamicFilterOriginalInputView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalInputView* _view;
+    std::uint64_t _epoch;
+};
+
+/** Borrowed original byte views, valid only in the current invocation. */
+inline OriginalComponents getOriginalComponents() noexcept {
+    return OriginalComponents(_inputOriginals, _dynamicFilterThreadActiveEpoch);
+}
 class DynamicFilterInvocationScope {
 public:
     DynamicFilterInvocationScope(const unsigned char* imgData,std::int32_t width,std::int32_t height,std::int32_t channels,std::int32_t step,
                                  std::int32_t pixelFormat,std::int32_t bitsPerPixel,std::int32_t sourceFormat,
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
-                                 const DynamicFilterImageResourceView* images,std::int32_t imageCount) {
+                                 const DynamicFilterImageResourceView* images,std::int32_t imageCount,
+                                 const DynamicFilterOriginalInputView* originals = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         _inputImages = images;
         _inputImageCount = imageCount;
+        _inputOriginals = originals;
         _imgData = imgData;
         _width = width;
         _height = height;
@@ -1746,6 +1816,7 @@ public:
         _dynamicFilterThreadActiveEpoch = 0;
         _inputImages = nullptr;
         _inputImageCount = 0;
+        _inputOriginals = nullptr;
         _imgData = nullptr;
         _width = 0;
         _height = 0;
@@ -1912,14 +1983,14 @@ DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept { return _dynami
 
 DYNAMIC_FILTER_EXPORT std::int32_t release_script() noexcept { return _dynamicFilterStatusOk; }
 
-DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
+DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
     const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,
     std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
     const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,
     const DynamicFilterImageResourceView* images, std::int32_t imageCount,
-    const double* params, std::int32_t paramCount) noexcept {
+    const double* params, std::int32_t paramCount, const DynamicFilterOriginalInputView* originals) noexcept {
 
-    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount);
+    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, originals);
 
     _dynamicFilterFrameStart = DynamicFilterClock::now();
     _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;
@@ -1929,7 +2000,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     try {
     [&]() {
     // USER SCRIPT START
-#line 1881 "dynamic_filter.cpp"
+#line 1952 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [interactive parameter] int gain = 5; // @interactive-range(0, 10)
     // [interactive parameter] double thresh = 2.5; // @interactive
@@ -1949,5 +2020,13 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     }
     _dynamicFilterFlushLogs();
     return _dynamicFilterStatusOk;
+}
+DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
+    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,
+    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
+    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,
+    const DynamicFilterImageResourceView* images, std::int32_t imageCount,
+    const double* params, std::int32_t paramCount) noexcept {
+    return process_frame_with_sources_v1(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, params, paramCount, nullptr);
 }
 }

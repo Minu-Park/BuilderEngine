@@ -10,6 +10,7 @@ data()	→ const unsigned char*	Method
 dx()	→ std::optional<double>	Method
 dy()	→ std::optional<double>	Method
 get()	→ Frame	Function
+getOriginalComponents()	→ OriginalComponents	Function
 height()	→ int	Method
 Image()	Native image wrapper	Constructor
 image()	→ Image	Method
@@ -19,12 +20,17 @@ imageId()	→ const char*	Method
 imageName()	→ const char*	Method
 intensity()	→ ScalarChannel	Method
 isValid()	→ bool	Method
+layoutBytes()	→ std::uint64_t	Method
+layoutData()	→ const unsigned char*	Method
 mutableAt()	→ unsigned char&	Method
 mutableData()	→ unsigned char*	Method
 mutablePointCloud()	→ PointCloud&	Method
 mutableRange()	→ Range&	Method
 mutableRgb()	→ unsigned char*	Method
 nativeUnit()	→ LengthUnit	Method
+partBytes()	→ std::uint64_t	Method
+partCount()	→ std::uint32_t	Method
+partData()	→ const unsigned char*	Method
 pixelFormat()	→ ImagePixelFormat	Method
 pixelFormatValue()	→ int	Method
 pointCloud()	→ PointCloud	Method
@@ -64,6 +70,8 @@ LengthUnit::Nm	Range length unit	EnumConstant
 LengthUnit::Um	Range length unit	EnumConstant
 Frame	Composite frame wrapper	Class
 Image	Built-in wrapper	Class
+OriginalComponent	Read-only original source component	Class
+OriginalComponents	Read-only original source list	Class
 PointCloud	Point geometry wrapper	Class
 Range	Organized range wrapper	Class
 cerr	Script error stream	Variable

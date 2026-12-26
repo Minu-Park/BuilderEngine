@@ -67,6 +67,11 @@ generated source).
   in `namespace DynamicFilterAbi` and names those structs through
   `DynamicFilter*View` aliases instead of declaring its own copies, and each
   wrapper header closes the unnamed namespace it opens.
+- Optional original source input: the separate `process_frame_with_sources_v1`
+  export and invocation-scoped `getOriginalComponents()` wrapper add code and
+  source-map lines without changing the existing `process_frame` signature
+  or its typed view layouts. Refresh the generated text and relocate the
+  compiler log fixture's user-script lines to the corresponding source lines.
 - Significant bits of images: `Image::significantBits()` /
   `setSignificantBits()`, the field of the image resource view that carries
   them, and the `script_images_carry_significant_bits` export. They add lines
