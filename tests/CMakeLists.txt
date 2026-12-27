@@ -81,7 +81,9 @@ set_tests_properties(BuilderEngineLanguageTests PROPERTIES TIMEOUT 300)
 
 # Data-only range geometry contract: no runtime library or script execution.
 add_executable(BuilderEngineRangeGeometryTests engine/range_geometry_tests.cpp)
-target_include_directories(BuilderEngineRangeGeometryTests PRIVATE ${PROJECT_SOURCE_DIR}/src/engine/include)
+target_include_directories(BuilderEngineRangeGeometryTests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/engine/include ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR})
+add_dependencies(BuilderEngineRangeGeometryTests builder_engine_version)
 target_compile_features(BuilderEngineRangeGeometryTests PRIVATE cxx_std_17)
 builder_engine_add_test(BuilderEngineRangeGeometryTests)
 

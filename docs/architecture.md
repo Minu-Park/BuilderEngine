@@ -478,6 +478,19 @@ produces native bare coordinates and an Unspecified unit. This internal
 value support does not wire an invocation or output callback; existing
 entry-point behavior remains unchanged until coordinated integration.
 
+The separate neutral C++ `RuntimeRange` owned payload retains an optional
+`RuntimeRangeGeometryViewV1` by value for a future geometry-aware output.
+`RuntimeLengthUnit::Unspecified` (3) is available in that owned model; the
+fixed C views and legacy routes retain the 0..2 domain above. A present
+geometry value belongs to `RuntimeRange::resourceId` and matches the native
+mode, unit, X/Y scales and offsets already stored on that resource. The
+existing Z calibration and array owners are not replaced. `RuntimeFrame`
+and its `RuntimeOutput` value preserve the optional record when copied or
+moved, without creating X/Y arrays. This changes the C++ owned type and
+requires a coordinated consumer source rebuild, not a change to the generated
+library C ABI. No invocation or output callback yet populates that value;
+acceptance/validation and dispatch remain unchanged.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
