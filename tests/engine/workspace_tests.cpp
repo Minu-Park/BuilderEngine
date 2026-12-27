@@ -336,10 +336,42 @@ void normalizedWorkspaceLineEndings() {
         CHECK(ws.describe(state.id).value().revision == normalized.revision);
         CHECK(doc->undoDepth() == depth);
     }
+    for (const auto& sample : {std::pair<std::string, std::string>{"a\r\r\nb", "a\n\nb"},
+                               {"a\rb", "a\nb"},
+                               {"a\r\nb\nc\rd", "a\nb\nc\nd"}}) {
+        ScriptWorkspace ws;
+        const auto state = ws.create(sample.first);
+        CHECK(textOf(ws, state.id) == sample.second);
+        const auto* doc = nativeOf(ws, state.id);
+        const auto depth = doc->undoDepth();
+        CHECK(ws.replaceText(state.id, sample.first, state.revision).isOk());
+        CHECK(ws.describe(state.id).value().revision == state.revision);
+        CHECK(doc->undoDepth() == depth);
+        CHECK(ws.replaceText(state.id, sample.second, state.revision).isOk());
+        CHECK(ws.describe(state.id).value().revision == state.revision);
+    }
     ScriptWorkspace ws;
     const auto unicode = ws.create("// \xED\x95\x9C\xEA\xB8\x80\r\nnext\r\n");
     CHECK(textOf(ws, unicode.id) == "// \xED\x95\x9C\xEA\xB8\x80\nnext\n");
     CHECK(!unicode.modified);
+
+    // Standalone document text preserves its original CR and LF bytes.
+    const std::string legacy = "one\r\ntwo\rthree\n";
+    builder::engine::Document raw(builder::engine::DocumentId{1}, legacy);
+    CHECK(raw.textView() == legacy);
+    // The existing file loader drops lone CR; loading is not a write.
+    const auto dir = unicodeTempDir("line-endings");
+    const auto file = dir / "legacy.pgscript";
+    {
+        std::ofstream out(file, std::ios::binary);
+        out << legacy;
+    }
+    const auto imported = ws.importFile(utf8Path(file));
+    CHECK(imported.isOk());
+    CHECK(textOf(ws, imported.value().id) == "one\ntwothree\n");
+    CHECK(readFile(file) == legacy);
+    CHECK(ws.save(imported.value().id, utf8Path(file), true, imported.value().revision).isOk());
+    CHECK(readFile(file) == "one\ntwothree\n");
 }
 
 void replaceTextRanges() {

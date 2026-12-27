@@ -79,19 +79,24 @@ bool setBuildDirty(Entry& entry, bool dirty) {
     return true;
 }
 
-// The editor projects each CRLF pair as one visible line break. Keep the
-// workspace's native text and saved baseline in that same coordinate space.
-void normalizeWorkspaceCrlf(std::string& text) {
-    const auto first = text.find("\r\n");
+// Match the editor's visible line breaks: CRLF is one, a lone CR is
+// another. Convert in one pass so even adjacent legacy line endings retain
+// their separate lines and the result is canonical on repeated replacement.
+void normalizeWorkspaceLineEndings(std::string& text) {
+    const auto first = text.find('\r');
     if (first == std::string::npos) {
         return;
     }
     std::size_t write = first;
     for (std::size_t read = first; read < text.size(); ++read) {
-        if (text[read] == '\r' && read + 1 < text.size() && text[read + 1] == '\n') {
-            continue;
+        if (text[read] == '\r') {
+            text[write++] = '\n';
+            if (read + 1 < text.size() && text[read + 1] == '\n') {
+                ++read;
+            }
+        } else {
+            text[write++] = text[read];
         }
-        text[write++] = text[read];
     }
     text.resize(write);
 }
@@ -227,7 +232,7 @@ const engine::Document* ScriptWorkspace::document(std::string_view id) const {
 }
 
 DocumentState ScriptWorkspace::create(std::string text, std::string filePath) {
-    normalizeWorkspaceCrlf(text);
+    normalizeWorkspaceLineEndings(text);
     Entry entry;
     entry.id = newUuidText();
     entry.documentId = documents_.createDocument(text);
@@ -271,9 +276,9 @@ WorkspaceResult<DocumentState> ScriptWorkspace::replaceText(std::string_view id,
     Entry& entry = entries_[index];
     engine::Document* native = documents_.findDocument(entry.documentId);
     std::string normalized;
-    if (text.find("\r\n") != std::string_view::npos) {
+    if (text.find('\r') != std::string_view::npos) {
         normalized = text;
-        normalizeWorkspaceCrlf(normalized);
+        normalizeWorkspaceLineEndings(normalized);
         text = normalized;
     }
     const std::string_view current = native->textView();

@@ -183,22 +183,36 @@ private slots:
 
     void hostCrlfTextPreservesVisibleEditPositions_data() {
         QTest::addColumn<bool>("replace");
-        QTest::newRow("create") << false;
-        QTest::newRow("replace") << true;
+        QTest::addColumn<QString>("separator");
+        QTest::addColumn<QString>("visibleSeparator");
+        for (bool replace : {false, true}) {
+            const QByteArray prefix = replace ? "replace-" : "create-";
+            QTest::newRow(prefix + "crlf") << replace << QStringLiteral("\r\n") << QStringLiteral("\n");
+            QTest::newRow(prefix + "cr") << replace << QStringLiteral("\r") << QStringLiteral("\n");
+            QTest::newRow(prefix + "double-crlf") << replace << QStringLiteral("\r\r\n") << QStringLiteral("\n\n");
+        }
     }
     void hostCrlfTextPreservesVisibleEditPositions() {
         QFETCH(bool, replace);
+        QFETCH(QString, separator);
+        QFETCH(QString, visibleSeparator);
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");
-        const QString lf = QStringLiteral("// heading\n").repeated(10) + QStringLiteral("for (;;) {x}\n");
-        QString crlf = lf;
-        crlf.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+        const QString mixed = (QStringLiteral("// heading") + separator).repeated(10)
+            + QStringLiteral("// mixed\nfor (;;) {x}\r\n");
+        const QString lf = (QStringLiteral("// heading") + visibleSeparator).repeated(10)
+            + QStringLiteral("// mixed\nfor (;;) {x}\n");
+        // Observe Qt's own projection of the provided text independently of
+        // the workspace's normalization.
+        QTextDocument projected;
+        projected.setPlainText(mixed);
+        QCOMPARE(projected.toPlainText(), lf);
         auto& ws = v.model->workspace();
         if (replace) {
             const auto current = v.currentState();
-            QVERIFY(ws.replaceText(current.id, crlf.toStdString(), current.revision).isOk());
+            QVERIFY(ws.replaceText(current.id, mixed.toStdString(), current.revision).isOk());
         } else {
-            ws.create(crlf.toStdString());
+            ws.create(mixed.toStdString());
         }
         QCoreApplication::processEvents();
         QCOMPARE(v.viewText(), lf);
