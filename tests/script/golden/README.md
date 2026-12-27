@@ -72,6 +72,13 @@ generated source).
   source-map lines, including generic original capture attributes, without changing the existing `process_frame` signature
   or its typed view layouts. Refresh the generated text and relocate the
   compiler log fixture's user-script lines to the corresponding source lines.
+- Affine Range value geometry: the generated wrapper embeds the same
+  `builder/script/range_geometry.inc` data and native basis operations as the
+  public header. The optional internal Range geometry value is retained by
+  copy, clone and snapshot; this does not implement new invocation or output
+  exports. The wrapper text moves user-script physical lines by 153 and
+  hoisted includes by one; the diagnostic input fixtures follow those line
+  numbers without changing their expected mapped output.
 - Significant bits of images: `Image::significantBits()` /
   `setSignificantBits()`, the field of the image resource view that carries
   them, and the `script_images_carry_significant_bits` export. They add lines

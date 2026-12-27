@@ -221,12 +221,13 @@ public:
     static Range _dynamicFilterFromRangeView(const DynamicFilterRangeView* view, std::uint64_t epoch) {
         return _dynamicFilterFromRangeGeometryValue(view, epoch, std::nullopt);
     }
-    // Data-only helper. No existing invocation supplies the optional geometry yet.
+    // Data-only helper. The supplied geometry belongs to this selected Range and uses its unit.
+    // No existing invocation supplies the optional geometry yet.
     static Range _dynamicFilterFromRangeGeometryValue(const DynamicFilterRangeView* view, std::uint64_t epoch,
                                                        const std::optional<RangeGeometryValue>& geometry) {
         if (!view || !view->zValues || view->width <= 0 || view->height <= 0) return Range{};
         const bool borrowed = epoch != 0;
-        const auto unit = geometry ? static_cast<LengthUnit>(geometry->lengthUnit) : static_cast<LengthUnit>(view->lengthUnit);
+        const auto unit = static_cast<LengthUnit>(view->lengthUnit);
         Range result;
         result._z = RangeChannel::_dynamicFilterMakeBorrowedChannel(view->zValues, view->validMask, view->width, view->height, unit, view->zScale, view->zOffset, epoch, borrowed);
         result._intensity = RangeChannel::_dynamicFilterMakeBorrowedChannel(view->intensity, view->intensityMask, view->width, view->height, LengthUnit::Mm, 1.0F, 0.0F, epoch, borrowed);

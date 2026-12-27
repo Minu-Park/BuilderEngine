@@ -463,8 +463,9 @@ route, not a claim that the existing wrapper or dispatcher implements them.
 
 The wrapper value model shares the same native geometry math as the public
 header. Its separate value constructor can attach a geometry descriptor to
-one Range without synthesizing X/Y sample arrays. `geometry()` copies the
-record; `preciseNativeXY()` and `nativeXYDisplacement()` read the attached
+one Range without synthesizing X/Y sample arrays. The companion must use
+the selected Range's native unit, which also governs Z; attaching it does
+not reinterpret that existing Z unit. `geometry()` copies the record; `preciseNativeXY()` and `nativeXYDisplacement()` read the attached
 basis without narrowing. `dx()` and `dy()` use column/row vector lengths
 when the companion is present, preserving their existing diagonal behavior
 otherwise. Copy, clone and frame snapshot preserve the record with the
