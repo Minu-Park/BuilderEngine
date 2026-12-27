@@ -75,13 +75,15 @@ constexpr RuntimeRangeView selectedRange = [] {
     range.width = range.height = 2;
     range.zValues = selectedDepth;
     range.resourceId = selectedRangeId;
-    // This is the new companion route's selected view, not a legacy call.
-    range.xyCoordinateMode = static_cast<std::int32_t>(affine.xyCoordinateMode);
-    range.lengthUnit = static_cast<std::int32_t>(affine.lengthUnit);
-    range.xScale = affine.xScale;
-    range.yScale = affine.yScale;
-    range.xOffset = affine.xOffset;
-    range.yOffset = affine.yOffset;
+    // Only the new geometry-aware route carries the true native codes 3/3.
+    range.xyCoordinateMode = static_cast<std::int32_t>(unspecified.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(unspecified.lengthUnit);
+    range.xScale = unspecified.xScale;
+    range.yScale = unspecified.yScale;
+    range.xOffset = unspecified.xOffset;
+    range.yOffset = unspecified.yOffset;
+    range.zScale = 2.0;
+    range.zOffset = 0.5;
     return range;
 }();
 constexpr RuntimeFrameView selectedFrame = [] {
@@ -92,18 +94,44 @@ constexpr RuntimeFrameView selectedFrame = [] {
 }();
 constexpr RuntimeOriginalInputViewV1 originals{};
 constexpr RuntimeRangeGeometryResourceViewV1 resourceGeometry{
-    selectedRangeId, sizeof(selectedRangeId) - 1U, 0U, affine};
+    selectedRangeId, sizeof(selectedRangeId) - 1U, 0U, unspecified};
 constexpr RuntimeFrameGeometryInputViewV1 inputGeometry{&originals, &resourceGeometry};
 constexpr RuntimeFrameGeometryInputViewV1 noRange{&originals, nullptr};
 static_assert(inputGeometry.originals == &originals && inputGeometry.rangeGeometry == &resourceGeometry);
 static_assert(inputGeometry.rangeGeometry->resourceId == selectedRange.resourceId
     && inputGeometry.rangeGeometry->resourceIdBytes == sizeof(selectedRangeId) - 1U
-    && inputGeometry.rangeGeometry->geometry.xRowStep == affine.xRowStep);
+    && inputGeometry.rangeGeometry->geometry.xRowStep == unspecified.xRowStep);
+static_assert(selectedRange.xyCoordinateMode == 3 && selectedRange.lengthUnit == 3);
+static_assert(selectedRange.xyCoordinateMode == static_cast<std::int32_t>(resourceGeometry.geometry.xyCoordinateMode)
+    && selectedRange.lengthUnit == static_cast<std::int32_t>(resourceGeometry.geometry.lengthUnit)
+    && selectedRange.xScale == resourceGeometry.geometry.xScale
+    && selectedRange.yScale == resourceGeometry.geometry.yScale
+    && selectedRange.xOffset == resourceGeometry.geometry.xOffset
+    && selectedRange.yOffset == resourceGeometry.geometry.yOffset);
 static_assert(selectedFrame.range.resourceId == resourceGeometry.resourceId
-    && selectedFrame.range.zValues == selectedDepth);
+    && selectedFrame.range.zValues == selectedDepth
+    && selectedFrame.range.zScale == 2.0 && selectedFrame.range.zOffset == 0.5);
 static_assert(noRange.originals == &originals && !noRange.rangeGeometry);
 constexpr RuntimeRangeGeometryViewV1 ownedGeometry = inputGeometry.rangeGeometry->geometry;
-static_assert(ownedGeometry.yColumnStep == affine.yColumnStep && ownedGeometry.lengthUnit == affine.lengthUnit);
+static_assert(ownedGeometry.yColumnStep == unspecified.yColumnStep && ownedGeometry.lengthUnit == unspecified.lengthUnit);
+
+// A genuine legacy Range uses only its own existing native mode/unit domain.
+// It does not require a fabricated companion or a relabeled affine range.
+constexpr RuntimeRangeView legacyRange = [] {
+    RuntimeRangeView range;
+    range.width = range.height = 2;
+    range.zValues = selectedDepth;
+    range.resourceId = "range.uniform";
+    range.xyCoordinateMode = static_cast<std::int32_t>(uniform.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(uniform.lengthUnit);
+    range.xScale = uniform.xScale;
+    range.yScale = uniform.yScale;
+    range.xOffset = uniform.xOffset;
+    range.yOffset = uniform.yOffset;
+    return range;
+}();
+static_assert(legacyRange.xyCoordinateMode == 1 && legacyRange.lengthUnit == 0);
+static_assert(legacyRange.xScale == uniform.xScale && legacyRange.yScale == uniform.yScale);
 using ExpectedGeometryProcess = std::int32_t (*)(const unsigned char*, std::int32_t, std::int32_t,
     std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
     const RuntimeRangeView*, const RuntimePointCloudView*, const RuntimeImageResourceView*,

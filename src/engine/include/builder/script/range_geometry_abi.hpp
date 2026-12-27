@@ -19,6 +19,14 @@ struct RuntimeOutputDestinationView;
  * generated here. A companion exists only for a selected Range, and belongs
  * to that particular input invocation or existing synchronous output event.
  * Consumers copy geometry by value if they need to retain its calibration.
+ *
+ * On the future geometry-aware route, the selected RuntimeRangeView carries
+ * the true native xyCoordinateMode and lengthUnit, including AffinePhysical
+ * (3) and Unspecified (3). Its mode, unit, X/Y scales and offsets must match
+ * this companion; the unit also governs the existing Z calibration. The
+ * companion adds the cross terms, not a substitute unit or diagonal basis.
+ * An input or output carrying either of these new codes requires a matching
+ * companion and a consumer that handles the versioned geometry route.
  */
 struct RuntimeRangeGeometryResourceViewV1
 {
@@ -56,7 +64,14 @@ inline constexpr const char* kSetFrameGeometryOutputCallbackV1SymbolName = "set_
  * Same positional input as process_frame_with_sources_v1, with a separate
  * companion in place of its final original-input argument. The companion
  * retains the original-input pointer; all input views are borrowed until
- * the call returns. The existing entry points keep their original signatures.
+ * the call returns. The existing entry points keep their original signatures
+ * and legacy mode/unit domain (0..2): neither process_frame nor
+ * process_frame_with_sources_v1 may be given a selected Range carrying the
+ * new codes. Future integration must not fall back by relabeling AffinePhysical
+ * as UniformPhysical or Unspecified as Millimeter. A geometry-aware Range
+ * consumer must not interpret AffinePhysical without the matching companion
+ * in dx(), dy(), or toPointCloud(), and must not treat Unspecified as mm.
+ * This is a required contract for future implementation, not an active guard.
  */
 using RuntimeProcessFrameWithGeometryV1 = std::int32_t (*)(
     const unsigned char* imgData, std::int32_t width, std::int32_t height,
@@ -72,6 +87,10 @@ using RuntimeProcessFrameWithGeometryV1 = std::int32_t (*)(
  * output lease. The range companion is null if that frame has no Range.
  * All pointers are borrowed for the synchronous callback only. This does
  * not extend the existing original-input-only contract to original output.
+ * The embedded frame's selected Range and companion use the same native
+ * mode/unit contract as input. The existing (non-geometry) callback must
+ * never receive a Range with new codes; a geometry-aware consumer and
+ * matching companion are required, without a legacy diagonal/mm projection.
  */
 using RuntimeFrameGeometryOutputCallbackV1 = void (*)(
     const RuntimeOutputDestinationView* destination, const RuntimeFrameView* frame,

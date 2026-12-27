@@ -446,6 +446,21 @@ round-trip and host mapping require coordinated source integration and an exact
 SDK rebuild. No mixed-version activation or script execution support is
 asserted by these declarations.
 
+The geometry-aware route retains the selected `RuntimeRangeView`'s exact
+native `xyCoordinateMode` and `lengthUnit`, including code 3 for AffinePhysical
+and Unspecified respectively. The matching companion has the same selected
+resource ID, mode, unit, scales and offsets; it supplies the additional
+cross terms without changing Z calibration or its unit. A Range carrying
+either new code requires a matching geometry companion and a consumer of
+the new route. The existing `process_frame`, `process_frame_with_sources_v1`
+and frame output callback continue to carry only legacy mode/unit codes
+0..2. Future integration must not fall back by relabeling affine data as a
+uniform grid or unspecified units as millimeters. In particular, the future
+wrapper's `dx()`, `dy()` and `toPointCloud()` must not interpret affine
+mode without the matching geometry companion, and must not convert
+Unspecified as though it were mm. These are requirements for the future
+route, not a claim that the existing wrapper or dispatcher implements them.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
