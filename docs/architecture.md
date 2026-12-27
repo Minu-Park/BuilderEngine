@@ -234,7 +234,12 @@ independent of any editor. It is a Qt-free port of the Playground
 `ScriptDocumentStore` (see `docs/provenance.md`), with one structural change:
 each document's text is a native `engine::Document` instead of a copied
 QString, so the editor, the host API and agents edit the same text and share
-one undo history. `replaceText` applies one native undo step over the smallest
+one undo history. Workspace create and replace normalize CRLF pairs and lone CR to LF
+so native edits share the editor’s visible positions; identical normalized
+text does not create an undo step or a new revision. Import alone does not
+rewrite a source file or change the existing file-loader semantics (which drop
+lone CR); explicit workspace saves write the canonical text.
+`replaceText` applies one native undo step over the smallest
 changed range (UTF-8 boundaries preserved); editors report direct native
 edits through `documentEdited`, which compares native revisions in O(1) when
 nothing changed. Store revisions advance on every text change, save and
