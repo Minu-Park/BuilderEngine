@@ -413,9 +413,16 @@ It preserves the coordinate mode and native unit (including Unspecified),
 origin and two signed basis vectors using six binary64 values. For affine
 geometry the native point is `(xOffset,yOffset) + column*(xScale,yColumnStep)
 + row*(xRowStep,yScale)`; `nativeRangeGridXY` evaluates uniform or affine
-bases without unit conversion. PixelGrid and ExplicitXY do not supply a
-calibrated basis. This record relates to one range resource; its Z
-calibration and sample storage remain separate. This is a data-only
+bases without unit conversion. `nativeRangeGridBasis` exposes the two
+signed vectors, `nativeRangeGridPitch` returns their Euclidean lengths,
+and `nativeRangeGridDisplacement` evaluates a relative displacement
+without subtracting large absolute coordinates. PixelGrid and ExplicitXY
+do not supply a calibrated basis. The geometry record is a value copy
+(no referenced samples); copying it preserves the native unit and all
+coefficients. This record relates to one range resource; its Z
+calibration and sample storage remain separate. The existing Float32
+point-cloud output cannot represent all binary64 native coordinates and
+must not be treated as an exact substitute for this record. This is a data-only
 foundation, not an invocation extension: no existing export, callback,
 script wrapper, or generated-library compatibility rule changes. A future
 negotiated input/output route is required before a script can round-trip

@@ -44,4 +44,38 @@ static_assert(!nativeRangeGridXY(RuntimeRangeGeometryViewV1{}, 2, 3));
 constexpr RuntimeRangeGeometryViewV1 explicitXY{Mode::ExplicitXY, Unit::Nanometer};
 static_assert(!nativeRangeGridXY(explicitXY, 2, 3));
 
-int main() { return 0; }
+// 90-degree rotation: neither diagonal measures the actual pitch.
+constexpr RuntimeRangeGeometryViewV1 rotated{Mode::AffinePhysical, Unit::Micrometer,
+    0.0, 0.0, 1.0e16, -1.0e16, -1.5, 0.25};
+constexpr auto basis = nativeRangeGridBasis(rotated);
+static_assert(basis && basis->column[0] == 0.0 && basis->column[1] == 0.25
+    && basis->row[0] == -1.5 && basis->row[1] == 0.0);
+constexpr auto relative = nativeRangeGridDisplacement(rotated, 2, 1);
+static_assert(relative && (*relative)[0] == -1.5 && (*relative)[1] == 0.5);
+static_assert(!nativeRangeGridBasis(explicitXY));
+static_assert(!nativeRangeGridDisplacement(RuntimeRangeGeometryViewV1{}, 2, 1));
+
+// Ordinary value copy retains all coefficients and the explicit native unit.
+constexpr auto copied = unspecified;
+static_assert(copied.xyCoordinateMode == unspecified.xyCoordinateMode
+    && copied.lengthUnit == unspecified.lengthUnit
+    && copied.xScale == unspecified.xScale && copied.yScale == unspecified.yScale
+    && copied.xOffset == unspecified.xOffset && copied.yOffset == unspecified.yOffset
+    && copied.xRowStep == unspecified.xRowStep && copied.yColumnStep == unspecified.yColumnStep);
+// Float32 point-cloud output is not a lossless copy of native affine geometry.
+constexpr auto adjacentPoint = nativeRangeGridXY(unspecified, 2, 4);
+static_assert(adjacentPoint && (*adjacentPoint)[0] != (*unspecifiedPoint)[0]);
+static_assert(static_cast<float>((*adjacentPoint)[0]) == static_cast<float>((*unspecifiedPoint)[0]));
+
+int main()
+{
+    const auto rotatedPitch = nativeRangeGridPitch(rotated);
+    const auto uniformPitch = nativeRangeGridPitch(uniform);
+    const auto skewPitch = nativeRangeGridPitch(affine);
+    if (!rotatedPitch || (*rotatedPitch)[0] != 0.25 || (*rotatedPitch)[1] != 1.5) return 1;
+    if (!uniformPitch || (*uniformPitch)[0] != 0.25 || (*uniformPitch)[1] != 0.5) return 2;
+    if (!skewPitch || std::abs((*skewPitch)[0] - std::sqrt(4.5625)) > 1e-12
+        || std::abs((*skewPitch)[1] - std::sqrt(9.25)) > 1e-12) return 3;
+    if (nativeRangeGridPitch(explicitXY) || nativeRangeGridPitch(RuntimeRangeGeometryViewV1{})) return 4;
+    return 0;
+}

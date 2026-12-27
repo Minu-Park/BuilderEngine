@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -57,10 +58,15 @@ static_assert(offsetof(RuntimeRangeGeometryViewV1, xScale) == 8U);
 static_assert(offsetof(RuntimeRangeGeometryViewV1, yColumnStep) == 48U);
 static_assert(sizeof(RuntimeRangeGeometryViewV1) == 56U);
 
-/** Evaluate a calibrated grid coordinate in native units, without conversion or sample copies. */
-[[nodiscard]] constexpr std::optional<std::array<double, 2>> nativeRangeGridXY(
-    const RuntimeRangeGeometryViewV1& geometry, const std::int32_t column,
-    const std::int32_t row) noexcept
+/** Column and row step vectors of a calibrated basis, in the declared native unit. */
+struct RuntimeRangeGridBasisV1
+{
+    std::array<double, 2> column;
+    std::array<double, 2> row;
+};
+
+[[nodiscard]] constexpr std::optional<RuntimeRangeGridBasisV1> nativeRangeGridBasis(
+    const RuntimeRangeGeometryViewV1& geometry) noexcept
 {
     using Mode = RuntimeRangeGeometryModeV1;
     if (geometry.xyCoordinateMode != Mode::UniformPhysical
@@ -68,11 +74,50 @@ static_assert(sizeof(RuntimeRangeGeometryViewV1) == 56U);
         return std::nullopt;
     }
     const bool affine = geometry.xyCoordinateMode == Mode::AffinePhysical;
+    return RuntimeRangeGridBasisV1{
+        {geometry.xScale, affine ? geometry.yColumnStep : 0.0},
+        {affine ? geometry.xRowStep : 0.0, geometry.yScale}
+    };
+}
+
+/**
+ * Relative displacement in native units, evaluated directly from the basis.
+ * Avoid subtracting two absolute coordinates after adding a large origin.
+ */
+[[nodiscard]] constexpr std::optional<std::array<double, 2>> nativeRangeGridDisplacement(
+    const RuntimeRangeGeometryViewV1& geometry, const std::int32_t columnDelta,
+    const std::int32_t rowDelta) noexcept
+{
+    const auto basis = nativeRangeGridBasis(geometry);
+    if (!basis) return std::nullopt;
     return std::array<double, 2>{
-        geometry.xOffset + static_cast<double>(column) * geometry.xScale
-            + (affine ? static_cast<double>(row) * geometry.xRowStep : 0.0),
-        geometry.yOffset + static_cast<double>(row) * geometry.yScale
-            + (affine ? static_cast<double>(column) * geometry.yColumnStep : 0.0)
+        static_cast<double>(columnDelta) * basis->column[0] + static_cast<double>(rowDelta) * basis->row[0],
+        static_cast<double>(columnDelta) * basis->column[1] + static_cast<double>(rowDelta) * basis->row[1]
+    };
+}
+
+/** Positive column/row pitch magnitudes in native units, not the signed diagonal entries. */
+[[nodiscard]] inline std::optional<std::array<double, 2>> nativeRangeGridPitch(
+    const RuntimeRangeGeometryViewV1& geometry) noexcept
+{
+    const auto basis = nativeRangeGridBasis(geometry);
+    if (!basis) return std::nullopt;
+    return std::array<double, 2>{std::hypot(basis->column[0], basis->column[1]),
+                                 std::hypot(basis->row[0], basis->row[1])};
+}
+
+/** Evaluate a calibrated grid coordinate in native units, without conversion or sample copies. */
+[[nodiscard]] constexpr std::optional<std::array<double, 2>> nativeRangeGridXY(
+    const RuntimeRangeGeometryViewV1& geometry, const std::int32_t column,
+    const std::int32_t row) noexcept
+{
+    const auto basis = nativeRangeGridBasis(geometry);
+    if (!basis) return std::nullopt;
+    return std::array<double, 2>{
+        geometry.xOffset + static_cast<double>(column) * basis->column[0]
+            + static_cast<double>(row) * basis->row[0],
+        geometry.yOffset + static_cast<double>(column) * basis->column[1]
+            + static_cast<double>(row) * basis->row[1]
     };
 }
 
