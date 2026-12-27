@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -212,11 +213,11 @@ void atomicPersistenceAndFailures() {
     const auto overwritten = ws.save(document.id, path, true, dirty.revision);
     CHECK(overwritten.isOk());
     CHECK(!overwritten.value().modified);
-    CHECK(savedBytes() == "// \xED\x95\x9C\xEA\xB8\x80\r\nupdated\r\n");
+    CHECK(savedBytes() == "// \xED\x95\x9C\xEA\xB8\x80\nupdated\n");
     CHECK(changed == 1);
     CHECK(directoryEntryCount(dir) == 1);
 
-    // Import normalizes CRLF to LF (script::load).
+    // Reimporting the canonical workspace save preserves its text.
     const auto imported = ws.importFile(path);
     CHECK(imported.isOk());
     CHECK(imported.value().id != document.id);
@@ -302,6 +303,43 @@ void coherentNotifications() {
     CHECK(stillDirty.isOk());
     CHECK(stillDirty.value().revision == invalidated.value().revision);
     CHECK(notifications == 5);
+}
+
+// A host-provided CRLF document is edited at the same visible UTF-16 positions
+// as its LF equivalent, since the Script Editor view represents one line break.
+void normalizedWorkspaceLineEndings() {
+    const std::string lf = "// one\n// two\n// three\n// four\n// five\n// six\n// seven\n// eight\n// nine\n// ten\nfor (;;) {x}\n";
+    std::string crlf;
+    for (char c : lf) {
+        if (c == '\n') crlf += '\r';
+        crlf += c;
+    }
+    for (bool replace : {false, true}) {
+        ScriptWorkspace ws;
+        const auto state = ws.create(replace ? "previous\n" : crlf);
+        if (replace) CHECK(ws.replaceText(state.id, crlf, state.revision).isOk());
+        auto* doc = nativeOf(ws, state.id);
+        CHECK(textOf(ws, state.id) == lf);
+        const auto caret = lf.find('{') + 1U;
+        const auto selection = doc->utf16SelectionToByte(builder::engine::Utf16Selection{caret, caret});
+        const auto edit = doc->cmdEnter(doc->version(), selection);
+        CHECK(edit.isOk());
+        const std::string entered = lf.substr(0, caret) + "\n" + lf.substr(caret);
+        CHECK(textOf(ws, state.id) == entered);
+        ws.documentEdited(state.id);
+        CHECK(doc->undo(doc->version()).isOk());
+        ws.documentEdited(state.id);
+        CHECK(textOf(ws, state.id) == lf);
+        const auto normalized = ws.describe(state.id).value();
+        const auto depth = doc->undoDepth();
+        CHECK(ws.replaceText(state.id, crlf, normalized.revision).isOk());
+        CHECK(ws.describe(state.id).value().revision == normalized.revision);
+        CHECK(doc->undoDepth() == depth);
+    }
+    ScriptWorkspace ws;
+    const auto unicode = ws.create("// \xED\x95\x9C\xEA\xB8\x80\r\nnext\r\n");
+    CHECK(textOf(ws, unicode.id) == "// \xED\x95\x9C\xEA\xB8\x80\nnext\n");
+    CHECK(!unicode.modified);
 }
 
 void replaceTextRanges() {
@@ -664,6 +702,7 @@ void importFileNormalization() {
     CHECK(imported.value().dirtySinceBuild);
     CHECK(imported.value().revision == 1);
     CHECK(imported.value().filePath == utf8Path(file));
+    CHECK(readFile(file) == bytes);  // Import alone never rewrites the source.
 
     // A directory path fails to load, and changes nothing.
     const std::string selected = ws.currentId();
@@ -738,7 +777,12 @@ void idsAreUniqueUuidText() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--line-endings") {
+        normalizedWorkspaceLineEndings();
+        return g_failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+    normalizedWorkspaceLineEndings();
     identitySelectionAndBuildConflicts();
     atomicPersistenceAndFailures();
     coherentNotifications();

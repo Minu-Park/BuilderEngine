@@ -79,6 +79,23 @@ bool setBuildDirty(Entry& entry, bool dirty) {
     return true;
 }
 
+// The editor projects each CRLF pair as one visible line break. Keep the
+// workspace's native text and saved baseline in that same coordinate space.
+void normalizeWorkspaceCrlf(std::string& text) {
+    const auto first = text.find("\r\n");
+    if (first == std::string::npos) {
+        return;
+    }
+    std::size_t write = first;
+    for (std::size_t read = first; read < text.size(); ++read) {
+        if (text[read] == '\r' && read + 1 < text.size() && text[read + 1] == '\n') {
+            continue;
+        }
+        text[write++] = text[read];
+    }
+    text.resize(write);
+}
+
 // True when `pos` does not split a UTF-8 sequence in `text`.
 bool isUtf8Boundary(std::string_view text, std::size_t pos) noexcept {
     return pos >= text.size()
@@ -210,6 +227,7 @@ const engine::Document* ScriptWorkspace::document(std::string_view id) const {
 }
 
 DocumentState ScriptWorkspace::create(std::string text, std::string filePath) {
+    normalizeWorkspaceCrlf(text);
     Entry entry;
     entry.id = newUuidText();
     entry.documentId = documents_.createDocument(text);
@@ -252,6 +270,12 @@ WorkspaceResult<DocumentState> ScriptWorkspace::replaceText(std::string_view id,
     }
     Entry& entry = entries_[index];
     engine::Document* native = documents_.findDocument(entry.documentId);
+    std::string normalized;
+    if (text.find("\r\n") != std::string_view::npos) {
+        normalized = text;
+        normalizeWorkspaceCrlf(normalized);
+        text = normalized;
+    }
     const std::string_view current = native->textView();
     if (current == text) {
         return describe(id);

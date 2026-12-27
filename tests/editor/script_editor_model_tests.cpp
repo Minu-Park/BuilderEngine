@@ -181,6 +181,45 @@ private slots:
         QCOMPARE(documentAt(v.model.get(), 0).value(QStringLiteral("id")).toString(), survivorId);
     }
 
+    void hostCrlfTextPreservesVisibleEditPositions_data() {
+        QTest::addColumn<bool>("replace");
+        QTest::newRow("create") << false;
+        QTest::newRow("replace") << true;
+    }
+    void hostCrlfTextPreservesVisibleEditPositions() {
+        QFETCH(bool, replace);
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        const QString lf = QStringLiteral("// heading\n").repeated(10) + QStringLiteral("for (;;) {x}\n");
+        QString crlf = lf;
+        crlf.replace(QStringLiteral("\n"), QStringLiteral("\r\n"));
+        auto& ws = v.model->workspace();
+        if (replace) {
+            const auto current = v.currentState();
+            QVERIFY(ws.replaceText(current.id, crlf.toStdString(), current.revision).isOk());
+        } else {
+            ws.create(crlf.toStdString());
+        }
+        QCoreApplication::processEvents();
+        QCOMPARE(v.viewText(), lf);
+        const auto caret = int(lf.indexOf(QLatin1Char('{')) + 1);
+        v.setCursor(caret);
+        QTest::keyClick(v.view.get(), Qt::Key_Return);
+        const QString entered = lf.left(caret) + QStringLiteral("\n") + lf.mid(caret);
+        QCOMPARE(v.currentText(), entered);
+        QCOMPARE(v.viewText(), entered);
+        QCOMPARE(v.cursor(), caret + 1);
+        QTest::keyClick(v.view.get(), Qt::Key_Tab);
+        const QString indented = entered.left(caret + 1) + QStringLiteral("    ") + entered.mid(caret + 1);
+        QCOMPARE(v.currentText(), indented);
+        QCOMPARE(v.viewText(), indented);
+        QVERIFY(v.bridge->undo());
+        QCOMPARE(v.currentText(), entered);
+        QVERIFY(v.bridge->undo());
+        QCOMPARE(v.currentText(), lf);
+        QVERIFY(v.bridge->viewMatchesCore());
+    }
+
     void typingReachesWorkspace() {
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");
