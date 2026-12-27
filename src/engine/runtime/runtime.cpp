@@ -111,6 +111,12 @@ constexpr std::int32_t kMaxFrameImages = 1024;
         const auto& component = originals.components[index];
         if (!component.id || !*component.id || !component.layoutRecord || !component.layoutRecordBytes
             || !component.parts || !component.partCount) return false;
+        if (component.attributeCount && !component.attributes) return false;
+        for (std::uint32_t i = 0U; i < component.attributeCount; ++i) {
+            const auto& attr = component.attributes[i];
+            if (!attr.name || !attr.nameBytes || (attr.unitBytes && !attr.unit)
+                || (attr.textBytes && !attr.text)) return false;
+        }
         for (std::uint32_t partIndex = 0U; partIndex < component.partCount; ++partIndex) {
             const auto& part = component.parts[partIndex];
             if (!part.data || !part.byteCount) return false;

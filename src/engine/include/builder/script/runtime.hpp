@@ -429,10 +429,12 @@ static_assert(offsetof(RuntimeImageResourceView, significantBits)
 // An image list is an array, so the size is part of the layout: it must stay that of 1.0.0.
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeImageResourceView) == 80U);
 static_assert(std::is_standard_layout_v<RuntimeOriginalPartViewV1>);
+static_assert(std::is_standard_layout_v<RuntimeOriginalAttributeViewV1>);
 static_assert(std::is_standard_layout_v<RuntimeOriginalComponentViewV1>);
 static_assert(std::is_standard_layout_v<RuntimeOriginalInputViewV1>);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalPartViewV1) == 16U);
-static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalComponentViewV1) == 40U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalAttributeViewV1) == 56U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalComponentViewV1) == 56U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalInputViewV1) == 16U);
 static_assert(offsetof(RuntimeFrameView, range) == sizeof(RuntimeFrameView::Image));
 static_assert(offsetof(RuntimeFrameView, pointCloud) == offsetof(RuntimeFrameView, range) + sizeof(RuntimeRangeView));

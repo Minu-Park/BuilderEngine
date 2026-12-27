@@ -1,5 +1,7 @@
 addImage()	→ Frame&	Method
 at()	→ unsigned char	Method
+attribute()	→ OriginalAttribute	Method
+attributeCount()	→ std::uint32_t	Method
 bitsPerPixel()	→ int	Method
 channels()	→ int	Method
 checkpoint()	→ void	Function
@@ -68,8 +70,10 @@ LengthUnit	Range length unit	Enum
 LengthUnit::Mm	Range length unit	EnumConstant
 LengthUnit::Nm	Range length unit	EnumConstant
 LengthUnit::Um	Range length unit	EnumConstant
+OriginalAttributeType	Original capture attribute type	Enum
 Frame	Composite frame wrapper	Class
 Image	Built-in wrapper	Class
+OriginalAttribute	Read-only original capture attribute	Class
 OriginalComponent	Read-only original source component	Class
 OriginalComponents	Read-only original source list	Class
 PointCloud	Point geometry wrapper	Class

@@ -2633,6 +2633,7 @@ void generatedEchoInputs() {
 void originalSourcesAreOptionalAndInvocationScoped() {
     const char* script = R"SCRIPT(
 OriginalComponent previous;
+OriginalAttribute priorAttribute;
 @init
 cout << "init-count=" << getOriginalComponents().size() << endl;
 @endinit
@@ -2643,8 +2644,22 @@ if (sources.size() == 1U) {
     cout << component.id() << " layout=" << component.layoutBytes()
          << " parts=" << component.partCount() << " data=" << int(component.partData(0)[0])
          << "," << int(component.partData(1)[0]) << endl;
+    const auto scale = component.attribute("Scan3dCoordinateScale[CoordinateC]");
+    const auto invalid = component.attribute("Scan3dInvalidDataFlag[CoordinateC]");
+    const auto counter = component.attribute("EncoderValue");
+    const auto mode = component.attribute("Scan3dOutputMode");
+    cout << "attributes=" << component.attributeCount() << " metadata="
+         << (scale.real() == 0.125 && scale.unit() == "mm" && !scale.integer()
+             && component.attribute("Scan3dCoordinateScale[CoordinateA]").real() == 0.0
+             && invalid.boolean().has_value() && invalid.boolean() == false
+             && !component.attribute("Unknown").boolean()
+             && counter.integer() == -9007199254740993LL && mode.text() == "CalibratedC"
+             && !component.attribute("Unknown").isValid()
+             && component.attribute(0U).name() == scale.name()) << endl;
+    priorAttribute = scale;
     previous = component;
 }
+cout << "prior-attr=" << priorAttribute.isValid() << endl;
 show(Image::create(2, 1, ImagePixelFormat::Mono8));
 @release
 cout << "release-count=" << getOriginalComponents().size() << " previous=" << previous.isValid() << endl;
@@ -2663,7 +2678,15 @@ cout << "release-count=" << getOriginalComponents().size() << " previous=" << pr
     const unsigned char first[] = {17, 18};
     const unsigned char second[] = {41, 42, 43};
     const RuntimeOriginalPartViewV1 parts[] = {{first, sizeof(first)}, {second, sizeof(second)}};
-    const RuntimeOriginalComponentViewV1 component{"raw-0", layout, sizeof(layout), parts, 2U};
+    using AttributeType = RuntimeOriginalAttributeTypeV1;
+    const RuntimeOriginalAttributeViewV1 attributes[] = {
+        {"Scan3dCoordinateScale[CoordinateC]", "mm", nullptr, 0, 0.125, sizeof("Scan3dCoordinateScale[CoordinateC]") - 1U, 2U, 0U, AttributeType::Real},
+        {"Scan3dCoordinateScale[CoordinateA]", "mm", nullptr, 0, 0.0, sizeof("Scan3dCoordinateScale[CoordinateA]") - 1U, 2U, 0U, AttributeType::Real},
+        {"Scan3dInvalidDataFlag[CoordinateC]", nullptr, nullptr, 0, 0.0, sizeof("Scan3dInvalidDataFlag[CoordinateC]") - 1U, 0U, 0U, AttributeType::Boolean},
+        {"EncoderValue", nullptr, nullptr, -9007199254740993LL, 0.0, sizeof("EncoderValue") - 1U, 0U, 0U, AttributeType::Integer},
+        {"Scan3dOutputMode", nullptr, "CalibratedC", 0, 0.0, sizeof("Scan3dOutputMode") - 1U, 0U, sizeof("CalibratedC") - 1U, AttributeType::Text},
+    };
+    const RuntimeOriginalComponentViewV1 component{"raw-0", layout, sizeof(layout), parts, 2U, attributes, 5U};
     const RuntimeOriginalInputViewV1 originals{&component, 1U};
     RuntimeInput typed;
     RuntimeProcessCallbacks callbacks;
@@ -2672,9 +2695,12 @@ cout << "release-count=" << getOriginalComponents().size() << " previous=" << pr
     CHECK(runtime.processWithSources(typed, originals, callbacks));
     CHECK(shown == 1 && log.find("count=1 previous=0") != std::string::npos);
     CHECK(log.find("raw-0 layout=3 parts=2 data=17,41") != std::string::npos);
+    CHECK(log.find("attributes=5 metadata=1") != std::string::npos);
+    CHECK(log.find("prior-attr=1") != std::string::npos);
     log.clear();
     CHECK(runtime.process(typed, callbacks));
     CHECK(shown == 2 && log.find("count=0 previous=0") != std::string::npos);
+    CHECK(log.find("prior-attr=0") != std::string::npos);
     runtime.release();
     CHECK(log.find("release-count=0 previous=0") != std::string::npos);
     std::string reason;

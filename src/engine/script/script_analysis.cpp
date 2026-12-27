@@ -56,6 +56,8 @@ bool isGeneratedCompletion(std::string_view completionText) {
         "RuntimePointCloudView",
         "RuntimeRangeView",
         "RuntimeOriginalPartViewV1",
+        "RuntimeOriginalAttributeTypeV1",
+        "RuntimeOriginalAttributeViewV1",
         "RuntimeOriginalComponentViewV1",
         "RuntimeOriginalInputViewV1",
         "script_images_carry_significant_bits",

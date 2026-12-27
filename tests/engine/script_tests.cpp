@@ -512,9 +512,11 @@ void generatedSymbolGoldens() {
     CHECK(isGeneratedSymbol("DynamicFilterAbi::RuntimeRangeView"));
     CHECK(isGeneratedSymbol("RuntimeFrameView"));
     CHECK(isGeneratedSymbol("RuntimeOriginalInputViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeOriginalAttributeViewV1"));
     CHECK(isGeneratedSymbol("process_frame_with_sources_v1"));
     CHECK(!isGeneratedSymbol("getOriginalComponents"));
     CHECK(!isGeneratedSymbol("OriginalComponent"));
+    CHECK(!isGeneratedSymbol("OriginalAttribute"));
     CHECK(!isGeneratedSymbol("Range"));
     for (const std::string& line : splitLines(golden("generated-symbols.txt"))) {
         const std::vector<std::string> parts = splitTabs(line);

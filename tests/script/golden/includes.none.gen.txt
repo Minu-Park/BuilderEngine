@@ -1,18 +1,18 @@
-userScriptStartLine=1956
+userScriptStartLine=2010
 sourceMap=13
-27	0	0	-1
 28	0	0	-1
 29	0	0	-1
-2024	4	0	-1
-2025	4	0	-1
--1	-1	0	-1
 30	0	0	-1
-2028	4	0	-1
+2078	4	0	-1
+2079	4	0	-1
 -1	-1	0	-1
-2035	12	0	-1
-2036	12	0	-1
-2037	12	0	-1
-2038	12	0	-1
+31	0	0	-1
+2082	4	0	-1
+-1	-1	0	-1
+2089	12	0	-1
+2090	12	0	-1
+2091	12	0	-1
+2092	12	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -34,6 +34,7 @@ sourceMap=13
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -165,6 +166,22 @@ struct RuntimeOriginalPartViewV1
     std::uint64_t byteCount = 0U;
 };
 
+/** Generic capture attributes supplied by the source engine; no calibration model is defined here. */
+enum class RuntimeOriginalAttributeTypeV1 : std::uint8_t { Real = 0U, Integer = 1U, Boolean = 2U, Text = 3U };
+
+struct RuntimeOriginalAttributeViewV1
+{
+    const char* name = nullptr;
+    const char* unit = nullptr;
+    const char* text = nullptr;
+    std::int64_t integer = 0;
+    double real = 0.0;
+    std::uint32_t nameBytes = 0U;
+    std::uint32_t unitBytes = 0U;
+    std::uint32_t textBytes = 0U;
+    RuntimeOriginalAttributeTypeV1 type = RuntimeOriginalAttributeTypeV1::Real;
+};
+
 struct RuntimeOriginalComponentViewV1
 {
     const char* id = nullptr;
@@ -173,6 +190,8 @@ struct RuntimeOriginalComponentViewV1
     std::uint64_t layoutRecordBytes = 0U;
     const RuntimeOriginalPartViewV1* parts = nullptr;
     std::uint32_t partCount = 0U;
+    const RuntimeOriginalAttributeViewV1* attributes = nullptr;
+    std::uint32_t attributeCount = 0U;
 };
 
 struct RuntimeOriginalInputViewV1
@@ -227,6 +246,8 @@ struct RuntimeOutputDestinationView
 using DynamicFilterRangeView = DynamicFilterAbi::RuntimeRangeView;
 using DynamicFilterPointCloudView = DynamicFilterAbi::RuntimePointCloudView;
 using DynamicFilterImageResourceView = DynamicFilterAbi::RuntimeImageResourceView;
+using DynamicFilterOriginalAttributeView = DynamicFilterAbi::RuntimeOriginalAttributeViewV1;
+using OriginalAttributeType = DynamicFilterAbi::RuntimeOriginalAttributeTypeV1;
 using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
 using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
@@ -1760,6 +1781,28 @@ static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::i
 // Thread-local invocation state, never set outside the existing RAII invocation boundary.
 static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
 
+/** Read-only source-engine capture metadata for the current invocation. */
+class OriginalAttribute {
+public:
+    OriginalAttribute() = default;
+    [[nodiscard]] bool isValid() const noexcept { return _view && _dynamicFilterBorrowValid(_epoch); }
+    [[nodiscard]] std::string_view name() const noexcept { return isValid() ? std::string_view(_view->name, _view->nameBytes) : std::string_view{}; }
+    [[nodiscard]] std::string_view unit() const noexcept { return isValid() && _view->unitBytes ? std::string_view(_view->unit, _view->unitBytes) : std::string_view{}; }
+    [[nodiscard]] std::optional<OriginalAttributeType> type() const noexcept { return isValid() ? std::optional<OriginalAttributeType>(_view->type) : std::nullopt; }
+    [[nodiscard]] std::optional<double> real() const noexcept { return type() == OriginalAttributeType::Real ? std::optional<double>(_view->real) : std::nullopt; }
+    [[nodiscard]] std::optional<std::int64_t> integer() const noexcept { return type() == OriginalAttributeType::Integer ? std::optional<std::int64_t>(_view->integer) : std::nullopt; }
+    [[nodiscard]] std::optional<bool> boolean() const noexcept { return type() == OriginalAttributeType::Boolean ? std::optional<bool>(_view->integer != 0) : std::nullopt; }
+    [[nodiscard]] std::optional<std::string_view> text() const noexcept {
+        if (type() != OriginalAttributeType::Text) return std::nullopt;
+        return _view->textBytes ? std::string_view(_view->text, _view->textBytes) : std::string_view{};
+    }
+private:
+    friend class OriginalComponent;
+    OriginalAttribute(const DynamicFilterOriginalAttributeView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalAttributeView* _view = nullptr;
+    std::uint64_t _epoch = 0U;
+};
+
 class OriginalComponent {
 public:
     OriginalComponent() = default;
@@ -1773,6 +1816,17 @@ public:
     }
     [[nodiscard]] std::uint64_t partBytes(std::uint32_t index) const noexcept {
         return index < partCount() ? _view->parts[index].byteCount : 0U;
+    }
+    [[nodiscard]] std::uint32_t attributeCount() const noexcept { return isValid() ? _view->attributeCount : 0U; }
+    [[nodiscard]] OriginalAttribute attribute(std::uint32_t index) const noexcept {
+        return index < attributeCount() ? OriginalAttribute(&_view->attributes[index], _epoch) : OriginalAttribute{};
+    }
+    [[nodiscard]] OriginalAttribute attribute(std::string_view name) const noexcept {
+        for (std::uint32_t index = 0U; index < attributeCount(); ++index) {
+            auto value = attribute(index);
+            if (value.name() == name) return value;
+        }
+        return {};
     }
 private:
     friend class OriginalComponents;
@@ -2034,13 +2088,13 @@ static const double* _dynamicFilterScriptParams = nullptr;
 static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
-#line 1957 "dynamic_filter.cpp"
+#line 2011 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [hoisted]   #  include   "my_header.hpp"
     // [hoisted] #include <string>
     
     // #include <not_a_directive.hpp> stays in place
-#line 1963 "dynamic_filter.cpp"
+#line 2017 "dynamic_filter.cpp"
     // [hoisted] #include <vector>
     int counter = 0;
     while (true) {
@@ -2048,7 +2102,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         if (_dynamicFilterScriptReleaseRequested) break;
         try {
         [&]() {
-#line 1966 "dynamic_filter.cpp"
+#line 2020 "dynamic_filter.cpp"
             
             auto img = get().image();
             show(img);

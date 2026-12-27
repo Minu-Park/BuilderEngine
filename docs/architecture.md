@@ -402,7 +402,13 @@ it calls the existing `process_frame` export with the original argument
 list. The existing `RuntimeInput`, `RuntimeFrameView` and the 80-byte
 `RuntimeImageResourceView` retain their layout. A host supplies ordered
 read-only part byte spans and an opaque source-engine layout record; BE
-neither defines nor translates source format identities. `getOriginalComponents()`
+neither defines nor translates source format identities. Each source also carries
+its actual source-engine capture attributes as a borrowed named scalar list
+(real, signed integer, boolean or text; unit and exact qualified name preserved).
+`OriginalComponent::attributeCount()` / `attribute(index/name)` expose the
+list; typed accessors return an empty optional when missing or of another type,
+not a fabricated zero or false. Qualified names are host-provided, with no
+inferred part or selector association. `getOriginalComponents()`
 provides invocation-scoped views, empty outside the invocation or on an
 older runtime. This is input-only: typed `show()` and output callbacks
 retain their existing contract. The final integrated product 1.0 contract
