@@ -19,6 +19,7 @@ extern const std::string_view std_headers;
 extern const std::string_view log_callback;
 // builder/script/runtime_views.inc, inside a namespace of its own.
 extern const std::string_view runtime_views;
+extern const std::string_view range_geometry;
 extern const std::string_view frame_views;
 extern const std::string_view checkpoint;
 extern const std::string_view log_stream;

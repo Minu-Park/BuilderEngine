@@ -461,6 +461,19 @@ mode without the matching geometry companion, and must not convert
 Unspecified as though it were mm. These are requirements for the future
 route, not a claim that the existing wrapper or dispatcher implements them.
 
+The wrapper value model shares the same native geometry math as the public
+header. Its separate value constructor can attach a geometry descriptor to
+one Range without synthesizing X/Y sample arrays. `geometry()` copies the
+record; `preciseNativeXY()` and `nativeXYDisplacement()` read the attached
+basis without narrowing. `dx()` and `dy()` use column/row vector lengths
+when the companion is present, preserving their existing diagonal behavior
+otherwise. Copy, clone and frame snapshot preserve the record with the
+component samples and masks. A derived Float32 point cloud retains the
+existing millimeter output for known units, but an Unspecified companion
+produces native bare coordinates and an Unspecified unit. This internal
+value support does not wire an invocation or output callback; existing
+entry-point behavior remains unchanged until coordinated integration.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise

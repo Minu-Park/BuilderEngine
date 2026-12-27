@@ -1,7 +1,8 @@
 namespace {
-enum class LengthUnit { Mm = 0, Um = 1, Nm = 2 };
+enum class LengthUnit { Mm = 0, Um = 1, Nm = 2, Unspecified = 3 };
+using RangeGeometryValue = DynamicFilterAbi::RuntimeRangeGeometryViewV1;
 static double lengthUnitToMillimeters(LengthUnit unit) { return unit == LengthUnit::Nm ? 1e-6 : (unit == LengthUnit::Um ? 1e-3 : 1.0); }
-struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); return static_cast<float>((static_cast<double>(value) * scale + offset) * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
+struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); const double calibrated = static_cast<double>(value) * scale + offset; return static_cast<float>(unit == LengthUnit::Unspecified || target == LengthUnit::Unspecified ? calibrated : calibrated * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
 static std::size_t _dynamicFilterCheckedSampleCount(int width, int height) {
     if (width <= 0 || height <= 0) return 0;
     const auto w = static_cast<std::size_t>(width);
@@ -194,6 +195,7 @@ public:
           _width(source._width), _height(source._height), _unit(source._unit), _xyMode(source._xyMode),
           _xScale(source._xScale), _yScale(source._yScale), _zScale(source._zScale),
           _xOffset(source._xOffset), _yOffset(source._yOffset), _zOffset(source._zOffset),
+          _geometry(source._geometry),
           _dynamicFilterRgbOrigin(source._dynamicFilterRgbOrigin), _dynamicFilterRgbEpoch(source._dynamicFilterRgbEpoch),
           _dynamicFilterRgbOwned(source._dynamicFilterRgbOwned), _rgb(source._rgb),
           _xValuesPresent(source._xValuesPresent), _yValuesPresent(source._yValuesPresent) {
@@ -217,9 +219,14 @@ public:
         return result;
     }
     static Range _dynamicFilterFromRangeView(const DynamicFilterRangeView* view, std::uint64_t epoch) {
+        return _dynamicFilterFromRangeGeometryValue(view, epoch, std::nullopt);
+    }
+    // Data-only helper. No existing invocation supplies the optional geometry yet.
+    static Range _dynamicFilterFromRangeGeometryValue(const DynamicFilterRangeView* view, std::uint64_t epoch,
+                                                       const std::optional<RangeGeometryValue>& geometry) {
         if (!view || !view->zValues || view->width <= 0 || view->height <= 0) return Range{};
         const bool borrowed = epoch != 0;
-        const auto unit = static_cast<LengthUnit>(view->lengthUnit);
+        const auto unit = geometry ? static_cast<LengthUnit>(geometry->lengthUnit) : static_cast<LengthUnit>(view->lengthUnit);
         Range result;
         result._z = RangeChannel::_dynamicFilterMakeBorrowedChannel(view->zValues, view->validMask, view->width, view->height, unit, view->zScale, view->zOffset, epoch, borrowed);
         result._intensity = RangeChannel::_dynamicFilterMakeBorrowedChannel(view->intensity, view->intensityMask, view->width, view->height, LengthUnit::Mm, 1.0F, 0.0F, epoch, borrowed);
@@ -229,12 +236,13 @@ public:
         result._width = view->width;
         result._height = view->height;
         result._unit = unit;
-        result._xyMode = view->xyCoordinateMode;
-        result._xScale = view->xScale;
-        result._yScale = view->yScale;
+        result._geometry = geometry;
+        result._xyMode = geometry ? static_cast<int>(geometry->xyCoordinateMode) : view->xyCoordinateMode;
+        result._xScale = geometry ? geometry->xScale : view->xScale;
+        result._yScale = geometry ? geometry->yScale : view->yScale;
         result._zScale = view->zScale;
-        result._xOffset = view->xOffset;
-        result._yOffset = view->yOffset;
+        result._xOffset = geometry ? geometry->xOffset : view->xOffset;
+        result._yOffset = geometry ? geometry->yOffset : view->yOffset;
         result._zOffset = view->zOffset;
         result._dynamicFilterRgbOrigin = view->rgb ? (borrowed ? _dynamicFilterStorageOrigin::BorrowedInput : _dynamicFilterStorageOrigin::ExternalBorrow) : _dynamicFilterStorageOrigin::Empty;
         result._dynamicFilterRgbEpoch = borrowed ? epoch : 0;
@@ -269,6 +277,7 @@ public:
         result._xOffset = _xOffset;
         result._yOffset = _yOffset;
         result._zOffset = _zOffset;
+        result._geometry = _geometry;
         result._xValuesPresent = _xValuesPresent;
         result._yValuesPresent = _yValuesPresent;
         if (_dynamicFilterRgbOrigin == _dynamicFilterStorageOrigin::ExternalBorrow && _rgb && _width > 0 && _height > 0) {
@@ -306,6 +315,7 @@ public:
         result._xOffset = _xOffset;
         result._yOffset = _yOffset;
         result._zOffset = _zOffset;
+        result._geometry = _geometry;
         result._xValuesPresent = _xValuesPresent;
         result._yValuesPresent = _yValuesPresent;
         if (_rgb && _width > 0 && _height > 0) {
@@ -345,8 +355,28 @@ public:
     ScalarChannel& confidence() { return _confidence; }
     const ScalarChannel& confidence() const { return _confidence; }
     bool sampleIsValid(int x, int y) const { return _z.sampleIsValid(x, y); }
-    std::optional<double> dx() const { return _xyMode != 0 && !_xValuesPresent && _width >= 2 && std::isfinite(_xScale) && _xScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_xScale))) : std::nullopt; }
-    std::optional<double> dy() const { return _xyMode != 0 && !_yValuesPresent && _height >= 2 && std::isfinite(_yScale) && _yScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_yScale))) : std::nullopt; }
+    std::optional<double> dx() const {
+        if (_geometry) {
+            const auto pitch = DynamicFilterAbi::nativeRangeGridPitch(*_geometry);
+            return pitch && _width >= 2 && std::isfinite((*pitch)[0]) && (*pitch)[0] > 0.0 ? std::optional<double>((*pitch)[0]) : std::nullopt;
+        }
+        return _xyMode != 0 && !_xValuesPresent && _width >= 2 && std::isfinite(_xScale) && _xScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_xScale))) : std::nullopt;
+    }
+    std::optional<double> dy() const {
+        if (_geometry) {
+            const auto pitch = DynamicFilterAbi::nativeRangeGridPitch(*_geometry);
+            return pitch && _height >= 2 && std::isfinite((*pitch)[1]) && (*pitch)[1] > 0.0 ? std::optional<double>((*pitch)[1]) : std::nullopt;
+        }
+        return _xyMode != 0 && !_yValuesPresent && _height >= 2 && std::isfinite(_yScale) && _yScale != 0.0F ? std::optional<double>(std::abs(static_cast<double>(_yScale))) : std::nullopt;
+    }
+    std::optional<RangeGeometryValue> geometry() const { return _geometry; }
+    std::optional<std::array<double, 2>> preciseNativeXY(int column, int row) const {
+        if (!_geometry || column < 0 || row < 0 || column >= _width || row >= _height) return std::nullopt;
+        return DynamicFilterAbi::nativeRangeGridXY(*_geometry, column, row);
+    }
+    std::optional<std::array<double, 2>> nativeXYDisplacement(int columnDelta, int rowDelta) const {
+        return _geometry ? DynamicFilterAbi::nativeRangeGridDisplacement(*_geometry, columnDelta, rowDelta) : std::nullopt;
+    }
     const unsigned char* rgbData() const {
         _dynamicFilterRequireBorrow(_dynamicFilterRgbEpoch);
         return _rgb;
@@ -370,6 +400,7 @@ private:
     LengthUnit _unit = LengthUnit::Mm;
     int _xyMode = 0;
     double _xScale = 1.0, _yScale = 1.0, _zScale = 1.0, _xOffset = 0.0, _yOffset = 0.0, _zOffset = 0.0;
+    std::optional<RangeGeometryValue> _geometry;
     _dynamicFilterStorageOrigin _dynamicFilterRgbOrigin = _dynamicFilterStorageOrigin::Empty;
     std::uint64_t _dynamicFilterRgbEpoch = 0;
     std::shared_ptr<unsigned char[]> _dynamicFilterRgbOwned;
@@ -582,13 +613,20 @@ inline PointCloud Range::toPointCloud() const {
     if (!explicitXY && (!std::isfinite(_xScale) || !std::isfinite(_yScale) || !std::isfinite(_xOffset) || !std::isfinite(_yOffset))) return PointCloud{};
     const auto count = _dynamicFilterCheckedSampleCount(_width, _height);
     if (count > std::numeric_limits<std::size_t>::max() / 3U) throw std::runtime_error("Range toPointCloud storage size overflow");
+    // Existing derived PointCloud is Float32. Unknown source units stay native.
+    const auto outUnit = _geometry && _unit == LengthUnit::Unspecified ? LengthUnit::Unspecified : LengthUnit::Mm;
     const double unitToMm = lengthUnitToMillimeters(_unit);
     const auto pointAt = [&](const int x, const int y, float& physicalX, float& physicalY, float& physicalZ) {
         if (!sampleIsValid(x, y)) return false;
-        physicalZ = _z.at(x, y).to(LengthUnit::Mm);
+        physicalZ = _z.at(x, y).to(outUnit);
         if (explicitXY) {
-            physicalX = _x.at(x, y).to(LengthUnit::Mm);
-            physicalY = _y.at(x, y).to(LengthUnit::Mm);
+            physicalX = _x.at(x, y).to(outUnit);
+            physicalY = _y.at(x, y).to(outUnit);
+        } else if (_geometry) {
+            const auto xy = preciseNativeXY(x, y);
+            if (!xy) return false;
+            physicalX = static_cast<float>((*xy)[0] * unitToMm);
+            physicalY = static_cast<float>((*xy)[1] * unitToMm);
         } else {
             physicalX = static_cast<float>((static_cast<double>(_xOffset) + static_cast<double>(x) * static_cast<double>(_xScale)) * unitToMm);
             physicalY = static_cast<float>((static_cast<double>(_yOffset) + static_cast<double>(y) * static_cast<double>(_yScale)) * unitToMm);
@@ -626,7 +664,7 @@ inline PointCloud Range::toPointCloud() const {
     }
     const int pointCount = static_cast<int>(out);
     const int rgbByteCount = rgb ? static_cast<int>(out * 3U) : 0;
-    return PointCloud::_dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), pointCount, rgbByteCount, static_cast<int>(LengthUnit::Mm));
+    return PointCloud::_dynamicFilterMakeOwnedPacked(std::move(xyz), std::move(rgb), pointCount, rgbByteCount, static_cast<int>(outUnit));
 }
 
 } // namespace
