@@ -8,6 +8,7 @@
 #include "script/wrapper/log_callback.hpp"
 namespace DynamicFilterAbi {
 #include "builder/script/runtime_views.inc"
+#include "builder/script/range_geometry.inc"
 }
 #include "script/wrapper/frame_views.hpp"
 #include "script/wrapper/checkpoint.hpp"
