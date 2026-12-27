@@ -1689,6 +1689,45 @@ void preambleParameterOrderAndMapping() {
     CHECK(removeTempDir(dir));
 }
 
+void includeCommentContinuations() {
+    for (const std::string& script : {
+             std::string("#include <iomanip> /* note\n#include \"example.hpp\"\n*/\n#include <sstream>\n"),
+             std::string("#include <iomanip> // note: \\\n#include \"example.hpp\"\n#include <sstream>\n")}) {
+        const auto generated = generateUnifiedSource(script, {});
+        const auto physical = splitLines(generated.text);
+        const auto original = splitLines(script);
+        const auto& continuation = generated.sourceMap[1];
+        CHECK(continuation.isValid());
+        CHECK(continuation.wrapperColumnOffset == 0);
+        CHECK(continuation.wrapperLine >= 0 && static_cast<std::size_t>(continuation.wrapperLine) < physical.size());
+        if (continuation.wrapperLine >= 0 && static_cast<std::size_t>(continuation.wrapperLine) < physical.size())
+            CHECK(physical[static_cast<std::size_t>(continuation.wrapperLine)] == original[1]);
+        const auto hoisted = generated.text.find("// Hoisted user includes");
+        CHECK(hoisted != std::string::npos);
+        if (hoisted != std::string::npos) {
+            const auto end = generated.text.find("\n\n", hoisted);
+            CHECK(end != std::string::npos);
+            if (end != std::string::npos)
+                CHECK(generated.text.substr(hoisted, end - hoisted)
+                      == "// Hoisted user includes\n#include <iomanip>\n#include <sstream>");
+        }
+    }
+
+    // A parameter declaration on a physical continuation of // remains
+    // comment text; the next actual declaration is still recognized.
+    const std::string parameters =
+        "// Disabled parameter example: \\\n"
+        "int commented = 3; // @interactive\n"
+        "int active = 5; // @interactive\n";
+    const auto parsed = parseParameters(parameters);
+    CHECK(parsed.size() == 1U);
+    if (parsed.size() == 1U) {
+        CHECK(parsed[0].varName == "active");
+        CHECK(parsed[0].sourceLine == 2);
+    }
+    CHECK(findParameterIssues(parameters).empty());
+}
+
 void literalIncludeSourceMap() {
     const std::string script =
         "/*\n#include \"comment.hpp\"\n*/\n"
@@ -2041,6 +2080,7 @@ void buildScriptParameterIssuesWarn() {
 int main(int argc, char** argv) {
     if (argc == 2 && std::string_view(argv[1]) == "--literal-includes") {
         literalIncludeSourceMap();
+        includeCommentContinuations();
         buildScriptPreservesLeadingConditionalIncludes(true);
         return g_failures == 0 ? 0 : 1;
     }
@@ -2075,6 +2115,7 @@ int main(int argc, char** argv) {
         compilesForInteractiveFixes();
         commentedLifecycleMarkers();
         literalIncludeSourceMap();
+        includeCommentContinuations();
         buildScriptSucceeded();
         buildScriptPreservesLeadingConditionalIncludes();
         buildScriptFailedMapping();

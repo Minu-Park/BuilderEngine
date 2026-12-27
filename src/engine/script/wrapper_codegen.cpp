@@ -128,7 +128,7 @@ std::string escapedCppStringLiteral(std::string_view value) {
     return escaped;
 }
 
-bool matchesIncludeDirective(std::string_view line) {
+std::optional<std::size_t> includeDirectiveEnd(std::string_view line) {
     using namespace builder::script::detail;
     std::size_t pos = 0;
     std::size_t len = 0;
@@ -136,7 +136,7 @@ bool matchesIncludeDirective(std::string_view line) {
         pos += len;
     }
     if (pos >= line.size() || line[pos] != '#') {
-        return false;
+        return std::nullopt;
     }
     ++pos;
     while (isRegexWhitespaceAt(line, pos, &len)) {
@@ -144,24 +144,30 @@ bool matchesIncludeDirective(std::string_view line) {
     }
     const std::string_view keyword = "include";
     if (line.substr(pos, keyword.size()) != keyword) {
-        return false;
+        return std::nullopt;
     }
     pos += keyword.size();
     while (isRegexWhitespaceAt(line, pos, &len)) {
         pos += len;
     }
     if (pos >= line.size()) {
-        return false;
+        return std::nullopt;
     }
     if (line[pos] == '<') {
         const std::size_t close = line.find('>', pos + 1);
-        return close != std::string_view::npos && close > pos + 1;
+        if (close != std::string_view::npos && close > pos + 1) return close + 1;
+        return std::nullopt;
     }
     if (line[pos] == '"') {
         const std::size_t close = line.find('"', pos + 1);
-        return close != std::string_view::npos && close > pos + 1;
+        if (close != std::string_view::npos && close > pos + 1) return close + 1;
+        return std::nullopt;
     }
-    return false;
+    return std::nullopt;
+}
+
+bool matchesIncludeDirective(std::string_view line) {
+    return includeDirectiveEnd(line).has_value();
 }
 
 // Only recognize an include prologue, not general preprocessor input.
@@ -346,7 +352,8 @@ GeneratedSource generateUnifiedSource(
                 }
                 leading = false;
             }
-            const bool include = matchesIncludeDirective(line.text);
+            const auto includeEnd = includeDirectiveEnd(line.text);
+            const bool include = includeEnd.has_value();
             if (leading) {
                 const auto trimmed = trimScriptWhitespace(line.text);
                 leading = (prologueTrivia(trimmed)
@@ -354,10 +361,26 @@ GeneratedSource generateUnifiedSource(
                     && (trimmed.empty() || trimmed.back() != '\\');
             }
             if (include) {
-                hoistedIncludes.push_back({line});
-                const std::string generatedPrefix = "// [hoisted] ";
-                line.text.insert(0, generatedPrefix);
-                line.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
+                const auto suffix = trimScriptWhitespace(std::string_view(line.text).substr(*includeEnd));
+                const bool continuesComment = i + 1 < lines.size()
+                    && lines[i + 1].lineNumber == line.lineNumber + 1
+                    && !lines[i + 1].startsInCode
+                    && (suffix.substr(0, 2) == "/*" || suffix.substr(0, 2) == "//");
+                if (continuesComment) {
+                    // A lone opening comment (or a spliced line comment)
+                    // cannot move independently of its following source rows.
+                    // Hoist the complete literal header, not its comment.
+                    hoistedIncludes.push_back({line});
+                    hoistedIncludes.back().line.text.resize(*includeEnd);
+                    // Preserve the comment opener, line splice and columns in
+                    // the body; only the relocated directive becomes spaces.
+                    line.text.replace(0, *includeEnd, *includeEnd, ' ');
+                } else {
+                    hoistedIncludes.push_back({line});
+                    const std::string generatedPrefix = "// [hoisted] ";
+                    line.text.insert(0, generatedPrefix);
+                    line.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
+                }
             }
         }
     };

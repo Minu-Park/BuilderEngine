@@ -3363,9 +3363,31 @@ const std::string released = R"example(release
 if (released != "release\n  body\n") throw std::runtime_error("release raw text differs");
 cout << "release preserved" << endl;
 @endrelease
+)SCRIPT",
+        R"SCRIPT(
+#include <iomanip> /* example:
+#include "not_there.hpp"
+*/
+#include <sstream>
+std::ostringstream value;
+value << std::setw(3) << 7;
+if (value.str() != "  7") throw std::runtime_error("header not available");
+cout << "include trailing block comment preserved" << endl;
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT",
+        R"SCRIPT(
+#include <iomanip> // example: \
+#include "not_there.hpp"
+#include <sstream>
+std::ostringstream value;
+value << std::setw(3) << 7;
+if (value.str() != "  7") throw std::runtime_error("header not available");
+cout << "include spliced line comment preserved" << endl;
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
 )SCRIPT"
     };
-    const char* expected[] = {"comment preserved", "raw include preserved", "raw indentation preserved"};
+    const char* expected[] = {"comment preserved", "raw include preserved", "raw indentation preserved",
+                              "include trailing block comment preserved", "include spliced line comment preserved"};
     for (std::size_t i = 0; i < std::size(scripts); ++i) {
         fs::path dir;
         const auto lib = buildGenerated("runtime-literal-includes", scripts[i], &dir);
