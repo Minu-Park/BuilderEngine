@@ -1,9 +1,5 @@
 #include "builder/script/range_geometry_abi.hpp"
-
-// Include the very same fixed view definitions embedded by existing wrappers.
-namespace builder::script {
-#include "builder/script/runtime_views.inc"
-}
+#include "builder/script/runtime.hpp"
 
 using namespace builder::script;
 using Mode = RuntimeRangeGeometryModeV1;
@@ -20,6 +16,12 @@ static_assert(static_cast<std::int32_t>(Unit::Millimeter) == 0);
 static_assert(static_cast<std::int32_t>(Unit::Micrometer) == 1);
 static_assert(static_cast<std::int32_t>(Unit::Nanometer) == 2);
 static_assert(static_cast<std::int32_t>(Unit::Unspecified) == 3);
+static_assert(sizeof(RuntimeLengthUnit) == sizeof(std::uint8_t));
+static_assert(static_cast<std::uint8_t>(RuntimeLengthUnit::Millimeter) == 0U);
+static_assert(static_cast<std::uint8_t>(RuntimeLengthUnit::Micrometer) == 1U);
+static_assert(static_cast<std::uint8_t>(RuntimeLengthUnit::Nanometer) == 2U);
+static_assert(static_cast<std::uint8_t>(RuntimeLengthUnit::Unspecified) == 3U);
+static_assert(std::is_same_v<decltype(RuntimeRange::geometry), std::optional<RuntimeRangeGeometryViewV1>>);
 
 constexpr RuntimeRangeGeometryViewV1 uniform{Mode::UniformPhysical, Unit::Millimeter,
     0.25, -0.5, 10.0, 20.0, 0.0, 0.0};
@@ -145,6 +147,81 @@ static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
 
 int rangeGeometryWrapperValueTests();
 
+// Ordinary owned values only: no Runtime instance, callback, or script execution.
+int ownedRangeGeometryValueTests()
+{
+    RuntimeRange legacy;
+    legacy.resourceId = "range.uniform";
+    legacy.width = legacy.height = 2;
+    legacy.zValues.owned = {1.0F, 2.0F, 3.0F, 4.0F};
+    legacy.lengthUnit = RuntimeLengthUnit::Millimeter;
+    legacy.xyCoordinateMode = static_cast<int>(Mode::UniformPhysical);
+    legacy.xScale = uniform.xScale;
+    legacy.yScale = uniform.yScale;
+    legacy.xOffset = uniform.xOffset;
+    legacy.yOffset = uniform.yOffset;
+    const RuntimeRange legacyCopy = legacy;
+    if (!legacyCopy.isValid() || legacyCopy.geometry || legacyCopy.lengthUnit != RuntimeLengthUnit::Millimeter
+        || legacyCopy.zValues[3] != 4.0F) return 1;
+
+    // A geometry-aware owned output value retains the same borrowed sample owner,
+    // without manufacturing X/Y planes or changing its native Z unit/calibration.
+    auto source = std::make_shared<const std::array<float, 4>>(std::array<float, 4>{1.0F, 2.0F, 3.0F, 4.0F});
+    std::weak_ptr<const std::array<float, 4>> lifetime = source;
+    const float* samples = source->data();
+    RuntimeRange range;
+    range.resourceId = "range.calibrated";
+    range.displayName = "Calibrated Range";
+    range.groupId = "capture";
+    range.width = range.height = 2;
+    range.zValues.owner = source;
+    range.zValues.borrowed = samples;
+    range.zValues.borrowedCount = source->size();
+    range.validMask.owned = {1U, 1U, 0U, 1U};
+    range.lengthUnit = RuntimeLengthUnit::Unspecified;
+    range.xyCoordinateMode = static_cast<int>(unspecified.xyCoordinateMode);
+    range.xScale = unspecified.xScale;
+    range.yScale = unspecified.yScale;
+    range.xOffset = unspecified.xOffset;
+    range.yOffset = unspecified.yOffset;
+    range.zScale = 2.0;
+    range.zOffset = 0.5;
+    range.geometry = unspecified;
+    if (!range.isValid() || !range.geometry || range.zValues.data() != samples
+        || !range.xValues.empty() || !range.yValues.empty()) return 2;
+
+    RuntimeFrame frame;
+    frame.range = range;
+    const auto destination = OutputDestination::namedTab("Calibrated");
+    if (!destination) return 3;
+    RuntimeOutput output{*destination, std::move(frame)};
+    // Only the copied frame's geometry value and its existing sample owner remain.
+    range.geometry.reset();
+    range.zValues = {};
+    source.reset();
+    const auto& retained = *output.frame.range;
+    if (!output.destination.isValid() || output.destination.name != "Calibrated"
+        || !output.frame.isValid() || !retained.geometry || lifetime.expired()
+        || retained.resourceId != "range.calibrated" || retained.displayName != "Calibrated Range"
+        || retained.groupId != "capture" || retained.zValues.data() != samples
+        || retained.zValues[3] != 4.0F || retained.validMask[2] != 0U
+        || retained.lengthUnit != RuntimeLengthUnit::Unspecified || retained.xyCoordinateMode != 3
+        || retained.zScale != 2.0 || retained.zOffset != 0.5
+        || retained.xScale != retained.geometry->xScale || retained.yScale != retained.geometry->yScale
+        || retained.xOffset != retained.geometry->xOffset || retained.yOffset != retained.geometry->yOffset
+        || !retained.xValues.empty() || !retained.yValues.empty()) return 3;
+    const auto nativeXY = nativeRangeGridXY(*retained.geometry, 1, 1);
+    if (!nativeXY || (*nativeXY)[0] != 1000000000000.25 || (*nativeXY)[1] != -1000000000000.5
+        || retained.geometry->xyCoordinateMode != Mode::AffinePhysical
+        || retained.geometry->lengthUnit != Unit::Unspecified
+        || retained.geometry->xRowStep != unspecified.xRowStep
+        || retained.geometry->yColumnStep != unspecified.yColumnStep) return 4;
+    frame.range.reset();
+    output.frame.range.reset();
+    if (!lifetime.expired()) return 5;
+    return 0;
+}
+
 int main()
 {
     const auto rotatedPitch = nativeRangeGridPitch(rotated);
@@ -156,5 +233,7 @@ int main()
         || std::abs((*skewPitch)[1] - std::sqrt(9.25)) > 1e-12) return 3;
     if (nativeRangeGridPitch(explicitXY) || nativeRangeGridPitch(RuntimeRangeGeometryViewV1{})) return 4;
     const int wrapperResult = rangeGeometryWrapperValueTests();
-    return wrapperResult == 0 ? 0 : 4 + wrapperResult;
+    if (wrapperResult != 0) return 4 + wrapperResult;
+    const int ownedResult = ownedRangeGeometryValueTests();
+    return ownedResult == 0 ? 0 : 14 + ownedResult;
 }

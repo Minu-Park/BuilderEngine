@@ -13,6 +13,7 @@
 
 #include "builder/script/abi.hpp"
 #include "builder/script/output_destination.hpp"
+#include "builder/script/range_geometry.hpp"
 #include "builder/version.hpp"
 
 // The native loader is a private implementation detail
@@ -173,7 +174,8 @@ enum class RuntimeLengthUnit : std::uint8_t
 {
     Millimeter = 0,
     Micrometer = 1,
-    Nanometer = 2
+    Nanometer = 2,
+    Unspecified = 3 // Owned geometry-aware data only; legacy C views retain their 0..2 domain.
 };
 
 #include "builder/script/runtime_views.inc"
@@ -201,6 +203,13 @@ struct RuntimeRange
     double xOffset = 0.0;
     double yOffset = 0.0;
     double zOffset = 0.0;
+
+    // Optional native calibration retained by value in this C++ owned payload.
+    // A present record belongs to resourceId and matches the selected range's
+    // native mode, unit, X/Y scales and offsets. Z calibration and arrays keep
+    // their existing shared unit and sample owners. No new C view, invocation,
+    // callback or legacy projection is introduced by this member alone.
+    std::optional<RuntimeRangeGeometryViewV1> geometry;
 
     [[nodiscard]] bool isValid() const noexcept
     {
