@@ -1,7 +1,7 @@
-dynamic_filter.cpp(2007,13): error C2065: 'gainn': undeclared identifier
-dynamic_filter.cpp(2009): warning C4244: 'conversion' conversion from 'double' to 'int', possible loss of data
+dynamic_filter.cpp(2017,13): error C2065: 'gainn': undeclared identifier
+dynamic_filter.cpp(2019): warning C4244: 'conversion' conversion from 'double' to 'int', possible loss of data
 dynamic_filter.cpp(900,1): error C2143: syntax error: missing ';' before '}' in prelude
-dynamic_filter.cpp(2006,9): note: see declaration of 'gain'
+dynamic_filter.cpp(2016,9): note: see declaration of 'gain'
 other.cpp(1526,13): error C2065: elsewhere
-dynamic_filter.cpp(2010,28): error C2065: 'showw': undeclared identifier; did you mean 'show'?
-C:\build\dynamic_filter.cpp(2008,11): error C2296: '%': invalid with operand of type 'double'
+dynamic_filter.cpp(2020,28): error C2065: 'showw': undeclared identifier; did you mean 'show'?
+C:\build\dynamic_filter.cpp(2018,11): error C2296: '%': invalid with operand of type 'double'

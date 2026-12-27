@@ -20,6 +20,16 @@ public:
         return *this;
     }
     DynamicFilterLogStream& operator<<(DynamicFilterLogEndl) { flush(); return *this; }
+    using OstreamManipulator = std::ostream& (*)(std::ostream&);
+    DynamicFilterLogStream& operator<<(OstreamManipulator manipulator) {
+        if (manipulator == static_cast<OstreamManipulator>(std::flush)) {
+            flush();
+        } else {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            _buffers[std::this_thread::get_id()] << manipulator;
+        }
+        return *this;
+    }
     void flush() {
         std::string message;
         {

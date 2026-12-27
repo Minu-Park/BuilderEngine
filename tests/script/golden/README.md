@@ -54,7 +54,7 @@ generated source).
   `static_cast<float>`, where Playground generated a `double`.
 - Thread-safe script logging: `cout`/`cerr` keep one buffer per thread
   behind a recursive mutex (no `thread_local`, so the library still
-  unloads), `endl` flushes only the calling thread's buffer, and the
+  unloads), `endl` and `std::flush` flush only the calling thread's buffer, and the
   end-of-invocation flush drains every thread's buffer as its own message
   (dropping other threads' entries, keeping the caller's format state).
   The log callback pair is read and written together under a mutex
@@ -109,7 +109,7 @@ generated source).
   per mapped line. `mapped` uses the column offsets of the
   `buildlog-script` fixture generated source; `unknown` uses same-size
   all-nullopt offsets; `raw` uses none. The logged generated line numbers
-  are built around `userScriptStartLine=1747` for that fixture.
+  are built around `userScriptStartLine=2015` for that fixture.
 - `document.txt` — `ScriptDocument` extension/filter values, both templates
   between `<<<`/`>>>` markers, `ensureDefaultExtension`/`displayBaseName`
   cases, and `load` results for the BOM/CRLF fixture, a missing relative
