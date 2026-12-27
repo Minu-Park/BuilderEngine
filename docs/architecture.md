@@ -208,7 +208,9 @@ entry points) is written as headers in `src/engine/script/wrapper/`.
 time, so a generated script still needs no installed header.
 `wrapper_codegen.cpp` appends them in a fixed order and writes only the parts
 that depend on the script: user lines, parameters, `process_frame` and the
-lifecycle body. The test target `BuilderEngineWrapperHeaders` compiles the
+lifecycle body. Standalone lifecycle markers and interactive parameter declarations
+share lexical line-state handling: a marker inside a C++ block comment or raw
+string is ordinary source text, not a lifecycle separator. The test target `BuilderEngineWrapperHeaders` compiles the
 headers directly, so an error names the header line. To add a header, list it
 in `BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
 
@@ -234,7 +236,12 @@ independent of any editor. It is a Qt-free port of the Playground
 `ScriptDocumentStore` (see `docs/provenance.md`), with one structural change:
 each document's text is a native `engine::Document` instead of a copied
 QString, so the editor, the host API and agents edit the same text and share
-one undo history. `replaceText` applies one native undo step over the smallest
+one undo history. Workspace create and replace normalize CRLF pairs and lone CR to LF
+so native edits share the editor’s visible positions; identical normalized
+text does not create an undo step or a new revision. Import alone does not
+rewrite a source file or change the existing file-loader semantics (which drop
+lone CR); explicit workspace saves write the canonical text.
+`replaceText` applies one native undo step over the smallest
 changed range (UTF-8 boundaries preserved); editors report direct native
 edits through `documentEdited`, which compares native revisions in O(1) when
 nothing changed. Store revisions advance on every text change, save and
