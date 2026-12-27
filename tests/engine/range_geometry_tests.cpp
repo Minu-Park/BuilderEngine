@@ -235,5 +235,5 @@ int main()
     const int wrapperResult = rangeGeometryWrapperValueTests();
     if (wrapperResult != 0) return 4 + wrapperResult;
     const int ownedResult = ownedRangeGeometryValueTests();
-    return ownedResult == 0 ? 0 : 11 + ownedResult;
+    return ownedResult == 0 ? 0 : 14 + ownedResult;
 }
