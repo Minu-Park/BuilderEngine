@@ -893,7 +893,7 @@ void buildScriptSucceeded() {
     CHECK(removeTempDir(dir));
 }
 
-void buildScriptPreservesLeadingConditionalIncludes() {
+void buildScriptPreservesLeadingConditionalIncludes(bool successOnly = false) {
     auto environment = detectedBuildEnvironment();
     if (!buildEnvironmentUsable(environment, "conditional includes")) {
         return;
@@ -949,6 +949,10 @@ if (img.isValid()) show(img);
         dumpBuildResult("buildScriptPreservesLeadingConditionalIncludes", built, request.source);
     }
     CHECK(built.status == contracts::BuildStatus::Succeeded);
+    if (successOnly) {
+        CHECK(removeTempDir(dir));
+        return;
+    }
 
     request.scratchDir = utf8Path(dir / "missing");
     request.source = "// user line 1\n#if 1\n#include <be_active_missing.hpp>\n#endif\n";
@@ -1685,6 +1689,38 @@ void preambleParameterOrderAndMapping() {
     CHECK(removeTempDir(dir));
 }
 
+void literalIncludeSourceMap() {
+    const std::string script =
+        "/*\n#include \"comment.hpp\"\n*/\n"
+        "const char* text = R\"example(first\n"
+        "#include \"literal.hpp\"\n"
+        "  last\n"
+        ")example\";\n"
+        "#include <sstream>\n"
+        "(void)text;\n";
+    const auto generated = generateUnifiedSource(script, parseParameters(script));
+    const auto physical = splitLines(generated.text);
+    const auto original = splitLines(script);
+    CHECK(generated.sourceMap.size() == original.size() + 1U); // Trailing empty row.
+    for (std::size_t i : {1U, 2U, 4U, 5U, 6U, 7U}) {
+        const auto& entry = generated.sourceMap[i];
+        CHECK(entry.isValid());
+        CHECK(entry.wrapperColumnOffset == 0);
+        CHECK(entry.wrapperLine >= 0 && static_cast<std::size_t>(entry.wrapperLine) < physical.size());
+        if (entry.wrapperLine >= 0 && static_cast<std::size_t>(entry.wrapperLine) < physical.size())
+            CHECK(physical[static_cast<std::size_t>(entry.wrapperLine)] == original[i]);
+    }
+    const auto hoisted = generated.text.find("// Hoisted user includes");
+    CHECK(hoisted != std::string::npos);
+    if (hoisted != std::string::npos) {
+        const auto end = generated.text.find("\n\n", hoisted);
+        CHECK(end != std::string::npos);
+        if (end != std::string::npos)
+            CHECK(generated.text.substr(hoisted, end - hoisted)
+                  == "// Hoisted user includes\n#include <sstream>");
+    }
+}
+
 void commentedLifecycleMarkers() {
     const std::string commented =
         "/* disabled lifecycle\n"
@@ -2003,6 +2039,11 @@ void buildScriptParameterIssuesWarn() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--literal-includes") {
+        literalIncludeSourceMap();
+        buildScriptPreservesLeadingConditionalIncludes(true);
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--commented-lifecycle") {
         commentedLifecycleMarkers();
         return g_failures == 0 ? 0 : 1;
@@ -2033,6 +2074,7 @@ int main(int argc, char** argv) {
         realCompiles();
         compilesForInteractiveFixes();
         commentedLifecycleMarkers();
+        literalIncludeSourceMap();
         buildScriptSucceeded();
         buildScriptPreservesLeadingConditionalIncludes();
         buildScriptFailedMapping();

@@ -16,6 +16,7 @@ struct ScriptSourceLine {
     int lineNumber = 0;
     std::string text;
     int generatedPrefixLength = 0;
+    bool startsInCode = true;
 };
 
 struct ScriptLifecycleSections {
@@ -93,14 +94,14 @@ std::string parseScriptLifecycleSections(
 
         switch (sections.phase) {
         case Phase::Init:
-            sections.init.push_back({lineNumber, std::move(line)});
+            sections.init.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::Release:
-            sections.release.push_back({lineNumber, std::move(line)});
+            sections.release.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::ProcessBeforeInit:
         case Phase::ProcessAfterInit:
-            sections.process.push_back({lineNumber, std::move(line)});
+            sections.process.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::AfterRelease:
             if (!trimmed.empty()) {
@@ -327,6 +328,10 @@ GeneratedSource generateUnifiedSource(
         bool leading = true;
         for (std::size_t i = 0; i < lines.size(); ++i) {
             auto& line = lines[i];
+            if (!line.startsInCode) {
+                leading = false;
+                continue;
+            }
             leading = leading && line.lineNumber == static_cast<int>(i) + 1;
             if (leading && opensConditional(directiveName(line.text))) {
                 if (const auto end = guardedIncludeEnd(lines, i)) {
@@ -436,11 +441,16 @@ GeneratedSource generateUnifiedSource(
             // supplied parameter with sourceLine == -1) stays live code.
             bool isInteractiveParameter = false;
             for (const Parameter& parameter : parameters) {
-                if (parameter.sourceLine == sourceLine.lineNumber - 1) {
+                if (sourceLine.startsInCode && parameter.sourceLine == sourceLine.lineNumber - 1) {
                     isInteractiveParameter = true;
                     break;
                 }
             }
+            // Added indentation on a raw-string continuation changes its
+            // actual value. Both comment and literal continuations retain
+            // their source columns and are emitted as written.
+            const std::string_view lineIndent = sourceLine.startsInCode
+                ? std::string_view(indent) : std::string_view{};
             const std::string emittedPrefix = isInteractiveParameter
                 ? "// [interactive parameter] "
                 : "";
@@ -449,21 +459,15 @@ GeneratedSource generateUnifiedSource(
                 engine::SourceMapEntry& entry = result.sourceMap[static_cast<std::size_t>(sourceLine.lineNumber - 1)];
                 if (!entry.isValid()) {
                     entry.wrapperLine = countNewlines(source);
-                    entry.wrapperColumnOffset = static_cast<int>(indent.size())
+                    entry.wrapperColumnOffset = static_cast<int>(lineIndent.size())
                         + static_cast<int>(emittedPrefix.size())
                         + sourceLine.generatedPrefixLength;
                 }
             }
-            if (isInteractiveParameter) {
-                source += indent;
-                source += emittedPrefix;
-                source += sourceLine.text;
-                source += "\n";
-            } else {
-                source += indent;
-                source += sourceLine.text;
-                source += "\n";
-            }
+            source += lineIndent;
+            source += emittedPrefix;
+            source += sourceLine.text;
+            source += "\n";
         }
     };
 

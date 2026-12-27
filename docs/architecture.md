@@ -210,7 +210,9 @@ time, so a generated script still needs no installed header.
 that depend on the script: user lines, parameters, `process_frame` and the
 lifecycle body. Standalone lifecycle markers and interactive parameter declarations
 share lexical line-state handling: a marker inside a C++ block comment or raw
-string is ordinary source text, not a lifecycle separator. The test target `BuilderEngineWrapperHeaders` compiles the
+string is ordinary source text, not a lifecycle separator. Include hoisting
+uses the same lexical state, and continuation rows inside block comments, spliced line comments or raw
+strings retain their original indentation and source-map columns. The test target `BuilderEngineWrapperHeaders` compiles the
 headers directly, so an error names the header line. To add a header, list it
 in `BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
 

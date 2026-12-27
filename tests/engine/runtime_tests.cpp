@@ -3316,6 +3316,80 @@ void generatedWrapperFlush() {
     cleanupDir(dir);
 }
 
+void generatedLiteralIncludes() {
+    const char* scripts[] = {
+        R"SCRIPT(
+/* The next line is example text, not an include.
+#include "not_there.hpp"
+*/
+#include <sstream>
+std::ostringstream stream;
+stream << "comment preserved";
+cout << stream.str() << endl;
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT",
+        R"SCRIPT(
+const std::string text = R"example(first
+#include "not_there.hpp"
+  last
+)example";
+if (text != "first\n#include \"not_there.hpp\"\n  last\n") throw std::runtime_error("raw text differs");
+cout << "raw include preserved" << endl;
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT",
+        R"SCRIPT(
+const std::string preamble = R"example(first
+  second
+
+third
+)example";
+@init
+const std::string initialized = R"example(init
+  body
+)example";
+@endinit
+const std::string frame = R"example(frame
+  body
+)example";
+if (preamble != "first\n  second\n\nthird\n"
+    || initialized != "init\n  body\n" || frame != "frame\n  body\n")
+    throw std::runtime_error("raw text differs");
+cout << "raw indentation preserved" << endl;
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+@release
+const std::string released = R"example(release
+  body
+)example";
+if (released != "release\n  body\n") throw std::runtime_error("release raw text differs");
+cout << "release preserved" << endl;
+@endrelease
+)SCRIPT"
+    };
+    const char* expected[] = {"comment preserved", "raw include preserved", "raw indentation preserved"};
+    for (std::size_t i = 0; i < std::size(scripts); ++i) {
+        fs::path dir;
+        const auto lib = buildGenerated("runtime-literal-includes", scripts[i], &dir);
+        if (!lib) continue;
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool isError) {
+            CHECK(!isError);
+            logs.push_back(message);
+        });
+        CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+        CHECK(runtime.initialize());
+        int outputs = 0;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++outputs; };
+        CHECK(runtime.process(RuntimeInput{}, callbacks));
+        CHECK(outputs == 1);
+        CHECK(logContains(logs, expected[i]));
+        runtime.release();
+        if (i == 2U) CHECK(logContains(logs, "release preserved"));
+        cleanupDir(dir);
+    }
+}
+
 const char* kThreadedLogScript = R"SCRIPT(
 #include <thread>
 #include <vector>
@@ -3602,6 +3676,10 @@ void generatedLifecycleSurvivesException() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--literal-includes") {
+        generatedLiteralIncludes();
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--wrapper-flush") {
         generatedWrapperFlush();
         return g_failures == 0 ? 0 : 1;
@@ -3634,6 +3712,7 @@ int main(int argc, char** argv) {
     originalSourcesAreOptionalAndInvocationScoped();
     generatedWrapperPayloadSafety();
     generatedWrapperFlush();
+    generatedLiteralIncludes();
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
     generatedLifecycleSurvivesException();
