@@ -1,11 +1,11 @@
-userScriptStartLine=2165
+userScriptStartLine=2193
 sourceMap=6
-2206	4	0	-1
-2207	4	0	-1
-2208	4	0	-1
-2209	4	0	-1
-2210	4	0	-1
-2211	4	0	-1
+2234	4	0	-1
+2235	4	0	-1
+2236	4	0	-1
+2237	4	0	-1
+2238	4	0	-1
+2239	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -1126,6 +1126,33 @@ private:
 namespace {
 enum class LengthUnit { Mm = 0, Um = 1, Nm = 2, Unspecified = 3 };
 using RangeGeometryValue = DynamicFilterAbi::RuntimeRangeGeometryViewV1;
+// The pure value model attaches only the native calibration of this selected Range.
+static bool _dynamicFilterMatchesRangeGeometryValue(const DynamicFilterRangeView& view, const RangeGeometryValue& geometry) {
+    using Mode = DynamicFilterAbi::RuntimeRangeGeometryModeV1;
+    using Unit = DynamicFilterAbi::RuntimeRangeGeometryUnitV1;
+    if (view.xyCoordinateMode != static_cast<int>(geometry.xyCoordinateMode) || view.lengthUnit != static_cast<int>(geometry.lengthUnit)
+        || view.xScale != geometry.xScale || view.yScale != geometry.yScale
+        || view.xOffset != geometry.xOffset || view.yOffset != geometry.yOffset) return false;
+    if (geometry.lengthUnit != Unit::Millimeter && geometry.lengthUnit != Unit::Micrometer
+        && geometry.lengthUnit != Unit::Nanometer && geometry.lengthUnit != Unit::Unspecified) return false;
+    for (const double coefficient : {geometry.xScale, geometry.yScale, geometry.xOffset, geometry.yOffset, geometry.xRowStep, geometry.yColumnStep})
+        if (!std::isfinite(coefficient)) return false;
+    const bool hasX = view.xValues != nullptr, hasY = view.yValues != nullptr;
+    if (hasX != hasY) return false;
+    if (geometry.xyCoordinateMode == Mode::AffinePhysical) {
+        const double determinant = geometry.xScale * geometry.yScale - geometry.xRowStep * geometry.yColumnStep;
+        return !hasX && std::isfinite(determinant) && determinant != 0.0;
+    }
+    if (geometry.xRowStep != 0.0 || geometry.yColumnStep != 0.0) return false;
+    switch (geometry.xyCoordinateMode) {
+    case Mode::PixelGrid: return !hasX && geometry.xScale == 1.0 && geometry.yScale == 1.0 && geometry.xOffset == 0.0 && geometry.yOffset == 0.0;
+    case Mode::UniformPhysical: return !hasX && std::abs(geometry.xScale) >= (std::numeric_limits<double>::min)()
+        && std::abs(geometry.yScale) >= (std::numeric_limits<double>::min)();
+    case Mode::ExplicitXY: return hasX;
+    case Mode::AffinePhysical: break;
+    }
+    return false;
+}
 static double lengthUnitToMillimeters(LengthUnit unit) { return unit == LengthUnit::Nm ? 1e-6 : (unit == LengthUnit::Um ? 1e-3 : 1.0); }
 struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); const double calibrated = static_cast<double>(value) * scale + offset; return static_cast<float>(unit == LengthUnit::Unspecified || target == LengthUnit::Unspecified ? calibrated : calibrated * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
 static std::size_t _dynamicFilterCheckedSampleCount(int width, int height) {
@@ -1351,6 +1378,7 @@ public:
     static Range _dynamicFilterFromRangeGeometryValue(const DynamicFilterRangeView* view, std::uint64_t epoch,
                                                        const std::optional<RangeGeometryValue>& geometry) {
         if (!view || !view->zValues || view->width <= 0 || view->height <= 0) return Range{};
+        if (geometry && !_dynamicFilterMatchesRangeGeometryValue(*view, *geometry)) return Range{};
         const bool borrowed = epoch != 0;
         const auto unit = static_cast<LengthUnit>(view->lengthUnit);
         Range result;
@@ -1363,12 +1391,12 @@ public:
         result._height = view->height;
         result._unit = unit;
         result._geometry = geometry;
-        result._xyMode = geometry ? static_cast<int>(geometry->xyCoordinateMode) : view->xyCoordinateMode;
-        result._xScale = geometry ? geometry->xScale : view->xScale;
-        result._yScale = geometry ? geometry->yScale : view->yScale;
+        result._xyMode = view->xyCoordinateMode;
+        result._xScale = view->xScale;
+        result._yScale = view->yScale;
         result._zScale = view->zScale;
-        result._xOffset = geometry ? geometry->xOffset : view->xOffset;
-        result._yOffset = geometry ? geometry->yOffset : view->yOffset;
+        result._xOffset = view->xOffset;
+        result._yOffset = view->yOffset;
         result._zOffset = view->zOffset;
         result._dynamicFilterRgbOrigin = view->rgb ? (borrowed ? _dynamicFilterStorageOrigin::BorrowedInput : _dynamicFilterStorageOrigin::ExternalBorrow) : _dynamicFilterStorageOrigin::Empty;
         result._dynamicFilterRgbEpoch = borrowed ? epoch : 0;
@@ -2212,7 +2240,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2166 "dynamic_filter.cpp"
+#line 2194 "dynamic_filter.cpp"
     // 한국어 주석 😀 이모지
     auto img = get().image(); // 처리 완료 🎉
     int 카운트 = 1; // @interactive

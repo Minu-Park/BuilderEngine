@@ -76,8 +76,10 @@ generated source).
   `builder/script/range_geometry.inc` data and native basis operations as the
   public header. The optional internal Range geometry value is retained by
   copy, clone and snapshot; this does not implement new invocation or output
-  exports. The wrapper text moves user-script physical lines by 153 and
-  hoisted includes by one; the diagnostic input fixtures follow those line
+  exports. The pure selected-range association retains the view's own native
+  metadata and requires the companion to describe the same geometry. The
+  wrapper text moves user-script physical lines by 181 and hoisted includes
+  by one; the diagnostic input fixtures follow those line
   numbers without changing their expected mapped output.
 - Significant bits of images: `Image::significantBits()` /
   `setSignificantBits()`, the field of the image resource view that carries

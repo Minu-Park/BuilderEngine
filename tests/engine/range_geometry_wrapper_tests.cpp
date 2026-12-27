@@ -21,12 +21,19 @@ int rangeGeometryWrapperValueTests()
     view.width = view.height = 2;
     view.zValues = z;
     view.validMask = valid;
-    view.lengthUnit = static_cast<int>(Unit::Unspecified);
-    view.xyCoordinateMode = static_cast<int>(Mode::AffinePhysical);
     view.zScale = 2.0;
     view.zOffset = 0.5;
     const RangeGeometryValue descriptor{Mode::AffinePhysical, Unit::Unspecified,
         0.0, 0.0, 10.0, 20.0, -1.5, 0.25};
+    const auto setNativeTuple = [&view](const RangeGeometryValue& value) {
+        view.xyCoordinateMode = static_cast<int>(value.xyCoordinateMode);
+        view.lengthUnit = static_cast<int>(value.lengthUnit);
+        view.xScale = value.xScale;
+        view.yScale = value.yScale;
+        view.xOffset = value.xOffset;
+        view.yOffset = value.yOffset;
+    };
+    setNativeTuple(descriptor);
     const auto range = Range::_dynamicFilterFromRangeGeometryValue(&view, 0U, descriptor);
     const auto xy = range.preciseNativeXY(1, 1);
     const auto displacement = range.nativeXYDisplacement(1, 1);
@@ -59,7 +66,7 @@ int rangeGeometryWrapperValueTests()
     // Same calibrated basis in actual micrometers derives the existing mm output.
     auto micrometers = descriptor;
     micrometers.lengthUnit = Unit::Micrometer;
-    view.lengthUnit = static_cast<int>(Unit::Micrometer);
+    setNativeTuple(micrometers);
     const auto physical = Range::_dynamicFilterFromRangeGeometryValue(&view, 0U, micrometers).toPointCloud();
     if (!physical.isValid() || physical.coordinateUnit() != static_cast<int>(Unit::Millimeter)
         || std::abs(physical.data()[6] - 0.0085F) > 1e-8F
@@ -67,16 +74,39 @@ int rangeGeometryWrapperValueTests()
         || std::abs(physical.data()[8] - 0.0085F) > 1e-8F) return 5;
 
     // Genuine legacy uniform input still uses its old diagonal geometry and mm output.
-    view.xyCoordinateMode = static_cast<int>(Mode::UniformPhysical);
-    view.lengthUnit = static_cast<int>(Unit::Millimeter);
-    view.xScale = -2.0;
-    view.yScale = 3.0;
-    view.xOffset = 10.0;
-    view.yOffset = 20.0;
+    const RangeGeometryValue uniform{Mode::UniformPhysical, Unit::Millimeter, -2.0, 3.0, 10.0, 20.0, 0.0, 0.0};
+    setNativeTuple(uniform);
     const auto legacy = Range::_dynamicFilterFromRangeView(&view, 0U);
     if (legacy.geometry() || !legacy.dx() || *legacy.dx() != 2.0 || !legacy.dy() || *legacy.dy() != 3.0) return 6;
     const auto legacyCloud = legacy.toPointCloud();
     if (!legacyCloud.isValid() || legacyCloud.count() != 3 || legacyCloud.coordinateUnit() != 0
         || legacyCloud.data()[6] != 8.0F || legacyCloud.data()[7] != 23.0F || legacyCloud.data()[8] != 8.5F) return 7;
+
+    // The same genuine uniform tuple is also a normal geometry-aware value.
+    const auto calibrated = Range::_dynamicFilterFromRangeGeometryValue(&view, 0U, uniform);
+    const auto uniformXY = calibrated.preciseNativeXY(1, 1);
+    if (!calibrated.isValid() || !uniformXY || (*uniformXY)[0] != 8.0 || (*uniformXY)[1] != 23.0
+        || !calibrated.dx() || *calibrated.dx() != 2.0 || !calibrated.dy() || *calibrated.dy() != 3.0) return 8;
+
+    // PixelGrid carries its real unit but has no physical basis or derived point cloud.
+    const RangeGeometryValue grid{Mode::PixelGrid, Unit::Unspecified};
+    setNativeTuple(grid);
+    const auto pixels = Range::_dynamicFilterFromRangeGeometryValue(&view, 0U, grid);
+    if (!pixels.isValid() || !pixels.geometry() || pixels.preciseNativeXY(1, 1) || pixels.dx() || pixels.dy()
+        || pixels.toPointCloud().isValid() || pixels.lengthUnit() != LengthUnit::Unspecified) return 9;
+
+    // Explicit paired X/Y samples remain the authoritative native coordinates.
+    const RangeGeometryValue explicitGeometry{Mode::ExplicitXY, Unit::Millimeter};
+    const float x[] = {10.0F, 12.0F, 10.0F, 12.5F};
+    const float y[] = {20.0F, 20.0F, 23.0F, 23.5F};
+    setNativeTuple(explicitGeometry);
+    view.xValues = x;
+    view.yValues = y;
+    const auto explicitRange = Range::_dynamicFilterFromRangeGeometryValue(&view, 0U, explicitGeometry);
+    const auto explicitCloud = explicitRange.toPointCloud();
+    if (!explicitRange.isValid() || !explicitRange.geometry() || explicitRange.preciseNativeXY(1, 1)
+        || explicitRange.dx() || explicitRange.dy() || !explicitCloud.isValid() || explicitCloud.count() != 3
+        || explicitCloud.coordinateUnit() != static_cast<int>(Unit::Millimeter)
+        || explicitCloud.data()[6] != 12.5F || explicitCloud.data()[7] != 23.5F || explicitCloud.data()[8] != 8.5F) return 10;
     return 0;
 }
