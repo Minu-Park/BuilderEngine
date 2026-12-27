@@ -110,4 +110,3 @@ struct RuntimeRangeGridBasisV1
             + static_cast<double>(row) * basis->row[1]
     };
 }
-

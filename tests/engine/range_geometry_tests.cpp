@@ -143,6 +143,8 @@ static_assert(std::is_same_v<RuntimeFrameGeometryOutputCallbackV1, ExpectedGeome
 static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
     void (*)(ExpectedGeometryOutput, void*)>);
 
+int rangeGeometryWrapperValueTests();
+
 int main()
 {
     const auto rotatedPitch = nativeRangeGridPitch(rotated);
@@ -153,5 +155,6 @@ int main()
     if (!skewPitch || std::abs((*skewPitch)[0] - std::sqrt(4.5625)) > 1e-12
         || std::abs((*skewPitch)[1] - std::sqrt(9.25)) > 1e-12) return 3;
     if (nativeRangeGridPitch(explicitXY) || nativeRangeGridPitch(RuntimeRangeGeometryViewV1{})) return 4;
-    return 0;
+    const int wrapperResult = rangeGeometryWrapperValueTests();
+    return wrapperResult == 0 ? 0 : 4 + wrapperResult;
 }

@@ -13,7 +13,7 @@ namespace DynamicFilterAbi {
 using Mode = DynamicFilterAbi::RuntimeRangeGeometryModeV1;
 using Unit = DynamicFilterAbi::RuntimeRangeGeometryUnitV1;
 
-int main()
+int rangeGeometryWrapperValueTests()
 {
     const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
     const unsigned char valid[] = {1U, 1U, 0U, 1U};
