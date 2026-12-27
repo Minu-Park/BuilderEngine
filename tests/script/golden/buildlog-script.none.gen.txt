@@ -1,11 +1,11 @@
-userScriptStartLine=2005
+userScriptStartLine=2015
 sourceMap=6
 26	0	0	-1
-2042	4	4	4
-2043	4	7	6
-2051	4	0	-1
-2052	4	0	-1
-2053	4	0	-1
+2052	4	4	4
+2053	4	7	6
+2061	4	0	-1
+2062	4	0	-1
+2063	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -290,6 +290,16 @@ public:
         return *this;
     }
     DynamicFilterLogStream& operator<<(DynamicFilterLogEndl) { flush(); return *this; }
+    using OstreamManipulator = std::ostream& (*)(std::ostream&);
+    DynamicFilterLogStream& operator<<(OstreamManipulator manipulator) {
+        if (manipulator == static_cast<OstreamManipulator>(std::flush)) {
+            flush();
+        } else {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            _buffers[std::this_thread::get_id()] << manipulator;
+        }
+        return *this;
+    }
     void flush() {
         std::string message;
         {
@@ -2054,7 +2064,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2006 "dynamic_filter.cpp"
+#line 2016 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [interactive parameter] int gain = 5; // @interactive-range(0, 10)
     // [interactive parameter] double thresh = 2.5; // @interactive

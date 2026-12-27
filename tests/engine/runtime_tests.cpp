@@ -3262,6 +3262,60 @@ void generatedWrapperPayloadSafety() {
     cleanupDir(endlDir);
 }
 
+const char* kWrapperFlushScript = R"SCRIPT(
+#include <iomanip>
+#include <sstream>
+std::ostringstream normal;
+normal << "ordinary" << std::flush;
+if (normal.str() != "ordinary") throw std::runtime_error("ostream flush changed");
+std::cout << "first" << std::flush;
+std::cerr << "error" << std::flush;
+checkpoint("after-explicit-flush");
+cout << std::flush;
+cerr << std::flush;
+cout << std::hex << 255 << std::flush;
+cout << std::dec << std::setw(3) << 7 << std::flush;
+cout << "endl" << endl;
+cout << "member";
+cout.flush();
+cout << "tail";
+show(Image::create(1, 1, ImagePixelFormat::Mono8));
+)SCRIPT";
+
+void generatedWrapperFlush() {
+    fs::path dir;
+    const auto lib = buildGenerated("runtime-wrapper-flush", kWrapperFlushScript, &dir);
+    if (!lib) return;
+
+    Runtime runtime;
+    std::vector<std::pair<std::string, bool>> logs;
+    runtime.setLogCallback([&](const std::string& message, bool isError) {
+        logs.emplace_back(message, isError);
+    });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName));
+    CHECK(runtime.initialize());
+    int outputs = 0;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++outputs; };
+    CHECK(runtime.process(RuntimeInput{}, callbacks));
+    CHECK(outputs == 1);
+    // checkpoint logs immediately, so it is an ordering witness independent
+    // of the Runtime's end-of-invocation flush and staged frame publication.
+    CHECK(logs.size() == 8);
+    if (logs.size() == 8) {
+        CHECK(logs[0].first == "first" && !logs[0].second);
+        CHECK(logs[1].first == "error" && logs[1].second);
+        CHECK(logs[2].first.find("[checkpoint] after-explicit-flush:") == 0 && !logs[2].second);
+        CHECK(logs[3].first == "ff" && !logs[3].second);
+        CHECK(logs[4].first == "  7" && !logs[4].second);
+        CHECK(logs[5].first == "endl" && !logs[5].second);
+        CHECK(logs[6].first == "member" && !logs[6].second);
+        CHECK(logs[7].first == "tail" && !logs[7].second);
+    }
+    runtime.release();
+    cleanupDir(dir);
+}
+
 const char* kThreadedLogScript = R"SCRIPT(
 #include <thread>
 #include <vector>
@@ -3548,6 +3602,10 @@ void generatedLifecycleSurvivesException() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--wrapper-flush") {
+        generatedWrapperFlush();
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--original-sources") {
         originalSourcesAreOptionalAndInvocationScoped();
         return g_failures == 0 ? 0 : 1;
@@ -3575,6 +3633,7 @@ int main(int argc, char** argv) {
     significantBitsTravelThroughAScript();
     originalSourcesAreOptionalAndInvocationScoped();
     generatedWrapperPayloadSafety();
+    generatedWrapperFlush();
     generatedReloadPreservesOnlyValidParameters();
     generatedInitFailure();
     generatedLifecycleSurvivesException();

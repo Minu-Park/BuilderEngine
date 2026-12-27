@@ -1,16 +1,16 @@
-userScriptStartLine=2007
+userScriptStartLine=2017
 sourceMap=13
-2073	4	0	-1
-2071	4	4	6
+2083	4	0	-1
+2081	4	4	6
 28	0	0	-1
 -1	-1	0	-1
-2077	4	0	-1
+2087	4	0	-1
 -1	-1	0	-1
-2085	12	0	-1
-2086	12	0	-1
-2087	12	0	-1
+2095	12	0	-1
+2096	12	0	-1
+2097	12	0	-1
 -1	-1	0	-1
-2098	4	0	-1
+2108	4	0	-1
 -1	-1	0	-1
 -1	-1	0	-1
 ---TEXT---
@@ -299,6 +299,16 @@ public:
         return *this;
     }
     DynamicFilterLogStream& operator<<(DynamicFilterLogEndl) { flush(); return *this; }
+    using OstreamManipulator = std::ostream& (*)(std::ostream&);
+    DynamicFilterLogStream& operator<<(OstreamManipulator manipulator) {
+        if (manipulator == static_cast<OstreamManipulator>(std::flush)) {
+            flush();
+        } else {
+            std::lock_guard<std::recursive_mutex> lock(_mutex);
+            _buffers[std::this_thread::get_id()] << manipulator;
+        }
+        return *this;
+    }
     void flush() {
         std::string message;
         {
@@ -2086,11 +2096,11 @@ static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
     int shared = static_cast<int>(10);
-#line 2008 "dynamic_filter.cpp"
+#line 2018 "dynamic_filter.cpp"
     // preamble declaration
     // [interactive parameter] int shared = 10; // @interactive
     // [hoisted] #include <array>
-#line 2012 "dynamic_filter.cpp"
+#line 2022 "dynamic_filter.cpp"
         int initLocal = shared;
     while (true) {
         co_await std::suspend_always{};
@@ -2098,7 +2108,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         shared = static_cast<int>((_dynamicFilterScriptParamCount > 0) ? _dynamicFilterScriptParams[0] : 10);
         try {
         [&]() {
-#line 2014 "dynamic_filter.cpp"
+#line 2024 "dynamic_filter.cpp"
             auto img = get().image();
             ++shared;
             show(img);
@@ -2111,7 +2121,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
             _dynamicFilterReportException("Script", "unknown exception type");
         }
     }
-#line 2018 "dynamic_filter.cpp"
+#line 2028 "dynamic_filter.cpp"
         // cleanup comment
     co_return;
 }

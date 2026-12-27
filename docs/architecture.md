@@ -475,7 +475,8 @@ set (again a single copy, no owned intermediate), otherwise as owned
 text and may arrive from script threads; hosts marshal to their UI
 thread. The generated script's `cout`/`cerr` keep one buffer per thread
 behind a recursive mutex (never `thread_local`, so hot reload still
-unloads the library): `endl` flushes only the calling thread's buffer,
+unloads the library): `endl`, `std::flush` and the stream's `flush()` method drain only the calling
+thread's buffer,
 so one line from one thread is one message, and the end-of-invocation
 flush drains every thread's buffer as its own message — text a joined
 worker wrote without `endl` is delivered there, other threads' entries
