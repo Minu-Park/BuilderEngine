@@ -1685,6 +1685,51 @@ void preambleParameterOrderAndMapping() {
     CHECK(removeTempDir(dir));
 }
 
+void commentedLifecycleMarkers() {
+    const std::string commented =
+        "/* disabled lifecycle\n"
+        "@init\n"
+        "int oldValue = 3; // @interactive\n"
+        "@endinit\n"
+        "@release\n"
+        "@endrelease\n"
+        "*/\n"
+        "auto img = get().image();\n"
+        "if (img.isValid()) show(img);\n";
+    CHECK(parseParameters(commented).empty());
+    const auto generated = generateUnifiedSource(commented, parseParameters(commented));
+    CHECK(generated.text.find("#error") == std::string::npos);
+    CHECK(generated.text.find("#include <coroutine>") == std::string::npos);
+    CHECK(generated.text.find("@init") != std::string::npos);
+    CHECK(generated.text.find("@endrelease") != std::string::npos);
+    compileAndLoad("script-commented-lifecycle", {}, commented);
+
+    const std::string active =
+        "/* disabled lifecycle\n"
+        "@release\n"
+        "@endrelease\n"
+        "*/\n"
+        "const char* example = R\"marker(\n"
+        "@init\n"
+        "@endinit\n"
+        ")marker\";\n"
+        "const char* literal = \"/*\"; // ordinary string\n"
+        "@init\n"
+        "int counter = 0;\n"
+        "/*\n"
+        "@endinit\n"
+        "*/\n"
+        "@endinit\n"
+        "++counter; (void)example; (void)literal;\n"
+        "@release\n"
+        "(void)counter;\n"
+        "@endrelease\n";
+    const auto activeGenerated = generateUnifiedSource(active, parseParameters(active));
+    CHECK(activeGenerated.text.find("#error") == std::string::npos);
+    CHECK(activeGenerated.text.find("#include <coroutine>") != std::string::npos);
+    compileAndLoad("script-active-lifecycle-after-comment", {}, active);
+}
+
 void compilesForInteractiveFixes() {
     // A const declaration rejected by the parameter parser stays live code.
     compileAndLoad("script-const-interactive", {},
@@ -1958,6 +2003,10 @@ void buildScriptParameterIssuesWarn() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--commented-lifecycle") {
+        commentedLifecycleMarkers();
+        return g_failures == 0 ? 0 : 1;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "--goldens-only") {
         generatedSourceGoldens();
         catalogGoldens();
@@ -1983,6 +2032,7 @@ int main(int argc, char** argv) {
         preambleParameterOrderAndMapping();
         realCompiles();
         compilesForInteractiveFixes();
+        commentedLifecycleMarkers();
         buildScriptSucceeded();
         buildScriptPreservesLeadingConditionalIncludes();
         buildScriptFailedMapping();
