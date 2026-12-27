@@ -1,4 +1,5 @@
 #include "script/script_internal.hpp"
+#include "script/script_line_state.hpp"
 #include "script/wrapper_codegen.hpp"
 
 #include "builder/script/build.hpp"
@@ -38,6 +39,8 @@ std::string parseScriptLifecycleSections(
     using Phase = ScriptLifecycleSections::Phase;
     using namespace builder::script::detail;
     const std::vector<std::string> lines = splitKeepEmpty(scriptCode, '\n');
+    const std::vector<std::string_view> lineViews(lines.begin(), lines.end());
+    const auto states = scanLineStates(lineViews);
 
     const auto errorAt = [](const int lineNumber, const std::string& detail) {
         return "Script lifecycle marker error at line " + std::to_string(lineNumber) + ": " + detail;
@@ -52,7 +55,9 @@ std::string parseScriptLifecycleSections(
         const int lineNumber = index + 1;
         const std::string_view trimmed = trimScriptWhitespace(line);
 
-        if (trimmed == "@init") {
+        const bool codeStart = states[static_cast<std::size_t>(index)].start == LineState::Start::Code;
+
+        if (codeStart && trimmed == "@init") {
             if (sections.phase != Phase::ProcessBeforeInit) {
                 return errorAt(lineNumber, "@init must appear once before @release.");
             }
@@ -61,28 +66,28 @@ std::string parseScriptLifecycleSections(
             sections.phase = Phase::Init;
             continue;
         }
-        if (trimmed == "@endinit") {
+        if (codeStart && trimmed == "@endinit") {
             if (sections.phase != Phase::Init) {
                 return errorAt(lineNumber, "@endinit has no matching @init.");
             }
             sections.phase = Phase::ProcessAfterInit;
             continue;
         }
-        if (trimmed == "@release") {
+        if (codeStart && trimmed == "@release") {
             if (sections.phase != Phase::ProcessBeforeInit && sections.phase != Phase::ProcessAfterInit) {
                 return errorAt(lineNumber, "@release must appear at most once and outside @init.");
             }
             sections.phase = Phase::Release;
             continue;
         }
-        if (trimmed == "@endrelease") {
+        if (codeStart && trimmed == "@endrelease") {
             if (sections.phase != Phase::Release) {
                 return errorAt(lineNumber, "@endrelease has no matching @release.");
             }
             sections.phase = Phase::AfterRelease;
             continue;
         }
-        if (trimmed == "@process" || trimmed == "@endprocess") {
+        if (codeStart && (trimmed == "@process" || trimmed == "@endprocess")) {
             return errorAt(lineNumber, "@process is implicit; keep per-frame code outside lifecycle blocks.");
         }
 

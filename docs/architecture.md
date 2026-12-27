@@ -208,7 +208,9 @@ entry points) is written as headers in `src/engine/script/wrapper/`.
 time, so a generated script still needs no installed header.
 `wrapper_codegen.cpp` appends them in a fixed order and writes only the parts
 that depend on the script: user lines, parameters, `process_frame` and the
-lifecycle body. The test target `BuilderEngineWrapperHeaders` compiles the
+lifecycle body. Standalone lifecycle markers and interactive parameter declarations
+share lexical line-state handling: a marker inside a C++ block comment or raw
+string is ordinary source text, not a lifecycle separator. The test target `BuilderEngineWrapperHeaders` compiles the
 headers directly, so an error names the header line. To add a header, list it
 in `BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
 
