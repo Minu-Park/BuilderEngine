@@ -72,13 +72,14 @@ public:
     engine::Document* document(std::string_view id);
     const engine::Document* document(std::string_view id) const;
 
-    // Adds and selects `text` with a fresh identity; the save baseline is
-    // the text itself (not modified).
+    // Adds and selects `text` with a fresh identity after normalizing CRLF
+    // and lone CR to LF; the normalized text is the save baseline (not modified).
     DocumentState create(std::string text, std::string filePath = {});
     // Reads UTF-8 source (script::load) and creates a document only after a
     // successful read. Empty path: InvalidArgument; read failure: Unavailable.
     WorkspaceResult<DocumentState> importFile(const std::string& path);
-    // Replaces the whole text when it differs (host API / agent edit) as one
+    // Replaces the whole text when it differs after line-ending normalization
+    // (host API / agent edit) as one
     // native undo step covering the smallest changed range; checks
     // `revision` when given.
     WorkspaceResult<DocumentState> replaceText(std::string_view id, std::string_view text,

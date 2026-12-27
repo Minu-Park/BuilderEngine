@@ -79,6 +79,28 @@ bool setBuildDirty(Entry& entry, bool dirty) {
     return true;
 }
 
+// Match the editor's visible line breaks: CRLF is one, a lone CR is
+// another. Convert in one pass so even adjacent legacy line endings retain
+// their separate lines and the result is canonical on repeated replacement.
+void normalizeWorkspaceLineEndings(std::string& text) {
+    const auto first = text.find('\r');
+    if (first == std::string::npos) {
+        return;
+    }
+    std::size_t write = first;
+    for (std::size_t read = first; read < text.size(); ++read) {
+        if (text[read] == '\r') {
+            text[write++] = '\n';
+            if (read + 1 < text.size() && text[read + 1] == '\n') {
+                ++read;
+            }
+        } else {
+            text[write++] = text[read];
+        }
+    }
+    text.resize(write);
+}
+
 // True when `pos` does not split a UTF-8 sequence in `text`.
 bool isUtf8Boundary(std::string_view text, std::size_t pos) noexcept {
     return pos >= text.size()
@@ -210,6 +232,7 @@ const engine::Document* ScriptWorkspace::document(std::string_view id) const {
 }
 
 DocumentState ScriptWorkspace::create(std::string text, std::string filePath) {
+    normalizeWorkspaceLineEndings(text);
     Entry entry;
     entry.id = newUuidText();
     entry.documentId = documents_.createDocument(text);
@@ -252,6 +275,12 @@ WorkspaceResult<DocumentState> ScriptWorkspace::replaceText(std::string_view id,
     }
     Entry& entry = entries_[index];
     engine::Document* native = documents_.findDocument(entry.documentId);
+    std::string normalized;
+    if (text.find('\r') != std::string_view::npos) {
+        normalized = text;
+        normalizeWorkspaceLineEndings(normalized);
+        text = normalized;
+    }
     const std::string_view current = native->textView();
     if (current == text) {
         return describe(id);
