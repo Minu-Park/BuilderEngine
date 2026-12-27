@@ -406,6 +406,22 @@ already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
 
+Affine range geometry data contract (version 1): the separate public header
+`builder/script/range_geometry.hpp` defines `RuntimeRangeGeometryViewV1`
+(56 bytes), without widening `RuntimeRangeView` or `RuntimeFrameView`.
+It preserves the coordinate mode and native unit (including Unspecified),
+origin and two signed basis vectors using six binary64 values. For affine
+geometry the native point is `(xOffset,yOffset) + column*(xScale,yColumnStep)
++ row*(xRowStep,yScale)`; `nativeRangeGridXY` evaluates uniform or affine
+bases without unit conversion. PixelGrid and ExplicitXY do not supply a
+calibrated basis. This record relates to one range resource; its Z
+calibration and sample storage remain separate. This is a data-only
+foundation, not an invocation extension: no existing export, callback,
+script wrapper, or generated-library compatibility rule changes. A future
+negotiated input/output route is required before a script can round-trip
+affine geometry; legacy consumers must not receive it as a uniform grid or
+interpret an unknown unit as millimeters.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
