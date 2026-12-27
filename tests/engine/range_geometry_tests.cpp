@@ -1,0 +1,157 @@
+#include "builder/script/range_geometry_abi.hpp"
+
+// Include the very same fixed view definitions embedded by existing wrappers.
+namespace builder::script {
+#include "builder/script/runtime_views.inc"
+}
+
+using namespace builder::script;
+using Mode = RuntimeRangeGeometryModeV1;
+using Unit = RuntimeRangeGeometryUnitV1;
+
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeView) == 160U);
+static_assert(sizeof(void*) != 8U || offsetof(RuntimeRangeView, resourceId) == 136U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameView) == 280U);
+static_assert(static_cast<std::int32_t>(Mode::PixelGrid) == 0);
+static_assert(static_cast<std::int32_t>(Mode::UniformPhysical) == 1);
+static_assert(static_cast<std::int32_t>(Mode::ExplicitXY) == 2);
+static_assert(static_cast<std::int32_t>(Mode::AffinePhysical) == 3);
+static_assert(static_cast<std::int32_t>(Unit::Millimeter) == 0);
+static_assert(static_cast<std::int32_t>(Unit::Micrometer) == 1);
+static_assert(static_cast<std::int32_t>(Unit::Nanometer) == 2);
+static_assert(static_cast<std::int32_t>(Unit::Unspecified) == 3);
+
+constexpr RuntimeRangeGeometryViewV1 uniform{Mode::UniformPhysical, Unit::Millimeter,
+    0.25, -0.5, 10.0, 20.0, 0.0, 0.0};
+constexpr auto uniformPoint = nativeRangeGridXY(uniform, 3, 2);
+static_assert(uniformPoint && (*uniformPoint)[0] == 10.75 && (*uniformPoint)[1] == 19.0);
+
+// A rotated/reflected native grid with nonzero origin and both cross terms.
+constexpr RuntimeRangeGeometryViewV1 affine{Mode::AffinePhysical, Unit::Micrometer,
+    -2.0, 3.0, 1000.125, -50.25, 0.5, -0.75};
+constexpr auto affineOrigin = nativeRangeGridXY(affine, 0, 0);
+constexpr auto affinePoint = nativeRangeGridXY(affine, 3, 2);
+static_assert(affineOrigin && (*affineOrigin)[0] == 1000.125 && (*affineOrigin)[1] == -50.25);
+static_assert(affinePoint && (*affinePoint)[0] == 995.125 && (*affinePoint)[1] == -46.5);
+
+constexpr RuntimeRangeGeometryViewV1 unspecified{Mode::AffinePhysical, Unit::Unspecified,
+    0.0, 0.0, 1000000000000.125, -1000000000000.25, 0.125, -0.25};
+constexpr auto unspecifiedPoint = nativeRangeGridXY(unspecified, 2, 3);
+static_assert(unspecifiedPoint && (*unspecifiedPoint)[0] == 1000000000000.5
+    && (*unspecifiedPoint)[1] == -1000000000000.75);
+static_assert(unspecified.lengthUnit == Unit::Unspecified);
+static_assert(!nativeRangeGridXY(RuntimeRangeGeometryViewV1{}, 2, 3));
+constexpr RuntimeRangeGeometryViewV1 explicitXY{Mode::ExplicitXY, Unit::Nanometer};
+static_assert(!nativeRangeGridXY(explicitXY, 2, 3));
+
+// 90-degree rotation: neither diagonal measures the actual pitch.
+constexpr RuntimeRangeGeometryViewV1 rotated{Mode::AffinePhysical, Unit::Micrometer,
+    0.0, 0.0, 1.0e16, -1.0e16, -1.5, 0.25};
+constexpr auto basis = nativeRangeGridBasis(rotated);
+static_assert(basis && basis->column[0] == 0.0 && basis->column[1] == 0.25
+    && basis->row[0] == -1.5 && basis->row[1] == 0.0);
+constexpr auto relative = nativeRangeGridDisplacement(rotated, 2, 1);
+static_assert(relative && (*relative)[0] == -1.5 && (*relative)[1] == 0.5);
+static_assert(!nativeRangeGridBasis(explicitXY));
+static_assert(!nativeRangeGridDisplacement(RuntimeRangeGeometryViewV1{}, 2, 1));
+
+// Ordinary value copy retains all coefficients and the explicit native unit.
+constexpr auto copied = unspecified;
+static_assert(copied.xyCoordinateMode == unspecified.xyCoordinateMode
+    && copied.lengthUnit == unspecified.lengthUnit
+    && copied.xScale == unspecified.xScale && copied.yScale == unspecified.yScale
+    && copied.xOffset == unspecified.xOffset && copied.yOffset == unspecified.yOffset
+    && copied.xRowStep == unspecified.xRowStep && copied.yColumnStep == unspecified.yColumnStep);
+// Float32 point-cloud output is not a lossless copy of native affine geometry.
+constexpr auto adjacentPoint = nativeRangeGridXY(unspecified, 2, 4);
+static_assert(adjacentPoint && (*adjacentPoint)[0] != (*unspecifiedPoint)[0]);
+static_assert(static_cast<float>((*adjacentPoint)[0]) == static_cast<float>((*unspecifiedPoint)[0]));
+
+// Actual borrowed companion shape, separate from the unchanged range/frame views.
+constexpr char selectedRangeId[] = "range.calibrated";
+constexpr float selectedDepth[] = {1.0F, 2.0F, 3.0F, 4.0F};
+constexpr RuntimeRangeView selectedRange = [] {
+    RuntimeRangeView range;
+    range.width = range.height = 2;
+    range.zValues = selectedDepth;
+    range.resourceId = selectedRangeId;
+    // Only the new geometry-aware route carries the true native codes 3/3.
+    range.xyCoordinateMode = static_cast<std::int32_t>(unspecified.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(unspecified.lengthUnit);
+    range.xScale = unspecified.xScale;
+    range.yScale = unspecified.yScale;
+    range.xOffset = unspecified.xOffset;
+    range.yOffset = unspecified.yOffset;
+    range.zScale = 2.0;
+    range.zOffset = 0.5;
+    return range;
+}();
+constexpr RuntimeFrameView selectedFrame = [] {
+    RuntimeFrameView frame;
+    frame.range = selectedRange;
+    frame.presentMask = 2U;
+    return frame;
+}();
+constexpr RuntimeOriginalInputViewV1 originals{};
+constexpr RuntimeRangeGeometryResourceViewV1 resourceGeometry{
+    selectedRangeId, sizeof(selectedRangeId) - 1U, 0U, unspecified};
+constexpr RuntimeFrameGeometryInputViewV1 inputGeometry{&originals, &resourceGeometry};
+constexpr RuntimeFrameGeometryInputViewV1 noRange{&originals, nullptr};
+static_assert(inputGeometry.originals == &originals && inputGeometry.rangeGeometry == &resourceGeometry);
+static_assert(inputGeometry.rangeGeometry->resourceId == selectedRange.resourceId
+    && inputGeometry.rangeGeometry->resourceIdBytes == sizeof(selectedRangeId) - 1U
+    && inputGeometry.rangeGeometry->geometry.xRowStep == unspecified.xRowStep);
+static_assert(selectedRange.xyCoordinateMode == 3 && selectedRange.lengthUnit == 3);
+static_assert(selectedRange.xyCoordinateMode == static_cast<std::int32_t>(resourceGeometry.geometry.xyCoordinateMode)
+    && selectedRange.lengthUnit == static_cast<std::int32_t>(resourceGeometry.geometry.lengthUnit)
+    && selectedRange.xScale == resourceGeometry.geometry.xScale
+    && selectedRange.yScale == resourceGeometry.geometry.yScale
+    && selectedRange.xOffset == resourceGeometry.geometry.xOffset
+    && selectedRange.yOffset == resourceGeometry.geometry.yOffset);
+static_assert(selectedFrame.range.resourceId == resourceGeometry.resourceId
+    && selectedFrame.range.zValues == selectedDepth
+    && selectedFrame.range.zScale == 2.0 && selectedFrame.range.zOffset == 0.5);
+static_assert(noRange.originals == &originals && !noRange.rangeGeometry);
+constexpr RuntimeRangeGeometryViewV1 ownedGeometry = inputGeometry.rangeGeometry->geometry;
+static_assert(ownedGeometry.yColumnStep == unspecified.yColumnStep && ownedGeometry.lengthUnit == unspecified.lengthUnit);
+
+// A genuine legacy Range uses only its own existing native mode/unit domain.
+// It does not require a fabricated companion or a relabeled affine range.
+constexpr RuntimeRangeView legacyRange = [] {
+    RuntimeRangeView range;
+    range.width = range.height = 2;
+    range.zValues = selectedDepth;
+    range.resourceId = "range.uniform";
+    range.xyCoordinateMode = static_cast<std::int32_t>(uniform.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(uniform.lengthUnit);
+    range.xScale = uniform.xScale;
+    range.yScale = uniform.yScale;
+    range.xOffset = uniform.xOffset;
+    range.yOffset = uniform.yOffset;
+    return range;
+}();
+static_assert(legacyRange.xyCoordinateMode == 1 && legacyRange.lengthUnit == 0);
+static_assert(legacyRange.xScale == uniform.xScale && legacyRange.yScale == uniform.yScale);
+using ExpectedGeometryProcess = std::int32_t (*)(const unsigned char*, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*, const RuntimeImageResourceView*,
+    std::int32_t, const double*, std::int32_t, const RuntimeFrameGeometryInputViewV1*);
+using ExpectedGeometryOutput = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*,
+    const RuntimeRangeGeometryResourceViewV1*, std::uint64_t, void*);
+static_assert(std::is_same_v<RuntimeProcessFrameWithGeometryV1, ExpectedGeometryProcess>);
+static_assert(std::is_same_v<RuntimeFrameGeometryOutputCallbackV1, ExpectedGeometryOutput>);
+static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
+    void (*)(ExpectedGeometryOutput, void*)>);
+
+int main()
+{
+    const auto rotatedPitch = nativeRangeGridPitch(rotated);
+    const auto uniformPitch = nativeRangeGridPitch(uniform);
+    const auto skewPitch = nativeRangeGridPitch(affine);
+    if (!rotatedPitch || (*rotatedPitch)[0] != 0.25 || (*rotatedPitch)[1] != 1.5) return 1;
+    if (!uniformPitch || (*uniformPitch)[0] != 0.25 || (*uniformPitch)[1] != 0.5) return 2;
+    if (!skewPitch || std::abs((*skewPitch)[0] - std::sqrt(4.5625)) > 1e-12
+        || std::abs((*skewPitch)[1] - std::sqrt(9.25)) > 1e-12) return 3;
+    if (nativeRangeGridPitch(explicitXY) || nativeRangeGridPitch(RuntimeRangeGeometryViewV1{})) return 4;
+    return 0;
+}

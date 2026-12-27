@@ -406,6 +406,61 @@ already-built library only:
 `configurationId` always salts with the full build identity, so the
 generator rebuilds after any BuilderEngine change.
 
+Affine range geometry data contract (version 1): the separate public header
+`builder/script/range_geometry.hpp` defines `RuntimeRangeGeometryViewV1`
+(56 bytes), without widening `RuntimeRangeView` or `RuntimeFrameView`.
+It preserves the coordinate mode and native unit (including Unspecified),
+origin and two signed basis vectors using six binary64 values. For affine
+geometry the native point is `(xOffset,yOffset) + column*(xScale,yColumnStep)
++ row*(xRowStep,yScale)`; `nativeRangeGridXY` evaluates uniform or affine
+bases without unit conversion. `nativeRangeGridBasis` exposes the two
+signed vectors, `nativeRangeGridPitch` returns their Euclidean lengths,
+and `nativeRangeGridDisplacement` evaluates a relative displacement
+without subtracting large absolute coordinates. PixelGrid and ExplicitXY
+do not supply a calibrated basis. The geometry record is a value copy
+(no referenced samples); copying it preserves the native unit and all
+coefficients. This record relates to one range resource; its Z
+calibration and sample storage remain separate. The existing Float32
+point-cloud output cannot represent all binary64 native coordinates and
+must not be treated as an exact substitute for this record. This is a data-only
+foundation, not an invocation extension: no existing export, callback,
+script wrapper, or generated-library compatibility rule changes. A future
+negotiated input/output route is required before a script can round-trip
+affine geometry; legacy consumers must not receive it as a uniform grid or
+interpret an unknown unit as millimeters.
+
+The companion signature declarations in `range_geometry_abi.hpp` describe
+that future route, **not implemented exports**. The input companion retains
+`RuntimeOriginalInputViewV1` and an optional `RuntimeRangeGeometryResourceViewV1`
+for the existing selected Range; the resource ID bytes identify exactly that
+Range, excluding a terminator. The proposed `process_frame_with_geometry_v1`
+keeps the existing positional input arguments and accepts this companion
+instead of the final original-input argument. The proposed
+`set_script_frame_geometry_output_callback_v1` accepts a callback with the
+same destination, frame and lease as the existing single output event and
+an optional companion for its Range. The companion is not another event
+or storage allocation, and does not add original-source output. The borrowed
+identity and views last only for the invocation/output callback; the geometry
+is a value record. Actual export implementation, wrapper consumption, output
+round-trip and host mapping require coordinated source integration and an exact
+SDK rebuild. No mixed-version activation or script execution support is
+asserted by these declarations.
+
+The geometry-aware route retains the selected `RuntimeRangeView`'s exact
+native `xyCoordinateMode` and `lengthUnit`, including code 3 for AffinePhysical
+and Unspecified respectively. The matching companion has the same selected
+resource ID, mode, unit, scales and offsets; it supplies the additional
+cross terms without changing Z calibration or its unit. A Range carrying
+either new code requires a matching geometry companion and a consumer of
+the new route. The existing `process_frame`, `process_frame_with_sources_v1`
+and frame output callback continue to carry only legacy mode/unit codes
+0..2. Future integration must not fall back by relabeling affine data as a
+uniform grid or unspecified units as millimeters. In particular, the future
+wrapper's `dx()`, `dy()` and `toPointCloud()` must not interpret affine
+mode without the matching geometry companion, and must not convert
+Unspecified as though it were mm. These are requirements for the future
+route, not a claim that the existing wrapper or dispatcher implements them.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
