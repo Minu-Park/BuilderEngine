@@ -28,7 +28,7 @@ inline bool isWordByte(unsigned char c) {
 // works line by line and knows no raw strings, so a `/*` inside one would
 // comment out everything after it.
 struct LineState {
-    enum class Start { Code, BlockComment, RawString };
+    enum class Start { Code, BlockComment, RawString, LineComment };
     Start start = Start::Code;
     // Byte column of the `//` that opens a line comment in code, or npos.
     std::size_t lineComment = std::string_view::npos;
@@ -44,8 +44,16 @@ inline std::vector<LineState> scanLineStates(const std::vector<std::string_view>
     LineState::Start current = LineState::Start::Code;
     std::string rawEnd;  // `)delimiter"` of the open raw string
     for (std::size_t index = 0; index < lines.size(); ++index) {
-        const std::string_view line = lines[index];
+        std::string_view line = lines[index];
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
         states[index].start = current;
+        // A physical backslash-newline splice occurs before comment
+        // recognition. Its next row is still part of the line comment.
+        const bool continued = !line.empty() && line.back() == '\\';
+        if (current == LineState::Start::LineComment) {
+            current = continued ? LineState::Start::LineComment : LineState::Start::Code;
+            continue;
+        }
         std::size_t i = 0;
         while (i < line.size()) {
             if (current != LineState::Start::Code) {
@@ -62,6 +70,7 @@ inline std::vector<LineState> scanLineStates(const std::vector<std::string_view>
             const char c = line[i];
             if (c == '/' && line.substr(i, 2) == "//") {
                 states[index].lineComment = i;
+                if (continued) current = LineState::Start::LineComment;
                 break;
             }
             if (c == '/' && line.substr(i, 2) == "/*") {

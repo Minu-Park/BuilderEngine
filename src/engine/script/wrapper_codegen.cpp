@@ -16,6 +16,7 @@ struct ScriptSourceLine {
     int lineNumber = 0;
     std::string text;
     int generatedPrefixLength = 0;
+    bool startsInCode = true;
 };
 
 struct ScriptLifecycleSections {
@@ -93,14 +94,14 @@ std::string parseScriptLifecycleSections(
 
         switch (sections.phase) {
         case Phase::Init:
-            sections.init.push_back({lineNumber, std::move(line)});
+            sections.init.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::Release:
-            sections.release.push_back({lineNumber, std::move(line)});
+            sections.release.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::ProcessBeforeInit:
         case Phase::ProcessAfterInit:
-            sections.process.push_back({lineNumber, std::move(line)});
+            sections.process.push_back({lineNumber, std::move(line), 0, codeStart});
             break;
         case Phase::AfterRelease:
             if (!trimmed.empty()) {
@@ -127,7 +128,7 @@ std::string escapedCppStringLiteral(std::string_view value) {
     return escaped;
 }
 
-bool matchesIncludeDirective(std::string_view line) {
+std::optional<std::size_t> includeDirectiveEnd(std::string_view line) {
     using namespace builder::script::detail;
     std::size_t pos = 0;
     std::size_t len = 0;
@@ -135,7 +136,7 @@ bool matchesIncludeDirective(std::string_view line) {
         pos += len;
     }
     if (pos >= line.size() || line[pos] != '#') {
-        return false;
+        return std::nullopt;
     }
     ++pos;
     while (isRegexWhitespaceAt(line, pos, &len)) {
@@ -143,24 +144,30 @@ bool matchesIncludeDirective(std::string_view line) {
     }
     const std::string_view keyword = "include";
     if (line.substr(pos, keyword.size()) != keyword) {
-        return false;
+        return std::nullopt;
     }
     pos += keyword.size();
     while (isRegexWhitespaceAt(line, pos, &len)) {
         pos += len;
     }
     if (pos >= line.size()) {
-        return false;
+        return std::nullopt;
     }
     if (line[pos] == '<') {
         const std::size_t close = line.find('>', pos + 1);
-        return close != std::string_view::npos && close > pos + 1;
+        if (close != std::string_view::npos && close > pos + 1) return close + 1;
+        return std::nullopt;
     }
     if (line[pos] == '"') {
         const std::size_t close = line.find('"', pos + 1);
-        return close != std::string_view::npos && close > pos + 1;
+        if (close != std::string_view::npos && close > pos + 1) return close + 1;
+        return std::nullopt;
     }
-    return false;
+    return std::nullopt;
+}
+
+bool matchesIncludeDirective(std::string_view line) {
+    return includeDirectiveEnd(line).has_value();
 }
 
 // Only recognize an include prologue, not general preprocessor input.
@@ -327,6 +334,10 @@ GeneratedSource generateUnifiedSource(
         bool leading = true;
         for (std::size_t i = 0; i < lines.size(); ++i) {
             auto& line = lines[i];
+            if (!line.startsInCode) {
+                leading = false;
+                continue;
+            }
             leading = leading && line.lineNumber == static_cast<int>(i) + 1;
             if (leading && opensConditional(directiveName(line.text))) {
                 if (const auto end = guardedIncludeEnd(lines, i)) {
@@ -341,7 +352,8 @@ GeneratedSource generateUnifiedSource(
                 }
                 leading = false;
             }
-            const bool include = matchesIncludeDirective(line.text);
+            const auto includeEnd = includeDirectiveEnd(line.text);
+            const bool include = includeEnd.has_value();
             if (leading) {
                 const auto trimmed = trimScriptWhitespace(line.text);
                 leading = (prologueTrivia(trimmed)
@@ -349,10 +361,26 @@ GeneratedSource generateUnifiedSource(
                     && (trimmed.empty() || trimmed.back() != '\\');
             }
             if (include) {
-                hoistedIncludes.push_back({line});
-                const std::string generatedPrefix = "// [hoisted] ";
-                line.text.insert(0, generatedPrefix);
-                line.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
+                const auto suffix = trimScriptWhitespace(std::string_view(line.text).substr(*includeEnd));
+                const bool continuesComment = i + 1 < lines.size()
+                    && lines[i + 1].lineNumber == line.lineNumber + 1
+                    && !lines[i + 1].startsInCode
+                    && (suffix.substr(0, 2) == "/*" || suffix.substr(0, 2) == "//");
+                if (continuesComment) {
+                    // A lone opening comment (or a spliced line comment)
+                    // cannot move independently of its following source rows.
+                    // Hoist the complete literal header, not its comment.
+                    hoistedIncludes.push_back({line});
+                    hoistedIncludes.back().line.text.resize(*includeEnd);
+                    // Preserve the comment opener, line splice and columns in
+                    // the body; only the relocated directive becomes spaces.
+                    line.text.replace(0, *includeEnd, *includeEnd, ' ');
+                } else {
+                    hoistedIncludes.push_back({line});
+                    const std::string generatedPrefix = "// [hoisted] ";
+                    line.text.insert(0, generatedPrefix);
+                    line.generatedPrefixLength += static_cast<int>(generatedPrefix.size());
+                }
             }
         }
     };
@@ -436,11 +464,16 @@ GeneratedSource generateUnifiedSource(
             // supplied parameter with sourceLine == -1) stays live code.
             bool isInteractiveParameter = false;
             for (const Parameter& parameter : parameters) {
-                if (parameter.sourceLine == sourceLine.lineNumber - 1) {
+                if (sourceLine.startsInCode && parameter.sourceLine == sourceLine.lineNumber - 1) {
                     isInteractiveParameter = true;
                     break;
                 }
             }
+            // Added indentation on a raw-string continuation changes its
+            // actual value. Both comment and literal continuations retain
+            // their source columns and are emitted as written.
+            const std::string_view lineIndent = sourceLine.startsInCode
+                ? std::string_view(indent) : std::string_view{};
             const std::string emittedPrefix = isInteractiveParameter
                 ? "// [interactive parameter] "
                 : "";
@@ -449,21 +482,15 @@ GeneratedSource generateUnifiedSource(
                 engine::SourceMapEntry& entry = result.sourceMap[static_cast<std::size_t>(sourceLine.lineNumber - 1)];
                 if (!entry.isValid()) {
                     entry.wrapperLine = countNewlines(source);
-                    entry.wrapperColumnOffset = static_cast<int>(indent.size())
+                    entry.wrapperColumnOffset = static_cast<int>(lineIndent.size())
                         + static_cast<int>(emittedPrefix.size())
                         + sourceLine.generatedPrefixLength;
                 }
             }
-            if (isInteractiveParameter) {
-                source += indent;
-                source += emittedPrefix;
-                source += sourceLine.text;
-                source += "\n";
-            } else {
-                source += indent;
-                source += sourceLine.text;
-                source += "\n";
-            }
+            source += lineIndent;
+            source += emittedPrefix;
+            source += sourceLine.text;
+            source += "\n";
         }
     };
 
