@@ -511,6 +511,12 @@ void generatedSymbolGoldens() {
     CHECK(isGeneratedSymbol("DynamicFilterAbi"));
     CHECK(isGeneratedSymbol("DynamicFilterAbi::RuntimeRangeView"));
     CHECK(isGeneratedSymbol("RuntimeFrameView"));
+    CHECK(isGeneratedSymbol("RuntimeOriginalInputViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeOriginalAttributeViewV1"));
+    CHECK(isGeneratedSymbol("process_frame_with_sources_v1"));
+    CHECK(!isGeneratedSymbol("getOriginalComponents"));
+    CHECK(!isGeneratedSymbol("OriginalComponent"));
+    CHECK(!isGeneratedSymbol("OriginalAttribute"));
     CHECK(!isGeneratedSymbol("Range"));
     for (const std::string& line : splitLines(golden("generated-symbols.txt"))) {
         const std::vector<std::string> parts = splitTabs(line);
@@ -1951,7 +1957,15 @@ void buildScriptParameterIssuesWarn() {
     }
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--goldens-only") {
+        generatedSourceGoldens();
+        catalogGoldens();
+        generatedSymbolGoldens();
+        buildLogGoldens();
+        analysisBuilderMatchesGenerator();
+        return g_failures == 0 ? 0 : 1;
+    }
     try {
         numbersIgnoreCLocale();
         generatedSourceGoldens();

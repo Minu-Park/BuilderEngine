@@ -428,6 +428,14 @@ static_assert(offsetof(RuntimeImageResourceView, significantBits)
     == offsetof(RuntimeImageResourceView, registration) + sizeof(std::int32_t));
 // An image list is an array, so the size is part of the layout: it must stay that of 1.0.0.
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeImageResourceView) == 80U);
+static_assert(std::is_standard_layout_v<RuntimeOriginalPartViewV1>);
+static_assert(std::is_standard_layout_v<RuntimeOriginalAttributeViewV1>);
+static_assert(std::is_standard_layout_v<RuntimeOriginalComponentViewV1>);
+static_assert(std::is_standard_layout_v<RuntimeOriginalInputViewV1>);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalPartViewV1) == 16U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalAttributeViewV1) == 56U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalComponentViewV1) == 56U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeOriginalInputViewV1) == 16U);
 static_assert(offsetof(RuntimeFrameView, range) == sizeof(RuntimeFrameView::Image));
 static_assert(offsetof(RuntimeFrameView, pointCloud) == offsetof(RuntimeFrameView, range) + sizeof(RuntimeRangeView));
 static_assert(offsetof(RuntimeFrameView, presentMask) == offsetof(RuntimeFrameView, pointCloud) + sizeof(RuntimePointCloudView));
@@ -565,6 +573,15 @@ public:
         bool* failed = nullptr,
         ProcessFailureCode* failureCode = nullptr);
 
+    /** Optional original-component input; absent legacy export still uses process_frame unchanged.
+     * All descriptors and part bytes are borrowed for the invocation only. */
+    bool processWithSources(
+        const RuntimeInput& input,
+        const RuntimeOriginalInputViewV1& originals,
+        const RuntimeProcessCallbacks& callbacks,
+        bool* failed = nullptr,
+        ProcessFailureCode* failureCode = nullptr);
+
 private:
     /** Status returned by generated entry points on success; other values report failure. */
     static constexpr std::int32_t kStatusOk = 0;
@@ -576,6 +593,13 @@ private:
         const RuntimePointCloudView* pointCloudView,
         const RuntimeImageResourceView* images, std::int32_t imageCount,
         const double* params, std::int32_t paramCount);
+    using ProcessWithSourcesFunc = std::int32_t (*) (
+        const unsigned char* imgData, std::int32_t width, std::int32_t height,
+        std::int32_t channels, std::int32_t step,
+        std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
+        const RuntimeRangeView* rangeView, const RuntimePointCloudView* pointCloudView,
+        const RuntimeImageResourceView* images, std::int32_t imageCount,
+        const double* params, std::int32_t paramCount, const RuntimeOriginalInputViewV1* originals);
     using VersionFunc = const char* (*)();
     using BuildIdentityFunc = const char* (*)();
     using InitializeScriptFunc = std::int32_t (*)();
@@ -606,6 +630,7 @@ private:
 
     std::shared_ptr<detail::LibraryLoader> _loader;
     ProcessFrameFunc _func = nullptr;
+    ProcessWithSourcesFunc _funcWithSources = nullptr;
     VersionFunc _versionFunc = nullptr;
     BuildIdentityFunc _buildIdentityFunc = nullptr;
     InitializeScriptFunc _initializeFunc = nullptr;

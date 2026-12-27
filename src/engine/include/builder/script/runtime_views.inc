@@ -69,6 +69,47 @@ struct RuntimeImageResourceView
     std::int32_t significantBits = 0;
 };
 
+/** Versioned optional read-only original source input. No existing view layout changes. */
+struct RuntimeOriginalPartViewV1
+{
+    const unsigned char* data = nullptr;
+    std::uint64_t byteCount = 0U;
+};
+
+/** Generic capture attributes supplied by the source engine; no calibration model is defined here. */
+enum class RuntimeOriginalAttributeTypeV1 : std::uint8_t { Real = 0U, Integer = 1U, Boolean = 2U, Text = 3U };
+
+struct RuntimeOriginalAttributeViewV1
+{
+    const char* name = nullptr;
+    const char* unit = nullptr;
+    const char* text = nullptr;
+    std::int64_t integer = 0;
+    double real = 0.0;
+    std::uint32_t nameBytes = 0U;
+    std::uint32_t unitBytes = 0U;
+    std::uint32_t textBytes = 0U;
+    RuntimeOriginalAttributeTypeV1 type = RuntimeOriginalAttributeTypeV1::Real;
+};
+
+struct RuntimeOriginalComponentViewV1
+{
+    const char* id = nullptr;
+    // Opaque descriptor owned and encoded by the source engine (not an ABI-native struct).
+    const unsigned char* layoutRecord = nullptr;
+    std::uint64_t layoutRecordBytes = 0U;
+    const RuntimeOriginalPartViewV1* parts = nullptr;
+    std::uint32_t partCount = 0U;
+    const RuntimeOriginalAttributeViewV1* attributes = nullptr;
+    std::uint32_t attributeCount = 0U;
+};
+
+struct RuntimeOriginalInputViewV1
+{
+    const RuntimeOriginalComponentViewV1* components = nullptr;
+    std::uint32_t componentCount = 0U;
+};
+
 /** @brief Fixed-width C ABI view for one atomic frame callback. */
 struct RuntimeFrameView
 {

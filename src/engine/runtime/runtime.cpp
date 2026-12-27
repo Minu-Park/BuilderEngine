@@ -104,6 +104,27 @@ constexpr std::int32_t kMaxFrameImages = 1024;
     return bits >= 0 && bits <= 32;
 }
 
+[[nodiscard]] bool validOriginalInputView(const RuntimeOriginalInputViewV1& originals) noexcept
+{
+    if (originals.componentCount != 0U && !originals.components) return false;
+    for (std::uint32_t index = 0U; index < originals.componentCount; ++index) {
+        const auto& component = originals.components[index];
+        if (!component.id || !*component.id || !component.layoutRecord || !component.layoutRecordBytes
+            || !component.parts || !component.partCount) return false;
+        if (component.attributeCount && !component.attributes) return false;
+        for (std::uint32_t i = 0U; i < component.attributeCount; ++i) {
+            const auto& attr = component.attributes[i];
+            if (!attr.name || !attr.nameBytes || (attr.unitBytes && !attr.unit)
+                || (attr.textBytes && !attr.text)) return false;
+        }
+        for (std::uint32_t partIndex = 0U; partIndex < component.partCount; ++partIndex) {
+            const auto& part = component.parts[partIndex];
+            if (!part.data || !part.byteCount) return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] bool validInputView(const RuntimeInput& input) noexcept
 {
     if (input.images.size() > static_cast<std::size_t>(kMaxFrameImages)) return false;
@@ -671,6 +692,8 @@ bool Runtime::loadLibrary(
     std::lock_guard<std::mutex> lock(_mutex);
     _loader = std::move(loader);
     _func = reinterpret_cast<ProcessFrameFunc>(processFunc);
+    _funcWithSources = processSymbol == kProcessSymbolName
+        ? reinterpret_cast<ProcessWithSourcesFunc>(_loader->resolve(kProcessWithSourcesSymbolName)) : nullptr;
     _versionFunc = reinterpret_cast<VersionFunc>(versionFunc);
     _buildIdentityFunc = reinterpret_cast<BuildIdentityFunc>(buildIdentityFunc);
     _initializeFunc = reinterpret_cast<InitializeScriptFunc>(initializeFunc);
@@ -774,6 +797,16 @@ bool Runtime::process(
     bool* failed,
     ProcessFailureCode* failureCode)
 {
+    return processWithSources(input, {}, callbacks, failed, failureCode);
+}
+
+bool Runtime::processWithSources(
+    const RuntimeInput& input,
+    const RuntimeOriginalInputViewV1& originals,
+    const RuntimeProcessCallbacks& callbacks,
+    bool* failed,
+    ProcessFailureCode* failureCode)
+{
     if (failed) *failed = false;
     if (failureCode) *failureCode = ProcessFailureCode::None;
     const auto markFailed = [failed, failureCode](ProcessFailureCode code = ProcessFailureCode::None) {
@@ -783,6 +816,7 @@ bool Runtime::process(
     std::unique_lock<std::mutex> executionLock(_executionMutex);
 
     ProcessFrameFunc activeFunc = nullptr;
+    ProcessWithSourcesFunc activeFuncWithSources = nullptr;
     std::shared_ptr<detail::LibraryLoader> activeLoader;
     void (*imageRelease)(std::uint64_t) = nullptr;
     std::array<double, 16> inlineValues{};
@@ -793,6 +827,7 @@ bool Runtime::process(
     {
         std::lock_guard<std::mutex> lock(_mutex);
         activeFunc = _func;
+        activeFuncWithSources = _funcWithSources;
         if (!_lifecycleInitialized || _lifecycleFailed) {
             markFailed();
             return false;
@@ -814,7 +849,7 @@ bool Runtime::process(
         markFailed();
         return false;
     }
-    if (!validInputView(input)) {
+    if (!validInputView(input) || (activeFuncWithSources && !validOriginalInputView(originals))) {
         markFailed();
         if (logCallback) {
             logCallback("Invalid script input view.", true);
@@ -828,8 +863,8 @@ bool Runtime::process(
         RuntimeProcessCallbacks callbackCopy = callbacks;
         ActiveOutputScope outputScope(*this, callbackCopy, activeLoader, imageRelease);
         callingNative = true;
-        const std::int32_t status = activeFunc(
-            input.imageData,
+        const auto invoke = [&](auto&& entry, auto&&... extension) {
+            return entry(input.imageData,
             input.width,
             input.height,
             input.channels,
@@ -841,7 +876,10 @@ bool Runtime::process(
             &input.pointCloud,
             input.images.empty() ? nullptr : input.images.data(), static_cast<std::int32_t>(input.images.size()),
             valuePtr,
-            static_cast<std::int32_t>(valueCount));
+            static_cast<std::int32_t>(valueCount), extension...);
+        };
+        const std::int32_t status = activeFuncWithSources
+            ? invoke(activeFuncWithSources, &originals) : invoke(activeFunc);
         callingNative = false;
         // A failed or rejected invocation publishes nothing. If both happen,
         // the explicit native failure takes precedence.
@@ -885,6 +923,7 @@ void Runtime::releaseCurrentLibrary()
     detachCallbacksLocked();
     _loader.reset();
     _func = nullptr;
+    _funcWithSources = nullptr;
     _versionFunc = nullptr;
     _buildIdentityFunc = nullptr;
     _initializeFunc = nullptr;

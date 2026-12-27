@@ -129,16 +129,94 @@ static int _sourceFormat = 0;
 static DynamicFilterRangeView _rangeView;
 static DynamicFilterPointCloudView _pointCloudView;
 static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;
+// Thread-local invocation state, never set outside the existing RAII invocation boundary.
+static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
+
+/** Read-only source-engine capture metadata for the current invocation. */
+class OriginalAttribute {
+public:
+    OriginalAttribute() = default;
+    [[nodiscard]] bool isValid() const noexcept { return _view && _dynamicFilterBorrowValid(_epoch); }
+    [[nodiscard]] std::string_view name() const noexcept { return isValid() ? std::string_view(_view->name, _view->nameBytes) : std::string_view{}; }
+    [[nodiscard]] std::string_view unit() const noexcept { return isValid() && _view->unitBytes ? std::string_view(_view->unit, _view->unitBytes) : std::string_view{}; }
+    [[nodiscard]] std::optional<OriginalAttributeType> type() const noexcept { return isValid() ? std::optional<OriginalAttributeType>(_view->type) : std::nullopt; }
+    [[nodiscard]] std::optional<double> real() const noexcept { return type() == OriginalAttributeType::Real ? std::optional<double>(_view->real) : std::nullopt; }
+    [[nodiscard]] std::optional<std::int64_t> integer() const noexcept { return type() == OriginalAttributeType::Integer ? std::optional<std::int64_t>(_view->integer) : std::nullopt; }
+    [[nodiscard]] std::optional<bool> boolean() const noexcept { return type() == OriginalAttributeType::Boolean ? std::optional<bool>(_view->integer != 0) : std::nullopt; }
+    [[nodiscard]] std::optional<std::string_view> text() const noexcept {
+        if (type() != OriginalAttributeType::Text) return std::nullopt;
+        return _view->textBytes ? std::string_view(_view->text, _view->textBytes) : std::string_view{};
+    }
+private:
+    friend class OriginalComponent;
+    OriginalAttribute(const DynamicFilterOriginalAttributeView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalAttributeView* _view = nullptr;
+    std::uint64_t _epoch = 0U;
+};
+
+class OriginalComponent {
+public:
+    OriginalComponent() = default;
+    [[nodiscard]] bool isValid() const noexcept { return _view && _dynamicFilterBorrowValid(_epoch); }
+    [[nodiscard]] const char* id() const noexcept { return isValid() ? _view->id : ""; }
+    [[nodiscard]] const unsigned char* layoutData() const noexcept { return isValid() ? _view->layoutRecord : nullptr; }
+    [[nodiscard]] std::uint64_t layoutBytes() const noexcept { return isValid() ? _view->layoutRecordBytes : 0U; }
+    [[nodiscard]] std::uint32_t partCount() const noexcept { return isValid() ? _view->partCount : 0U; }
+    [[nodiscard]] const unsigned char* partData(std::uint32_t index) const noexcept {
+        return index < partCount() ? _view->parts[index].data : nullptr;
+    }
+    [[nodiscard]] std::uint64_t partBytes(std::uint32_t index) const noexcept {
+        return index < partCount() ? _view->parts[index].byteCount : 0U;
+    }
+    [[nodiscard]] std::uint32_t attributeCount() const noexcept { return isValid() ? _view->attributeCount : 0U; }
+    [[nodiscard]] OriginalAttribute attribute(std::uint32_t index) const noexcept {
+        return index < attributeCount() ? OriginalAttribute(&_view->attributes[index], _epoch) : OriginalAttribute{};
+    }
+    [[nodiscard]] OriginalAttribute attribute(std::string_view name) const noexcept {
+        for (std::uint32_t index = 0U; index < attributeCount(); ++index) {
+            auto value = attribute(index);
+            if (value.name() == name) return value;
+        }
+        return {};
+    }
+private:
+    friend class OriginalComponents;
+    OriginalComponent(const DynamicFilterOriginalComponentView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalComponentView* _view = nullptr;
+    std::uint64_t _epoch = 0U;
+};
+
+class OriginalComponents {
+public:
+    [[nodiscard]] std::uint32_t size() const noexcept {
+        return _view && _dynamicFilterBorrowValid(_epoch) ? _view->componentCount : 0U;
+    }
+    [[nodiscard]] OriginalComponent operator[](std::uint32_t index) const noexcept {
+        return index < size() ? OriginalComponent(&_view->components[index], _epoch) : OriginalComponent{};
+    }
+private:
+    friend OriginalComponents getOriginalComponents() noexcept;
+    OriginalComponents(const DynamicFilterOriginalInputView* view, std::uint64_t epoch) : _view(view), _epoch(epoch) {}
+    const DynamicFilterOriginalInputView* _view;
+    std::uint64_t _epoch;
+};
+
+/** Borrowed original byte views, valid only in the current invocation. */
+inline OriginalComponents getOriginalComponents() noexcept {
+    return OriginalComponents(_inputOriginals, _dynamicFilterThreadActiveEpoch);
+}
 class DynamicFilterInvocationScope {
 public:
     DynamicFilterInvocationScope(const unsigned char* imgData,std::int32_t width,std::int32_t height,std::int32_t channels,std::int32_t step,
                                  std::int32_t pixelFormat,std::int32_t bitsPerPixel,std::int32_t sourceFormat,
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
-                                 const DynamicFilterImageResourceView* images,std::int32_t imageCount) {
+                                 const DynamicFilterImageResourceView* images,std::int32_t imageCount,
+                                 const DynamicFilterOriginalInputView* originals = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         _inputImages = images;
         _inputImageCount = imageCount;
+        _inputOriginals = originals;
         _imgData = imgData;
         _width = width;
         _height = height;
@@ -155,6 +233,7 @@ public:
         _dynamicFilterThreadActiveEpoch = 0;
         _inputImages = nullptr;
         _inputImageCount = 0;
+        _inputOriginals = nullptr;
         _imgData = nullptr;
         _width = 0;
         _height = 0;
