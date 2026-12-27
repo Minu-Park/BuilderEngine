@@ -85,6 +85,17 @@ target_include_directories(BuilderEngineRangeGeometryTests PRIVATE ${PROJECT_SOU
 target_compile_features(BuilderEngineRangeGeometryTests PRIVATE cxx_std_17)
 builder_engine_add_test(BuilderEngineRangeGeometryTests)
 
+# The actual wrapper fragments use C++20; keep the public ABI/numeric test
+# translation unit C++17. Both run in the one registered data-contract test.
+add_library(BuilderEngineRangeGeometryWrapperTests OBJECT engine/range_geometry_wrapper_tests.cpp)
+target_include_directories(BuilderEngineRangeGeometryWrapperTests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/engine/include ${PROJECT_SOURCE_DIR}/src/engine)
+target_compile_features(BuilderEngineRangeGeometryWrapperTests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(BuilderEngineRangeGeometryWrapperTests PRIVATE /utf-8)
+endif()
+target_sources(BuilderEngineRangeGeometryTests PRIVATE $<TARGET_OBJECTS:BuilderEngineRangeGeometryWrapperTests>)
+
 add_executable(BuilderEngineRuntimeTests engine/runtime_tests.cpp)
 target_link_libraries(BuilderEngineRuntimeTests PRIVATE BuilderEngine::Engine BuilderEngine::Runtime Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_definitions(BuilderEngineRuntimeTests PRIVATE

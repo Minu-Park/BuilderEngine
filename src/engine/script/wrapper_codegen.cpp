@@ -433,6 +433,8 @@ GeneratedSource generateUnifiedSource(
     // The host's own view definitions, under a name no script or include uses.
     source += "namespace DynamicFilterAbi {\n";
     source += wrapper::runtime_views;
+    source += wrapper::range_geometry;
+    source += '\n';
     source += "} // namespace DynamicFilterAbi\n\n";
     appendHeader(source, wrapper::frame_views);
     appendHeader(source, wrapper::checkpoint);

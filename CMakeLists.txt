@@ -91,6 +91,7 @@ set(BUILDER_ENGINE_WRAPPER_HEADERS
     src/engine/script/wrapper/std_headers.hpp
     src/engine/script/wrapper/log_callback.hpp
     src/engine/include/builder/script/runtime_views.inc
+    src/engine/include/builder/script/range_geometry.inc
     src/engine/script/wrapper/frame_views.hpp
     src/engine/script/wrapper/checkpoint.hpp
     src/engine/script/wrapper/log_stream.hpp
