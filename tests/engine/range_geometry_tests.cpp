@@ -1,7 +1,7 @@
-#include "builder/script/range_geometry.hpp"
+#include "builder/script/range_geometry_abi.hpp"
 
 // Include the very same fixed view definitions embedded by existing wrappers.
-namespace legacy {
+namespace builder::script {
 #include "builder/script/runtime_views.inc"
 }
 
@@ -9,9 +9,9 @@ using namespace builder::script;
 using Mode = RuntimeRangeGeometryModeV1;
 using Unit = RuntimeRangeGeometryUnitV1;
 
-static_assert(sizeof(void*) != 8U || sizeof(legacy::RuntimeRangeView) == 160U);
-static_assert(sizeof(void*) != 8U || offsetof(legacy::RuntimeRangeView, resourceId) == 136U);
-static_assert(sizeof(void*) != 8U || sizeof(legacy::RuntimeFrameView) == 280U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeView) == 160U);
+static_assert(sizeof(void*) != 8U || offsetof(RuntimeRangeView, resourceId) == 136U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameView) == 280U);
 static_assert(static_cast<std::int32_t>(Mode::PixelGrid) == 0);
 static_assert(static_cast<std::int32_t>(Mode::UniformPhysical) == 1);
 static_assert(static_cast<std::int32_t>(Mode::ExplicitXY) == 2);
@@ -66,6 +66,54 @@ static_assert(copied.xyCoordinateMode == unspecified.xyCoordinateMode
 constexpr auto adjacentPoint = nativeRangeGridXY(unspecified, 2, 4);
 static_assert(adjacentPoint && (*adjacentPoint)[0] != (*unspecifiedPoint)[0]);
 static_assert(static_cast<float>((*adjacentPoint)[0]) == static_cast<float>((*unspecifiedPoint)[0]));
+
+// Actual borrowed companion shape, separate from the unchanged range/frame views.
+constexpr char selectedRangeId[] = "range.calibrated";
+constexpr float selectedDepth[] = {1.0F, 2.0F, 3.0F, 4.0F};
+constexpr RuntimeRangeView selectedRange = [] {
+    RuntimeRangeView range;
+    range.width = range.height = 2;
+    range.zValues = selectedDepth;
+    range.resourceId = selectedRangeId;
+    // This is the new companion route's selected view, not a legacy call.
+    range.xyCoordinateMode = static_cast<std::int32_t>(affine.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(affine.lengthUnit);
+    range.xScale = affine.xScale;
+    range.yScale = affine.yScale;
+    range.xOffset = affine.xOffset;
+    range.yOffset = affine.yOffset;
+    return range;
+}();
+constexpr RuntimeFrameView selectedFrame = [] {
+    RuntimeFrameView frame;
+    frame.range = selectedRange;
+    frame.presentMask = 2U;
+    return frame;
+}();
+constexpr RuntimeOriginalInputViewV1 originals{};
+constexpr RuntimeRangeGeometryResourceViewV1 resourceGeometry{
+    selectedRangeId, sizeof(selectedRangeId) - 1U, 0U, affine};
+constexpr RuntimeFrameGeometryInputViewV1 inputGeometry{&originals, &resourceGeometry};
+constexpr RuntimeFrameGeometryInputViewV1 noRange{&originals, nullptr};
+static_assert(inputGeometry.originals == &originals && inputGeometry.rangeGeometry == &resourceGeometry);
+static_assert(inputGeometry.rangeGeometry->resourceId == selectedRange.resourceId
+    && inputGeometry.rangeGeometry->resourceIdBytes == sizeof(selectedRangeId) - 1U
+    && inputGeometry.rangeGeometry->geometry.xRowStep == affine.xRowStep);
+static_assert(selectedFrame.range.resourceId == resourceGeometry.resourceId
+    && selectedFrame.range.zValues == selectedDepth);
+static_assert(noRange.originals == &originals && !noRange.rangeGeometry);
+constexpr RuntimeRangeGeometryViewV1 ownedGeometry = inputGeometry.rangeGeometry->geometry;
+static_assert(ownedGeometry.yColumnStep == affine.yColumnStep && ownedGeometry.lengthUnit == affine.lengthUnit);
+using ExpectedGeometryProcess = std::int32_t (*)(const unsigned char*, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*, const RuntimeImageResourceView*,
+    std::int32_t, const double*, std::int32_t, const RuntimeFrameGeometryInputViewV1*);
+using ExpectedGeometryOutput = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*,
+    const RuntimeRangeGeometryResourceViewV1*, std::uint64_t, void*);
+static_assert(std::is_same_v<RuntimeProcessFrameWithGeometryV1, ExpectedGeometryProcess>);
+static_assert(std::is_same_v<RuntimeFrameGeometryOutputCallbackV1, ExpectedGeometryOutput>);
+static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
+    void (*)(ExpectedGeometryOutput, void*)>);
 
 int main()
 {

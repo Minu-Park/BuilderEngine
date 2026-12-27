@@ -429,6 +429,23 @@ negotiated input/output route is required before a script can round-trip
 affine geometry; legacy consumers must not receive it as a uniform grid or
 interpret an unknown unit as millimeters.
 
+The companion signature declarations in `range_geometry_abi.hpp` describe
+that future route, **not implemented exports**. The input companion retains
+`RuntimeOriginalInputViewV1` and an optional `RuntimeRangeGeometryResourceViewV1`
+for the existing selected Range; the resource ID bytes identify exactly that
+Range, excluding a terminator. The proposed `process_frame_with_geometry_v1`
+keeps the existing positional input arguments and accepts this companion
+instead of the final original-input argument. The proposed
+`set_script_frame_geometry_output_callback_v1` accepts a callback with the
+same destination, frame and lease as the existing single output event and
+an optional companion for its Range. The companion is not another event
+or storage allocation, and does not add original-source output. The borrowed
+identity and views last only for the invocation/output callback; the geometry
+is a value record. Actual export implementation, wrapper consumption, output
+round-trip and host mapping require coordinated source integration and an exact
+SDK rebuild. No mixed-version activation or script execution support is
+asserted by these declarations.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
