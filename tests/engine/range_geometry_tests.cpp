@@ -2,6 +2,9 @@
 #include "builder/script/range_geometry_data.hpp"
 #include "builder/script/runtime.hpp"
 
+#include <type_traits>
+#include <utility>
+
 using namespace builder::script;
 using Mode = RuntimeRangeGeometryModeV1;
 using Unit = RuntimeRangeGeometryUnitV1;
@@ -146,6 +149,18 @@ static_assert(std::is_same_v<RuntimeFrameGeometryOutputCallbackV1, ExpectedGeome
 static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
     void (*)(ExpectedGeometryOutput, void*)>);
 
+// Borrowed projection is available from live lvalue owners only. The
+// compile-time checks do not construct or dereference any temporary view.
+template <typename T, typename = void>
+struct CanViewRuntimeRangeGeometry : std::false_type {};
+template <typename T>
+struct CanViewRuntimeRangeGeometry<T, std::void_t<decltype(viewRuntimeRangeGeometry(std::declval<T>()))>>
+    : std::true_type {};
+static_assert(CanViewRuntimeRangeGeometry<RuntimeRange&>::value);
+static_assert(CanViewRuntimeRangeGeometry<const RuntimeRange&>::value);
+static_assert(!CanViewRuntimeRangeGeometry<RuntimeRange&&>::value);
+static_assert(!CanViewRuntimeRangeGeometry<const RuntimeRange&&>::value);
+
 int rangeGeometryWrapperValueTests();
 
 // Ordinary owned values only: no Runtime instance, callback, or script execution.
@@ -203,7 +218,8 @@ int ownedRangeGeometryValueTests()
         const RuntimeRangeGeometryResourceViewV1 companion{
             selectedId.data(), static_cast<std::uint32_t>(selectedId.size()), 0U, unspecified};
         if (!retainRuntimeRangeGeometry(range, selected, companion)
-            || !range.geometry || &*range.geometry == &companion.geometry) return 2;
+            || !range.geometry || range.geometry->xRowStep != unspecified.xRowStep
+            || range.geometry->yColumnStep != unspecified.yColumnStep) return 2;
     } // No borrowed selected ID or companion is retained in the owned value.
     if (!range.isValid() || !range.geometry || range.zValues.data() != samples
         || !range.xValues.empty() || !range.yValues.empty()) return 2;
@@ -287,6 +303,72 @@ int ownedRangeGeometryValueTests()
     return 0;
 }
 
+// Two ordinary calibrated Range selections and a subsequent calibration
+// revision remain separate values. No borrowed identities are fabricated.
+int selectedRangeGeometryValueTests()
+{
+    auto makeRange = [](const std::string& id, const RuntimeRangeGeometryViewV1& geometry) {
+        RuntimeRange result;
+        result.resourceId = id;
+        result.width = result.height = 2;
+        result.zValues.owned = {1.0F, 2.0F, 3.0F, 4.0F};
+        result.lengthUnit = static_cast<RuntimeLengthUnit>(geometry.lengthUnit);
+        result.xyCoordinateMode = static_cast<std::int32_t>(geometry.xyCoordinateMode);
+        result.xScale = geometry.xScale;
+        result.yScale = geometry.yScale;
+        result.xOffset = geometry.xOffset;
+        result.yOffset = geometry.yOffset;
+        result.geometry = geometry;
+        return result;
+    };
+    auto makeView = [](const RuntimeRange& range) {
+        RuntimeRangeView view;
+        view.resourceId = range.resourceId.c_str();
+        view.width = range.width;
+        view.height = range.height;
+        view.zValues = range.zValues.data();
+        view.lengthUnit = static_cast<std::int32_t>(range.lengthUnit);
+        view.xyCoordinateMode = range.xyCoordinateMode;
+        view.xScale = range.xScale; view.yScale = range.yScale;
+        view.xOffset = range.xOffset; view.yOffset = range.yOffset;
+        return view;
+    };
+    auto first = makeRange("range.depth", affine);
+    auto second = makeRange("range.depth.detail", affine);
+    const auto firstView = makeView(first);
+    const auto secondView = makeView(second);
+    const auto firstGeometry = viewRuntimeRangeGeometry(first);
+    const auto secondGeometry = viewRuntimeRangeGeometry(second);
+    if (!firstGeometry || !secondGeometry || !first.isValid() || !second.isValid()) return 1;
+    if (!retainRuntimeRangeGeometry(first, firstView, *firstGeometry)
+        || !retainRuntimeRangeGeometry(second, secondView, *secondGeometry)) return 2;
+    const auto firstXY = nativeRangeGridXY(*first.geometry, 1, 1);
+    const auto secondXY = nativeRangeGridXY(*second.geometry, 1, 1);
+    if (!firstXY || !secondXY || *firstXY != *secondXY) return 3;
+    // The other ordinary selection has a different actual identity but the
+    // same calibration; it does not replace this selected Range's record.
+    if (retainRuntimeRangeGeometry(first, firstView, *secondGeometry)
+        || !first.geometry || nativeRangeGridXY(*first.geometry, 1, 1) != firstXY) return 4;
+    const auto sameLength = makeRange("range.other", affine);
+    const auto sameLengthGeometry = viewRuntimeRangeGeometry(sameLength);
+    if (!sameLengthGeometry || !sameLength.isValid()
+        || retainRuntimeRangeGeometry(first, firstView, *sameLengthGeometry)
+        || !first.geometry || nativeRangeGridXY(*first.geometry, 1, 1) != firstXY) return 4;
+    auto nextCalibration = affine;
+    nextCalibration.xOffset += 1.0;
+    auto revised = makeRange(first.resourceId, nextCalibration);
+    const auto revisedView = makeView(revised);
+    const auto revisedGeometry = viewRuntimeRangeGeometry(revised);
+    if (!revisedGeometry || !revised.isValid()
+        || !retainRuntimeRangeGeometry(revised, revisedView, *revisedGeometry)) return 5;
+    // The matching resource has a different valid calibration revision; the
+    // older owned value does not adopt it while its own native tuple is held.
+    if (retainRuntimeRangeGeometry(first, firstView, *revisedGeometry)
+        || !first.geometry || nativeRangeGridXY(*first.geometry, 1, 1) != firstXY
+        || !revised.geometry || nativeRangeGridXY(*revised.geometry, 1, 1) == firstXY) return 6;
+    return 0;
+}
+
 int main()
 {
     const auto rotatedPitch = nativeRangeGridPitch(rotated);
@@ -300,5 +382,7 @@ int main()
     const int wrapperResult = rangeGeometryWrapperValueTests();
     if (wrapperResult != 0) return 4 + wrapperResult;
     const int ownedResult = ownedRangeGeometryValueTests();
-    return ownedResult == 0 ? 0 : 14 + ownedResult;
+    if (ownedResult != 0) return 14 + ownedResult;
+    const int selectedResult = selectedRangeGeometryValueTests();
+    return selectedResult == 0 ? 0 : 24 + selectedResult;
 }

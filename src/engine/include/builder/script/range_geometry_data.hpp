@@ -47,7 +47,8 @@ template <typename Range>
  * @brief Form a temporary companion from an existing owned Range value.
  * @note The geometry is copied by value; the ID is borrowed from that same
  *       Range and remains usable only while its string remains alive and
- *       unchanged. Legacy values without geometry return no companion. No
+ *       unchanged. Ownership through a temporary is not supported. Legacy
+ *       values without geometry return no companion. No
  *       entry point, callback or runtime support is added by this data helper.
  */
 [[nodiscard]] inline std::optional<RuntimeRangeGeometryResourceViewV1>
@@ -60,5 +61,12 @@ viewRuntimeRangeGeometry(const RuntimeRange& owned) noexcept
         owned.resourceId.data(), static_cast<std::uint32_t>(owned.resourceId.size()), 0U,
         *owned.geometry};
 }
+
+// A borrowed identity cannot outlive a temporary owner. This also rejects
+// const temporaries; ordinary lvalue owners retain the documented lifetime.
+std::optional<RuntimeRangeGeometryResourceViewV1>
+viewRuntimeRangeGeometry(RuntimeRange&&) = delete;
+std::optional<RuntimeRangeGeometryResourceViewV1>
+viewRuntimeRangeGeometry(const RuntimeRange&&) = delete;
 
 } // namespace builder::script
