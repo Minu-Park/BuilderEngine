@@ -151,6 +151,21 @@ FocusScope {
         completionPopup.visible = false
     }
 
+    // Keep an open popup on the word at the caret while the language client
+    // answers (or without one). Rows of an earlier word must never stay
+    // committable: no word or no matching row hides the popup.
+    function followTypedWord(prefix) {
+        if (!completionPopup.visible)
+            return
+        var pattern = languageCompletionsActive ? bridge.completionFilterPrefix(prefix) : prefix
+        if (pattern.length === 0) {
+            hideCompletionPopup()
+            return
+        }
+        applyCompletionFilter(pattern)
+        showCompletionPopup()
+    }
+
     function cursorRootRect() {
         var cr = edit.cursorRectangle
         return {
@@ -231,11 +246,13 @@ FocusScope {
     function handleCompletionReady(result) {
         if (!edit.activeFocus || !result || result.status !== 0)
             return
-        var items = result.items || []
-        if (items.length === 0)
-            return
         if (!bridge.completionStillApplies(result.offset, edit.cursorPosition))
             return
+        var items = result.items || []
+        if (items.length === 0) {
+            hideCompletionPopup()
+            return
+        }
         var candidates = []
         for (var i = 0; i < items.length; ++i) {
             candidates.push({
@@ -599,17 +616,13 @@ FocusScope {
             showCatalogCompletions(trigger.prefix)
             break
         case "RequestLanguage":
-            if (bridge.languageReady())
-                requestLanguageCompletion(trigger.prefix, trigger.inParentheses)
-            break
         case "RequestImmediate":
-            currentCompletionPrefix = trigger.prefix
-            if (completionCandidates.length > 0)
-                applyCompletionFilter(trigger.prefix)
+            followTypedWord(trigger.prefix)
             if (bridge.languageReady())
                 requestLanguageCompletion(trigger.prefix, trigger.inParentheses)
             break
         case "RequestArguments":
+            hideCompletionPopup()
             if (bridge.languageReady())
                 requestLanguageCompletion("", true)
             break
