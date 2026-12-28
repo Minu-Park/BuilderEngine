@@ -1,4 +1,5 @@
 #include "builder/script/range_geometry_abi.hpp"
+#include "builder/script/range_geometry_data.hpp"
 #include "builder/script/runtime.hpp"
 
 using namespace builder::script;
@@ -162,7 +163,7 @@ int ownedRangeGeometryValueTests()
     legacy.yOffset = uniform.yOffset;
     const RuntimeRange legacyCopy = legacy;
     if (!legacyCopy.isValid() || legacyCopy.geometry || legacyCopy.lengthUnit != RuntimeLengthUnit::Millimeter
-        || legacyCopy.zValues[3] != 4.0F) return 1;
+        || legacyCopy.zValues[3] != 4.0F || viewRuntimeRangeGeometry(legacyCopy)) return 1;
 
     // A geometry-aware owned output value retains the same borrowed sample owner,
     // without manufacturing X/Y planes or changing its native Z unit/calibration.
@@ -186,7 +187,24 @@ int ownedRangeGeometryValueTests()
     range.yOffset = unspecified.yOffset;
     range.zScale = 2.0;
     range.zOffset = 0.5;
-    range.geometry = unspecified;
+    {
+        const std::string selectedId = range.resourceId;
+        RuntimeRangeView selected;
+        selected.resourceId = selectedId.c_str();
+        selected.xyCoordinateMode = range.xyCoordinateMode;
+        selected.lengthUnit = static_cast<std::int32_t>(range.lengthUnit);
+        selected.xScale = range.xScale;
+        selected.yScale = range.yScale;
+        selected.xOffset = range.xOffset;
+        selected.yOffset = range.yOffset;
+        selected.zScale = range.zScale;
+        selected.zOffset = range.zOffset;
+        selected.zValues = samples;
+        const RuntimeRangeGeometryResourceViewV1 companion{
+            selectedId.data(), static_cast<std::uint32_t>(selectedId.size()), 0U, unspecified};
+        if (!retainRuntimeRangeGeometry(range, selected, companion)
+            || !range.geometry || &*range.geometry == &companion.geometry) return 2;
+    } // No borrowed selected ID or companion is retained in the owned value.
     if (!range.isValid() || !range.geometry || range.zValues.data() != samples
         || !range.xValues.empty() || !range.yValues.empty()) return 2;
 
@@ -210,7 +228,13 @@ int ownedRangeGeometryValueTests()
         || retained.xScale != retained.geometry->xScale || retained.yScale != retained.geometry->yScale
         || retained.xOffset != retained.geometry->xOffset || retained.yOffset != retained.geometry->yOffset
         || !retained.xValues.empty() || !retained.yValues.empty()) return 3;
-    const auto nativeXY = nativeRangeGridXY(*retained.geometry, 1, 1);
+    const auto projected = viewRuntimeRangeGeometry(retained);
+    if (!projected || projected->resourceId != retained.resourceId.data()
+        || projected->resourceIdBytes != retained.resourceId.size()
+        || std::string_view(projected->resourceId, projected->resourceIdBytes) != retained.resourceId
+        || projected->geometry.xRowStep != unspecified.xRowStep
+        || projected->geometry.yColumnStep != unspecified.yColumnStep) return 4;
+    const auto nativeXY = nativeRangeGridXY(projected->geometry, 1, 1);
     if (!nativeXY || (*nativeXY)[0] != 1000000000000.25 || (*nativeXY)[1] != -1000000000000.5
         || retained.geometry->xyCoordinateMode != Mode::AffinePhysical
         || retained.geometry->lengthUnit != Unit::Unspecified
@@ -219,6 +243,47 @@ int ownedRangeGeometryValueTests()
     frame.range.reset();
     output.frame.range.reset();
     if (!lifetime.expired()) return 5;
+
+    // A second ordinary selected Range has its own UTF-8 identity, explicit
+    // sample coordinates and native unit. Retaining geometry does not replace
+    // these separately owned sample arrays or the preceding affine value.
+    RuntimeRange explicitRange;
+    explicitRange.resourceId = "range-\xC2\xB5";
+    explicitRange.width = explicitRange.height = 2;
+    explicitRange.zValues.owned = {1.0F, 2.0F, 3.0F, 4.0F};
+    explicitRange.xValues.owned = {0.0F, 0.25F, 0.125F, 0.375F};
+    explicitRange.yValues.owned = {0.0F, 0.125F, 0.5F, 0.625F};
+    explicitRange.lengthUnit = RuntimeLengthUnit::Nanometer;
+    explicitRange.xyCoordinateMode = static_cast<int>(explicitXY.xyCoordinateMode);
+    explicitRange.xScale = explicitXY.xScale;
+    explicitRange.yScale = explicitXY.yScale;
+    explicitRange.xOffset = explicitXY.xOffset;
+    explicitRange.yOffset = explicitXY.yOffset;
+    RuntimeRangeView explicitView;
+    explicitView.resourceId = explicitRange.resourceId.c_str();
+    explicitView.xyCoordinateMode = explicitRange.xyCoordinateMode;
+    explicitView.lengthUnit = static_cast<std::int32_t>(explicitRange.lengthUnit);
+    explicitView.xScale = explicitRange.xScale;
+    explicitView.yScale = explicitRange.yScale;
+    explicitView.xOffset = explicitRange.xOffset;
+    explicitView.yOffset = explicitRange.yOffset;
+    explicitView.width = explicitRange.width;
+    explicitView.height = explicitRange.height;
+    explicitView.zValues = explicitRange.zValues.data();
+    explicitView.xValues = explicitRange.xValues.data();
+    explicitView.yValues = explicitRange.yValues.data();
+    const RuntimeRangeGeometryResourceViewV1 explicitCompanion{
+        explicitRange.resourceId.data(), static_cast<std::uint32_t>(explicitRange.resourceId.size()), 0U, explicitXY};
+    if (!explicitRange.isValid() || !retainRuntimeRangeGeometry(explicitRange, explicitView, explicitCompanion)
+        || explicitRange.xValues.data() != explicitView.xValues
+        || explicitRange.yValues.data() != explicitView.yValues
+        || explicitRange.zValues.data() != explicitView.zValues) return 6;
+    const auto explicitProjection = viewRuntimeRangeGeometry(explicitRange);
+    if (!explicitProjection || explicitProjection->resourceId != explicitRange.resourceId.data()
+        || explicitProjection->resourceIdBytes != explicitRange.resourceId.size()
+        || explicitProjection->geometry.xyCoordinateMode != Mode::ExplicitXY
+        || explicitProjection->geometry.lengthUnit != Unit::Nanometer
+        || explicitRange.xValues[3] != 0.375F || explicitRange.yValues[3] != 0.625F) return 6;
     return 0;
 }
 
