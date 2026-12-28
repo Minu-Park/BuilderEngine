@@ -10,15 +10,22 @@
 namespace builder::script {
 namespace detail {
 
-/** The owned and borrowed Range values describe the same native XY tuple. */
+/** The owned and borrowed Range values describe the same usable native geometry. */
 template <typename Range>
-[[nodiscard]] inline bool matchesNativeRangeGeometryTuple(
+[[nodiscard]] inline bool matchesNativeRangeGeometry(
     const Range& range, const RuntimeRangeGeometryViewV1& geometry) noexcept
 {
-    return range.xyCoordinateMode == static_cast<std::int32_t>(geometry.xyCoordinateMode)
-        && static_cast<std::int32_t>(range.lengthUnit) == static_cast<std::int32_t>(geometry.lengthUnit)
-        && range.xScale == geometry.xScale && range.yScale == geometry.yScale
-        && range.xOffset == geometry.xOffset && range.yOffset == geometry.yOffset;
+    if constexpr (std::is_pointer_v<decltype(range.xValues)>) {
+        return runtimeRangeGeometryMatchesSelectedRange(
+            geometry, range.xyCoordinateMode, range.lengthUnit,
+            range.xScale, range.yScale, range.xOffset, range.yOffset,
+            range.xValues != nullptr, range.yValues != nullptr);
+    } else {
+        return runtimeRangeGeometryMatchesSelectedRange(
+            geometry, range.xyCoordinateMode, static_cast<std::int32_t>(range.lengthUnit),
+            range.xScale, range.yScale, range.xOffset, range.yOffset,
+            !range.xValues.empty(), !range.yValues.empty());
+    }
 }
 
 } // namespace detail
@@ -37,8 +44,8 @@ template <typename Range>
     if (owned.resourceId.empty() || !view.resourceId || owned.resourceId != view.resourceId
         || !companion.resourceId || companion.resourceIdBytes != owned.resourceId.size()
         || std::string_view(companion.resourceId, companion.resourceIdBytes) != owned.resourceId
-        || !detail::matchesNativeRangeGeometryTuple(view, companion.geometry)
-        || !detail::matchesNativeRangeGeometryTuple(owned, companion.geometry)) return false;
+        || !detail::matchesNativeRangeGeometry(view, companion.geometry)
+        || !detail::matchesNativeRangeGeometry(owned, companion.geometry)) return false;
     owned.geometry = companion.geometry;
     return true;
 }
@@ -48,15 +55,14 @@ template <typename Range>
  * @note The geometry is copied by value; the ID is borrowed from that same
  *       Range and remains usable only while its string remains alive and
  *       unchanged. Ownership through a temporary is not supported. Legacy
- *       values without geometry return no companion. No
- *       entry point, callback or runtime support is added by this data helper.
+ *       values without geometry return no companion.
  */
 [[nodiscard]] inline std::optional<RuntimeRangeGeometryResourceViewV1>
 viewRuntimeRangeGeometry(const RuntimeRange& owned) noexcept
 {
     if (!owned.geometry || owned.resourceId.empty()
         || owned.resourceId.size() > (std::numeric_limits<std::uint32_t>::max)()
-        || !detail::matchesNativeRangeGeometryTuple(owned, *owned.geometry)) return std::nullopt;
+        || !detail::matchesNativeRangeGeometry(owned, *owned.geometry)) return std::nullopt;
     return RuntimeRangeGeometryResourceViewV1{
         owned.resourceId.data(), static_cast<std::uint32_t>(owned.resourceId.size()), 0U,
         *owned.geometry};

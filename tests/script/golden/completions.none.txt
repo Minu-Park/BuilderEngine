@@ -11,6 +11,7 @@ create()	→ Image	Method
 data()	→ const unsigned char*	Method
 dx()	→ std::optional<double>	Method
 dy()	→ std::optional<double>	Method
+geometry()	→ std::optional<geometry record>	Method
 get()	→ Frame	Function
 getOriginalComponents()	→ OriginalComponents	Function
 height()	→ int	Method
@@ -30,12 +31,14 @@ mutablePointCloud()	→ PointCloud&	Method
 mutableRange()	→ Range&	Method
 mutableRgb()	→ unsigned char*	Method
 nativeUnit()	→ LengthUnit	Method
+nativeXYDisplacement()	→ std::optional<std::array<double, 2>>	Method
 partBytes()	→ std::uint64_t	Method
 partCount()	→ std::uint32_t	Method
 partData()	→ const unsigned char*	Method
 pixelFormat()	→ ImagePixelFormat	Method
 pixelFormatValue()	→ int	Method
 pointCloud()	→ PointCloud	Method
+preciseNativeXY()	→ std::optional<std::array<double, 2>>	Method
 range()	→ Range	Method
 sampleAt()	→ double	Method
 sampleIsValid()	→ bool	Method
@@ -70,6 +73,7 @@ LengthUnit	Range length unit	Enum
 LengthUnit::Mm	Range length unit	EnumConstant
 LengthUnit::Nm	Range length unit	EnumConstant
 LengthUnit::Um	Range length unit	EnumConstant
+LengthUnit::Unspecified	Range length unit	EnumConstant
 OriginalAttributeType	Original capture attribute type	Enum
 Frame	Composite frame wrapper	Class
 Image	Built-in wrapper	Class

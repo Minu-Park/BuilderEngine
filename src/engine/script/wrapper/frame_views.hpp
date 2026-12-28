@@ -5,6 +5,9 @@ using DynamicFilterOriginalAttributeView = DynamicFilterAbi::RuntimeOriginalAttr
 using OriginalAttributeType = DynamicFilterAbi::RuntimeOriginalAttributeTypeV1;
 using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
 using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
+using DynamicFilterRangeGeometryResourceView = DynamicFilterAbi::RuntimeRangeGeometryResourceViewV1;
+using DynamicFilterFrameMetadataInputView = DynamicFilterAbi::RuntimeFrameMetadataInputViewV1;
+using DynamicFilterFrameMetadataOutputView = DynamicFilterAbi::RuntimeFrameMetadataOutputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
 using DynamicFilterOutputDestinationView = DynamicFilterAbi::RuntimeOutputDestinationView;
 static DynamicFilterOutputDestinationView _dynamicFilterAnonymousDestination() { return DynamicFilterOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U}; }
@@ -12,3 +15,6 @@ static DynamicFilterOutputDestinationView _dynamicFilterNamedDestination(std::ui
 using DynamicFilterFrameOutputCallback = void (*)(const DynamicFilterOutputDestinationView*, const DynamicFilterFrameView*, std::uint64_t, void*);
 static DynamicFilterFrameOutputCallback _dynamicFilterFrameOutputCallback = nullptr;
 static void* _dynamicFilterFrameOutputUserData = nullptr;
+using DynamicFilterFrameMetadataOutputCallback = void (*)(const DynamicFilterOutputDestinationView*, const DynamicFilterFrameView*, const DynamicFilterFrameMetadataOutputView*, std::uint64_t, void*);
+static DynamicFilterFrameMetadataOutputCallback _dynamicFilterFrameMetadataOutputCallback = nullptr;
+static void* _dynamicFilterFrameMetadataOutputUserData = nullptr;

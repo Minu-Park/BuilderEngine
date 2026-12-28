@@ -72,15 +72,19 @@ generated source).
   source-map lines, including generic original capture attributes, without changing the existing `process_frame` signature
   or its typed view layouts. Refresh the generated text and relocate the
   compiler log fixture's user-script lines to the corresponding source lines.
-- Affine Range value geometry: the generated wrapper embeds the same
-  `builder/script/range_geometry.inc` data and native basis operations as the
-  public header. The optional internal Range geometry value is retained by
-  copy, clone and snapshot; this does not implement new invocation or output
-  exports. The pure selected-range association retains the view's own native
-  metadata and requires the companion to describe the same geometry. The
-  wrapper text moves user-script physical lines by 181 and hoisted includes
-  by one; the diagnostic input fixtures follow those line
-  numbers without changing their expected mapped output.
+- Affine Range geometry and metadata route: the generated wrapper embeds the
+  same `builder/script/range_geometry.inc`, `range_geometry_abi.inc` and
+  `frame_metadata.inc` data and native basis operations as the public headers.
+  The optional Range geometry value is retained by copy, clone and snapshot,
+  attached to the selected Range from the invocation companion, and published
+  with the exact output Range ID. The generated library exports
+  `process_frame_with_metadata_v1` and
+  `set_script_frame_metadata_output_callback_v1`; the existing
+  `process_frame_with_sources_v1` and `process_frame` keep their signatures and
+  forward to the metadata implementation. The wrapper text moves user-script
+  physical lines by 165 from the previous recorded text; hoisted include lines
+  are unchanged. The diagnostic input fixtures follow those line numbers
+  without changing their expected mapped output.
 - Significant bits of images: `Image::significantBits()` /
   `setSignificantBits()`, the field of the image resource view that carries
   them, and the `script_images_carry_significant_bits` export. They add lines

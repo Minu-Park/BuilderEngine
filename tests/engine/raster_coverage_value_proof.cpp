@@ -25,7 +25,7 @@ static_assert(sizeof(void*) != 8U || sizeof(RuntimeImageResourceView) == 80U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeView) == 160U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameView) == 280U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeGeometryResourceViewV1) == 72U);
-static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameGeometryInputViewV1) == 16U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameMetadataInputViewV1) == 24U);
 
 int rasterCoverageValueTests()
 {

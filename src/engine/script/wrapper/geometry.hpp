@@ -1,32 +1,12 @@
 namespace {
 enum class LengthUnit { Mm = 0, Um = 1, Nm = 2, Unspecified = 3 };
 using RangeGeometryValue = DynamicFilterAbi::RuntimeRangeGeometryViewV1;
-// The pure value model attaches only the native calibration of this selected Range.
+// The shared public usability rule decides whether the companion belongs to this selected Range.
 static bool _dynamicFilterMatchesRangeGeometryValue(const DynamicFilterRangeView& view, const RangeGeometryValue& geometry) {
-    using Mode = DynamicFilterAbi::RuntimeRangeGeometryModeV1;
-    using Unit = DynamicFilterAbi::RuntimeRangeGeometryUnitV1;
-    if (view.xyCoordinateMode != static_cast<int>(geometry.xyCoordinateMode) || view.lengthUnit != static_cast<int>(geometry.lengthUnit)
-        || view.xScale != geometry.xScale || view.yScale != geometry.yScale
-        || view.xOffset != geometry.xOffset || view.yOffset != geometry.yOffset) return false;
-    if (geometry.lengthUnit != Unit::Millimeter && geometry.lengthUnit != Unit::Micrometer
-        && geometry.lengthUnit != Unit::Nanometer && geometry.lengthUnit != Unit::Unspecified) return false;
-    for (const double coefficient : {geometry.xScale, geometry.yScale, geometry.xOffset, geometry.yOffset, geometry.xRowStep, geometry.yColumnStep})
-        if (!std::isfinite(coefficient)) return false;
-    const bool hasX = view.xValues != nullptr, hasY = view.yValues != nullptr;
-    if (hasX != hasY) return false;
-    if (geometry.xyCoordinateMode == Mode::AffinePhysical) {
-        const double determinant = geometry.xScale * geometry.yScale - geometry.xRowStep * geometry.yColumnStep;
-        return !hasX && std::isfinite(determinant) && determinant != 0.0;
-    }
-    if (geometry.xRowStep != 0.0 || geometry.yColumnStep != 0.0) return false;
-    switch (geometry.xyCoordinateMode) {
-    case Mode::PixelGrid: return !hasX && geometry.xScale == 1.0 && geometry.yScale == 1.0 && geometry.xOffset == 0.0 && geometry.yOffset == 0.0;
-    case Mode::UniformPhysical: return !hasX && std::abs(geometry.xScale) >= (std::numeric_limits<double>::min)()
-        && std::abs(geometry.yScale) >= (std::numeric_limits<double>::min)();
-    case Mode::ExplicitXY: return hasX;
-    case Mode::AffinePhysical: break;
-    }
-    return false;
+    return DynamicFilterAbi::runtimeRangeGeometryMatchesSelectedRange(
+        geometry, view.xyCoordinateMode, view.lengthUnit,
+        view.xScale, view.yScale, view.xOffset, view.yOffset,
+        view.xValues != nullptr, view.yValues != nullptr);
 }
 static double lengthUnitToMillimeters(LengthUnit unit) { return unit == LengthUnit::Nm ? 1e-6 : (unit == LengthUnit::Um ? 1e-3 : 1.0); }
 struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); const double calibrated = static_cast<double>(value) * scale + offset; return static_cast<float>(unit == LengthUnit::Unspecified || target == LengthUnit::Unspecified ? calibrated : calibrated * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
@@ -248,12 +228,16 @@ public:
     static Range _dynamicFilterFromRangeView(const DynamicFilterRangeView* view, std::uint64_t epoch) {
         return _dynamicFilterFromRangeGeometryValue(view, epoch, std::nullopt);
     }
-    // Data-only helper. The supplied geometry belongs to this selected Range and uses its unit.
-    // No existing invocation supplies the optional geometry yet.
+    // The supplied geometry belongs to this selected Range and uses its native unit.
     static Range _dynamicFilterFromRangeGeometryValue(const DynamicFilterRangeView* view, std::uint64_t epoch,
                                                        const std::optional<RangeGeometryValue>& geometry) {
         if (!view || !view->zValues || view->width <= 0 || view->height <= 0) return Range{};
-        if (geometry && !_dynamicFilterMatchesRangeGeometryValue(*view, *geometry)) return Range{};
+        if (geometry) {
+            if (!_dynamicFilterMatchesRangeGeometryValue(*view, *geometry)) return Range{};
+        } else if (view->xyCoordinateMode == static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryModeV1::AffinePhysical)
+                   || view->lengthUnit == static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryUnitV1::Unspecified)) {
+            return Range{};
+        }
         const bool borrowed = epoch != 0;
         const auto unit = static_cast<LengthUnit>(view->lengthUnit);
         Range result;
@@ -643,7 +627,7 @@ inline PointCloud Range::toPointCloud() const {
     const auto count = _dynamicFilterCheckedSampleCount(_width, _height);
     if (count > std::numeric_limits<std::size_t>::max() / 3U) throw std::runtime_error("Range toPointCloud storage size overflow");
     // Existing derived PointCloud is Float32. Unknown source units stay native.
-    const auto outUnit = _geometry && _unit == LengthUnit::Unspecified ? LengthUnit::Unspecified : LengthUnit::Mm;
+    const auto outUnit = _unit == LengthUnit::Unspecified ? LengthUnit::Unspecified : LengthUnit::Mm;
     const double unitToMm = lengthUnitToMillimeters(_unit);
     const auto pointAt = [&](const int x, const int y, float& physicalX, float& physicalY, float& physicalZ) {
         if (!sampleIsValid(x, y)) return false;

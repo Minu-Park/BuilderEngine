@@ -5,8 +5,9 @@ public:
     struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
     Frame()=default;
     Frame(const unsigned char* data,int width,int height,int channels,int step,ImagePixelFormat format=ImagePixelFormat::Unknown,int bits=0,int source=0,
-          const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0)
-        : _range(Range::_dynamicFilterFromRangeView(range,epoch)),
+          const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0,
+          const std::optional<RangeGeometryValue>& rangeGeometry=std::nullopt)
+        : _range(Range::_dynamicFilterFromRangeGeometryValue(range,epoch,rangeGeometry)),
           _pointCloud(PointCloud::_dynamicFilterFromPointCloudView(points,epoch)) {
         if(range) { _rangeId=range->resourceId?range->resourceId:"range"; _rangeName=range->displayName?range->displayName:"Range"; _rangeGroup=range->groupId?range->groupId:"script.output"; }
         if(points) { _pointId=points->resourceId?points->resourceId:"point-cloud"; _pointName=points->displayName?points->displayName:"Point Cloud"; _pointGroup=points->groupId?points->groupId:"script.output"; }
@@ -131,6 +132,7 @@ static DynamicFilterPointCloudView _pointCloudView;
 static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;
 // Thread-local invocation state, never set outside the existing RAII invocation boundary.
 static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
+static thread_local std::optional<DynamicFilterRangeGeometryResourceView> _inputRangeGeometry;
 
 /** Read-only source-engine capture metadata for the current invocation. */
 class OriginalAttribute {
@@ -211,12 +213,15 @@ public:
                                  std::int32_t pixelFormat,std::int32_t bitsPerPixel,std::int32_t sourceFormat,
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
                                  const DynamicFilterImageResourceView* images,std::int32_t imageCount,
-                                 const DynamicFilterOriginalInputView* originals = nullptr) {
+                                 const DynamicFilterOriginalInputView* originals = nullptr,
+                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         _inputImages = images;
         _inputImageCount = imageCount;
         _inputOriginals = originals;
+        _inputRangeGeometry.reset();
+        if (rangeGeometry) _inputRangeGeometry = *rangeGeometry;
         _imgData = imgData;
         _width = width;
         _height = height;
@@ -234,6 +239,7 @@ public:
         _inputImages = nullptr;
         _inputImageCount = 0;
         _inputOriginals = nullptr;
+        _inputRangeGeometry.reset();
         _imgData = nullptr;
         _width = 0;
         _height = 0;
@@ -253,7 +259,9 @@ public:
 
 Frame get() {
     const std::uint64_t epoch = _dynamicFilterCurrentEpoch();
-    Frame result(nullptr,0,0,0,0,ImagePixelFormat::Unknown,0,0,&_rangeView,&_pointCloudView,epoch);
+    std::optional<RangeGeometryValue> rangeGeometry;
+    if (_inputRangeGeometry) rangeGeometry = _inputRangeGeometry->geometry;
+    Frame result(nullptr,0,0,0,0,ImagePixelFormat::Unknown,0,0,&_rangeView,&_pointCloudView,epoch,rangeGeometry);
     if (_inputImageCount > 0) {
         for (std::int32_t index=0; index<_inputImageCount; ++index) {
             const auto& value=_inputImages[index];
@@ -289,8 +297,44 @@ static DynamicFilterPointCloudView _dynamicFilterPointCloudViewFor(const PointCl
     }
     return view;
 }
-void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& destination) {
+static void _dynamicFilterRangeGeometryFor(const Range& range,const DynamicFilterRangeView& view,
+    DynamicFilterRangeGeometryResourceView& storage,
+    const DynamicFilterRangeGeometryResourceView*& companion) {
+    companion=nullptr;
+    const auto geometry=range.geometry();
+    if (!geometry || !view.resourceId) return;
+    storage.resourceId=view.resourceId;
+    storage.resourceIdBytes=static_cast<std::uint32_t>(std::strlen(view.resourceId));
+    storage.reserved=0U;
+    storage.geometry=*geometry;
+    companion=&storage;
+}
+static void _dynamicFilterEmitFrame(const DynamicFilterOutputDestinationView& destination,
+    const DynamicFilterFrameView& view,
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry) {
+    if (_dynamicFilterFrameMetadataOutputCallback) {
+        DynamicFilterFrameMetadataOutputView metadata{};
+        metadata.rangeGeometry=rangeGeometry;
+        metadata.rasterCoverage=nullptr;
+        const DynamicFilterFrameMetadataOutputView* metadataPtr=rangeGeometry ? &metadata : nullptr;
+        _dynamicFilterFrameMetadataOutputCallback(&destination,&view,metadataPtr,0,_dynamicFilterFrameMetadataOutputUserData);
+        return;
+    }
     if (!_dynamicFilterFrameOutputCallback) return;
+    const bool rangePresent=(view.presentMask & 2U) != 0U;
+    const int rangeMode=rangePresent ? view.range.xyCoordinateMode : -1;
+    const int rangeUnit=rangePresent ? view.range.lengthUnit : -1;
+    const int geometryMode=rangeGeometry ? static_cast<int>(rangeGeometry->geometry.xyCoordinateMode) : -1;
+    const int geometryUnit=rangeGeometry ? static_cast<int>(rangeGeometry->geometry.lengthUnit) : -1;
+    constexpr int affineMode=static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryModeV1::AffinePhysical);
+    constexpr int unspecifiedUnit=static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryUnitV1::Unspecified);
+    if (rangeMode==affineMode || rangeUnit==unspecifiedUnit || geometryMode==affineMode || geometryUnit==unspecifiedUnit) {
+        throw std::runtime_error("Range geometry requires the frame metadata output callback");
+    }
+    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+}
+void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& destination) {
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     frame._dynamicFilterRequireValidBorrow();
     std::array<DynamicFilterImageResourceView,16> stackImages{};
     std::vector<DynamicFilterImageResourceView> heapImages;
@@ -321,11 +365,15 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
     if (frame.range().isValid()) { view.presentMask|=2U; view.range=_dynamicFilterRangeViewFor(frame.range(),frame.rangeId(),frame.rangeName(),frame.rangeGroupId()); }
     else if (frame.range()._dynamicFilterHasZChannel()) { view.presentMask|=2U; }
     if (frame.pointCloud().isValid()) { view.presentMask|=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(frame.pointCloud(),frame.pointCloudId(),frame.pointCloudName(),frame.pointCloudGroupId()); }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    DynamicFilterRangeGeometryResourceView rangeGeometryStorage;
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
+    if ((view.presentMask & 2U)!=0U && frame.range().isValid())
+        _dynamicFilterRangeGeometryFor(frame.range(),view.range,rangeGeometryStorage,rangeGeometry);
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     Image snapshot;
     const Image* published=&value;
     if (value._dynamicFilterNeedsEmitSnapshot()) {
@@ -339,28 +387,34 @@ static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutput
     view.presentMask=1U;
     view.images=&imageView;
     view.imageCount=1;
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,nullptr);
 }
 void show(const Image& value) { _dynamicFilterEmitImage(value,_dynamicFilterAnonymousDestination()); }
 void show(const Image& value,const char* name) { _dynamicFilterEmitImage(value,_dynamicFilterNamedDestination(2U,name)); }
 void showWindow(const Image& value,const char* name) { _dynamicFilterEmitImage(value,_dynamicFilterNamedDestination(3U,name)); }
 static void _dynamicFilterEmitRange(const Range& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
-    if (value.isValid()) { view.presentMask=2U; view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output"); }
+    DynamicFilterRangeGeometryResourceView rangeGeometryStorage;
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
+    if (value.isValid()) {
+        view.presentMask=2U;
+        view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output");
+        _dynamicFilterRangeGeometryFor(value,view.range,rangeGeometryStorage,rangeGeometry);
+    }
     else if (value._dynamicFilterHasZChannel()) { view.presentMask=2U; }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
 }
 void show(const Range& value) { _dynamicFilterEmitRange(value,_dynamicFilterAnonymousDestination()); }
 void show(const Range& value,const char* name) { _dynamicFilterEmitRange(value,_dynamicFilterNamedDestination(2U,name)); }
 void showWindow(const Range& value,const char* name) { _dynamicFilterEmitRange(value,_dynamicFilterNamedDestination(3U,name)); }
 static void _dynamicFilterEmitPointCloud(const PointCloud& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
     if (value.isValid()) { view.presentMask=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(value,"point-cloud","Point Cloud","script.output"); }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,nullptr);
 }
 void show(const PointCloud& value) { _dynamicFilterEmitPointCloud(value,_dynamicFilterAnonymousDestination()); }
 void show(const PointCloud& value,const char* name) { _dynamicFilterEmitPointCloud(value,_dynamicFilterNamedDestination(2U,name)); }

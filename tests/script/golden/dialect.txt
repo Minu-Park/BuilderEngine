@@ -11,6 +11,9 @@ emphasized	sampleAt
 emphasized	setSample
 emphasized	clone
 emphasized	toPointCloud
+emphasized	geometry
+emphasized	preciseNativeXY
+emphasized	nativeXYDisplacement
 emphasized	mutableData
 emphasized	mutableAt
 emphasized	mutableRgb
