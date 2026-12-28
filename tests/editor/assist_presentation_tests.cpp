@@ -380,6 +380,59 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("@init\n\n@endinit"), 5000);
     }
 
+    // The open popup follows the word being typed: once nothing matches it is
+    // hidden and Enter belongs to the editor again. Results are delivered
+    // through the bridge signal, so each answer (or its absence) is exact.
+    void popupFollowsTypedWord_data() {
+        QTest::addColumn<QString>("source");
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<bool>("emptyAnswer");
+        QTest::addColumn<bool>("visible");
+        QTest::addColumn<QString>("afterEnter");
+
+        QTest::newRow("still matches") << "int wid" << "t" << false << true << "int width";
+        QTest::newRow("nothing matches") << "int wid" << "o" << false << false << "int wido\n";
+        QTest::newRow("member access") << "frame.wid" << "o" << false << false << "frame.wido\n";
+        QTest::newRow("empty answer") << "int wid" << "" << true << false << "int wid\n";
+    }
+    void popupFollowsTypedWord() {
+        QFETCH(QString, source);
+        QFETCH(QString, typed);
+        QFETCH(bool, emptyAnswer);
+        QFETCH(bool, visible);
+        QFETCH(QString, afterEnter);
+        LocalView local;
+        QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        local.bridge->loadText(source);
+        QCoreApplication::processEvents();
+        local.setCursor(source.size());
+
+        // Requested one character earlier: the filter is the word at the caret.
+        const auto answer = [&](const QStringList& names) {
+            QVariantList items;
+            for (const QString& name : names) {
+                items.push_back(QVariantMap{{QStringLiteral("insertText"), name}});
+            }
+            emit local.bridge->completionReady(
+                QVariantMap{{QStringLiteral("status"), 0},
+                            {QStringLiteral("offset"), local.bridge->utf16ToByteOffset(source.size() - 1)},
+                            {QStringLiteral("items"), items}});
+            QCoreApplication::processEvents();
+        };
+        answer({QStringLiteral("width"), QStringLiteral("widest")});
+        QVERIFY(local.popupVisible());
+        QCOMPARE(local.popupItems().size(), 2);
+
+        local.type(typed);
+        if (emptyAnswer) {
+            answer({});
+        }
+        QTRY_COMPARE_WITH_TIMEOUT(local.popupVisible(), visible, 5000);
+        local.key(Qt::Key_Return);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), afterEnter, 5000);
+        QVERIFY(!local.popupVisible());
+    }
+
     // Real clangd: explicit completion, Enter commits push_back() with the
     // caret inside the parentheses and requests signature help.
     void clangdCompletionEnterCommitRequestsSignature() {
