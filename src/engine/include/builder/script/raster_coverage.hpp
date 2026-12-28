@@ -17,7 +17,9 @@ enum class RuntimeRasterCoverageStateV1 : std::uint32_t
     Unavailable = 2U
 };
 
-/** A reported region list (including empty, all Unknown) or explicit complete coverage. */
+/** A reported region list (including empty, all Unknown) or explicit complete coverage.
+ * Complete has no region entries; a Complete report with a nonempty region list is not a valid V1 value.
+ */
 enum class RuntimeRasterCoverageKindV1 : std::uint32_t
 {
     ReportedRegions = 0U,
@@ -45,8 +47,9 @@ struct RuntimeRasterCoverageRegionViewV1
  * inferred from its pixels, dimensions, layout, or numerical values.
  * sourcePartIndex is meaningful only when hasSourcePartIndex is 1; zero
  * is a real ordered part index. Region entries are reported disjoint areas;
- * unreported cells are Unknown. Complete means an explicit report, not an
- * assertion that numerical values are valid.
+ * unreported cells are Unknown. Complete requires regionCount == 0; a
+ * Complete report with region entries is not a valid V1 value. Complete
+ * means an explicit report, not an assertion that numerical values are valid.
  *
  * All references are borrowed for a future matching invocation/callback.
  * This declaration does not implement an entry, callback, or runtime route.
@@ -72,7 +75,9 @@ struct RuntimeRasterCoverageInputViewV1
     std::uint32_t reserved = 0U;
 };
 
-/** Owned C++ metadata only, with no image storage or borrowed pointers. */
+/** Owned C++ metadata only, with no image storage or borrowed pointers.
+ * Complete requires regions.empty(), consistent with the borrowed V1 view.
+ */
 struct RuntimeRasterCoverageValue
 {
     std::string imageResourceId;

@@ -510,6 +510,10 @@ bytes (lengths exclude a terminator). An optional ordered source part index
 distinguishes an actual part zero from an absent part association.
 No report means no coverage assertion. An explicit Complete report and
 an explicit empty ReportedRegions description (all Unknown) are distinct.
+Complete requires an empty region list (borrowed regionCount zero and an
+empty owned regions vector); a Complete report containing region entries
+is not a valid V1 contract value. A future consumer must not silently
+interpret that combination as a different coverage kind.
 Each region uses logical pixel coordinates and the explicit Unknown,
 Measured or Unavailable state; Measured does not assert numerical validity.
 The selected image's existing grid, sample storage and calibration remain

@@ -78,6 +78,7 @@ int rasterCoverageValueTests()
     const std::array<RuntimeRasterCoverageResourceViewV1, 3> reports{view, completeView, unknownView};
     const RuntimeRasterCoverageInputViewV1 table{reports.data(), 3U, 0U};
     assert(table.reportCount == 3U && table.reports[1].kind == Kind::Complete
+        && table.reports[1].regionCount == 0U
         && table.reports[2].kind == Kind::ReportedRegions && table.reports[2].regionCount == 0U);
     assert(table.reports[1].hasSourcePartIndex == 0U && table.reports[2].hasSourcePartIndex == 0U);
     assert(!absent && pixels.front() == 0 && pixels[7] == 255);
