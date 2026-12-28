@@ -1,4 +1,5 @@
 #include "builder/script/runtime.hpp"
+#include "builder/script/range_geometry_data.hpp"
 
 #include "runtime/library_loader.hpp"
 
@@ -163,6 +164,31 @@ constexpr std::int32_t kMaxFrameImages = 1024;
     return true;
 }
 
+[[nodiscard]] const char* inputRangeGeometryError(
+    const RuntimeRangeView& range, const std::optional<RuntimeRangeGeometryViewV1>& geometry,
+    const bool hasMetadataRoute) noexcept
+{
+    if (range.xyCoordinateMode < 0 || range.xyCoordinateMode > 3
+        || range.lengthUnit < 0 || range.lengthUnit > 3) {
+        return "Invalid Range coordinate mode or length unit in script input.";
+    }
+    const bool needsGeometry = range.xyCoordinateMode == 3 || range.lengthUnit == 3;
+    if (needsGeometry && !geometry) {
+        return "Script input Range uses AffinePhysical or Unspecified and requires geometry metadata.";
+    }
+    if (!geometry) return nullptr;
+    if (!runtimeRangeGeometryMatchesSelectedRange(
+            *geometry, range.xyCoordinateMode, range.lengthUnit,
+            range.xScale, range.yScale, range.xOffset, range.yOffset,
+            range.xValues != nullptr, range.yValues != nullptr)) {
+        return "Script input Range geometry does not match the selected Range or is not usable.";
+    }
+    if (needsGeometry && !hasMetadataRoute) {
+        return "The loaded script library does not support the Range geometry metadata route.";
+    }
+    return nullptr;
+}
+
 /** @brief Holds synchronous output state for one process call on this thread. */
 class ActiveOutputScope final
 {
@@ -227,7 +253,8 @@ private:
 
 // The make* conversions take views that passed validOutputView().
 [[nodiscard]] RuntimeRange makeRuntimeRange(const RuntimeFrameView::Range& view,
-    const SampleStorageFactory& storageFactory, const bool independent)
+    const SampleStorageFactory& storageFactory, const bool independent,
+    const RuntimeRangeGeometryResourceViewV1* geometry)
 {
     RuntimeRange range;
     range.resourceId=view.resourceId?view.resourceId:"range";
@@ -251,7 +278,8 @@ private:
         if (view.rgb && count <= std::numeric_limits<std::size_t>::max() / 3U) {
             range.rgb.owned.assign(view.rgb, view.rgb + count * 3U);
         }
-        if (!range.isValid()) range = {};
+        if (!range.isValid()) return {};
+        if (geometry && !retainRuntimeRangeGeometry(range, view, *geometry)) return {};
         return range;
     }
     struct Span { std::size_t offset = 0; std::size_t bytes = 0; };
@@ -312,7 +340,8 @@ private:
     if (view.confidence) range.confidence = {borrowedSpan(block, confidence.offset),
         reinterpret_cast<const float*>(block.data + confidence.offset), count, {}};
     if (withRgb) range.rgb = {borrowedSpan(block, rgb.offset), block.data + rgb.offset, count * 3U, {}};
-    if (!range.isValid()) range = {};
+    if (!range.isValid()) return {};
+    if (geometry && !retainRuntimeRangeGeometry(range, view, *geometry)) return {};
     return range;
 }
 
@@ -477,10 +506,12 @@ private:
  * The shape rules of one output view, for the view sink and the owned copy alike. Reads no sample; the
  * conversions below only add the limits of the storage they copy into.
  */
-[[nodiscard]] bool validOutputView(const RuntimeFrameView& view) noexcept
+[[nodiscard]] bool validOutputView(
+    const RuntimeFrameView& view, const RuntimeRangeGeometryResourceViewV1* rangeGeometry) noexcept
 {
     constexpr std::size_t kMaxImageBytes = 512U * 1024U * 1024U;
     if ((view.presentMask & ~7U) != 0U || view.presentMask == 0U) return false;
+    if (rangeGeometry && (view.presentMask & 2U) == 0U) return false;
     if (view.imageCount < 0 || view.imageCount > kMaxFrameImages || (view.imageCount != 0 && !view.images)) return false;
     if (view.imageCount > 0 && (view.presentMask & 1U) == 0U) return false;
     const auto validImage = [](const unsigned char* data, const std::int32_t width, const std::int32_t height,
@@ -521,6 +552,19 @@ private:
         const auto width = static_cast<std::size_t>(range.width);
         if (static_cast<std::size_t>(range.height) > std::numeric_limits<std::size_t>::max() / width) return false;
         if ((range.xValues == nullptr) != (range.yValues == nullptr)) return false;
+        if (rangeGeometry) {
+            if (!range.resourceId || !rangeGeometry->resourceId || rangeGeometry->reserved != 0U
+                || rangeGeometry->resourceIdBytes != std::strlen(range.resourceId)
+                || std::string_view(rangeGeometry->resourceId, rangeGeometry->resourceIdBytes)
+                    != std::string_view(range.resourceId)
+                || !runtimeRangeGeometryMatchesSelectedRange(
+                    rangeGeometry->geometry, range.xyCoordinateMode, range.lengthUnit,
+                    range.xScale, range.yScale, range.xOffset, range.yOffset,
+                    range.xValues != nullptr, range.yValues != nullptr)) return false;
+        } else if (range.xyCoordinateMode < 0 || range.xyCoordinateMode > 2
+                   || range.lengthUnit < 0 || range.lengthUnit > 2) {
+            return false;
+        }
     }
     if ((view.presentMask & 4U) != 0U) {
         const auto& cloud = view.pointCloud;
@@ -644,6 +688,7 @@ bool Runtime::loadLibrary(
     void* initializeFunc = loader->resolve("initialize_script");
     void* releaseFunc = loader->resolve("release_script");
     void* frameOutputSetupFunc = loader->resolve("set_script_frame_output_callback");
+    void* frameMetadataOutputSetupFunc = loader->resolve(kSetFrameMetadataOutputCallbackV1SymbolName);
     void* imageReleaseFunc = loader->resolve("release_script_image_output");
     const bool writesSignificantBits = loader->resolve(kImageSignificantBitsSymbolName) != nullptr;
     void* versionFunc = loader->resolve(kVersionSymbolName);
@@ -694,12 +739,16 @@ bool Runtime::loadLibrary(
     _func = reinterpret_cast<ProcessFrameFunc>(processFunc);
     _funcWithSources = processSymbol == kProcessSymbolName
         ? reinterpret_cast<ProcessWithSourcesFunc>(_loader->resolve(kProcessWithSourcesSymbolName)) : nullptr;
+    _funcWithMetadata = processSymbol == kProcessSymbolName
+        ? reinterpret_cast<ProcessWithMetadataFunc>(_loader->resolve(kProcessWithMetadataV1SymbolName)) : nullptr;
     _versionFunc = reinterpret_cast<VersionFunc>(versionFunc);
     _buildIdentityFunc = reinterpret_cast<BuildIdentityFunc>(buildIdentityFunc);
     _initializeFunc = reinterpret_cast<InitializeScriptFunc>(initializeFunc);
     _releaseFunc = reinterpret_cast<ReleaseScriptFunc>(releaseFunc);
     _setLogCallback = reinterpret_cast<SetScriptLogCallbackFunc>(logSetupFunc);
     _setFrameOutputCallback = reinterpret_cast<SetScriptFrameOutputCallbackFunc>(frameOutputSetupFunc);
+    _setFrameMetadataOutputCallback =
+        reinterpret_cast<SetScriptFrameMetadataOutputCallbackFunc>(frameMetadataOutputSetupFunc);
     _releaseImageOutput = reinterpret_cast<ReleaseScriptImageOutputFunc>(imageReleaseFunc);
     _writesSignificantBits = writesSignificantBits;
     _lifecycleNeedsRelease = _loader != nullptr;
@@ -732,6 +781,9 @@ bool Runtime::loadLibrary(
     }
     if (_setFrameOutputCallback) {
         _setFrameOutputCallback(&Runtime::dispatchScriptFrame, this);
+    }
+    if (_setFrameMetadataOutputCallback) {
+        _setFrameMetadataOutputCallback(&Runtime::dispatchScriptFrameMetadata, this);
     }
     return true;
 }
@@ -817,17 +869,21 @@ bool Runtime::processWithSources(
 
     ProcessFrameFunc activeFunc = nullptr;
     ProcessWithSourcesFunc activeFuncWithSources = nullptr;
+    ProcessWithMetadataFunc activeFuncWithMetadata = nullptr;
     std::shared_ptr<detail::LibraryLoader> activeLoader;
     void (*imageRelease)(std::uint64_t) = nullptr;
     std::array<double, 16> inlineValues{};
     std::vector<double> overflowValues;
     const double* valuePtr = nullptr;
     std::size_t valueCount = 0U;
+    bool hasMetadataOutputRoute = false;
     LogCallback logCallback;
     {
         std::lock_guard<std::mutex> lock(_mutex);
         activeFunc = _func;
         activeFuncWithSources = _funcWithSources;
+        activeFuncWithMetadata = _funcWithMetadata;
+        hasMetadataOutputRoute = _setFrameMetadataOutputCallback != nullptr;
         if (!_lifecycleInitialized || _lifecycleFailed) {
             markFailed();
             return false;
@@ -849,13 +905,39 @@ bool Runtime::processWithSources(
         markFailed();
         return false;
     }
-    if (!validInputView(input) || (activeFuncWithSources && !validOriginalInputView(originals))) {
+    if (!validInputView(input)
+        || ((activeFuncWithSources || activeFuncWithMetadata) && !validOriginalInputView(originals))) {
         markFailed();
         if (logCallback) {
             logCallback("Invalid script input view.", true);
         }
         return false;
     }
+    if (const char* geometryError = inputRangeGeometryError(
+            input.range, input.rangeGeometry, activeFuncWithMetadata != nullptr && hasMetadataOutputRoute)) {
+        markFailed();
+        if (logCallback) {
+            logCallback(geometryError, true);
+        }
+        return false;
+    }
+
+    std::optional<RuntimeRangeGeometryResourceViewV1> rangeGeometryCompanion;
+    if (input.rangeGeometry) {
+        const char* rangeId = input.range.resourceId ? input.range.resourceId : "range";
+        const std::size_t rangeIdBytes = std::strlen(rangeId);
+        if (rangeIdBytes > (std::numeric_limits<std::uint32_t>::max)()) {
+            markFailed();
+            if (logCallback) {
+                logCallback("Script input Range resource ID is too long.", true);
+            }
+            return false;
+        }
+        rangeGeometryCompanion = RuntimeRangeGeometryResourceViewV1{
+            rangeId, static_cast<std::uint32_t>(rangeIdBytes), 0U, *input.rangeGeometry};
+    }
+    RuntimeFrameMetadataInputViewV1 metadataInput{
+        &originals, rangeGeometryCompanion ? &*rangeGeometryCompanion : nullptr, nullptr};
 
     bool scriptProducedOutput = false;
     bool callingNative = false;
@@ -878,8 +960,11 @@ bool Runtime::processWithSources(
             valuePtr,
             static_cast<std::int32_t>(valueCount), extension...);
         };
-        const std::int32_t status = activeFuncWithSources
-            ? invoke(activeFuncWithSources, &originals) : invoke(activeFunc);
+        const std::int32_t status = activeFuncWithMetadata
+            ? invoke(activeFuncWithMetadata, &metadataInput)
+            : activeFuncWithSources
+                ? invoke(activeFuncWithSources, &originals)
+                : invoke(activeFunc);
         callingNative = false;
         // A failed or rejected invocation publishes nothing. If both happen,
         // the explicit native failure takes precedence.
@@ -913,6 +998,9 @@ void Runtime::detachCallbacksLocked()
     if (_setFrameOutputCallback) {
         _setFrameOutputCallback(nullptr, nullptr);
     }
+    if (_setFrameMetadataOutputCallback) {
+        _setFrameMetadataOutputCallback(nullptr, nullptr);
+    }
 }
 
 void Runtime::releaseCurrentLibrary()
@@ -924,12 +1012,14 @@ void Runtime::releaseCurrentLibrary()
     _loader.reset();
     _func = nullptr;
     _funcWithSources = nullptr;
+    _funcWithMetadata = nullptr;
     _versionFunc = nullptr;
     _buildIdentityFunc = nullptr;
     _initializeFunc = nullptr;
     _releaseFunc = nullptr;
     _setLogCallback = nullptr;
     _setFrameOutputCallback = nullptr;
+    _setFrameMetadataOutputCallback = nullptr;
     _releaseImageOutput = nullptr;
     _writesSignificantBits = false;
     _lifecycleNeedsRelease = false;
@@ -1039,6 +1129,33 @@ void Runtime::dispatchScriptFrame(
 {
     auto* self = static_cast<Runtime*>(userData);
     if (!self) return;
+    self->dispatchScriptFrameImpl(destinationView, view, nullptr, leaseId, userData);
+}
+
+void Runtime::dispatchScriptFrameMetadata(
+    const RuntimeOutputDestinationView* destinationView,
+    const RuntimeFrameView* view,
+    const RuntimeFrameMetadataOutputViewV1* metadata,
+    const std::uint64_t leaseId,
+    void* userData)
+{
+    auto* self = static_cast<Runtime*>(userData);
+    if (!self) return;
+    self->dispatchScriptFrameImpl(destinationView, view, metadata, leaseId, userData);
+}
+
+void Runtime::dispatchScriptFrameImpl(
+    const RuntimeOutputDestinationView* destinationView,
+    const RuntimeFrameView* view,
+    const RuntimeFrameMetadataOutputViewV1* metadata,
+    const std::uint64_t leaseId,
+    void* userData)
+{
+    auto* self = static_cast<Runtime*>(userData);
+    if (!self) return;
+    const RuntimeRangeGeometryResourceViewV1* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;
+    RuntimeFrameMetadataOutputViewV1 sinkMetadata{rangeGeometry, nullptr};
+    const RuntimeFrameMetadataOutputViewV1* sinkMetadataPtr = rangeGeometry ? &sinkMetadata : nullptr;
     auto* const invocation = ActiveOutputScope::current(*self);
     // A previous refusal already invalidated this transaction. Do not stage
     // more owned frames or views, but still return any lease to the script.
@@ -1122,7 +1239,7 @@ void Runtime::dispatchScriptFrame(
     // Every component declared in presentMask must validate. A malformed
     // component rejects the complete frame before anything is copied; inside a
     // synchronous invocation it also rejects every other output of it.
-    if (!validOutputView(*view)) {
+    if (!validOutputView(*view, rangeGeometry)) {
         if (leaseId && releaseImage) releaseImage(leaseId);
         rejectPayload();
         return;
@@ -1133,7 +1250,7 @@ void Runtime::dispatchScriptFrame(
         // can change, so no owned intermediate is built here.
         bool accepted = false;
         try {
-            accepted = viewSink(destination, *view);
+            accepted = viewSink(destination, *view, sinkMetadataPtr);
         } catch (const std::exception& exception) {
             if (leaseId && releaseImage) releaseImage(leaseId);
             reportCallbackFailure(exception.what());
@@ -1187,7 +1304,7 @@ void Runtime::dispatchScriptFrame(
             frameLeaseGuard.releaseNow();
         }
         if ((view->presentMask & 2U) != 0U) {
-            auto range = makeRuntimeRange(view->range, sampleStorageFactory, independent);
+            auto range = makeRuntimeRange(view->range, sampleStorageFactory, independent, rangeGeometry);
             if (range.isValid()) {
                 outputFrame.range = std::move(range);
             } else {

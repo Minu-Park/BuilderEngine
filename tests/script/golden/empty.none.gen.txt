@@ -1,6 +1,6 @@
-userScriptStartLine=2193
+userScriptStartLine=2358
 sourceMap=1
-2234	4	0	-1
+2405	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -250,7 +250,6 @@ enum class RuntimeRangeGeometryUnitV1 : std::int32_t
  * PixelGrid and ExplicitXY have no calibrated grid basis in this record.
  * All six values are in the declared native unit; Z calibration and sample
  * storage remain in the range view. Unspecified preserves bare numbers.
- * This is not an extension of any existing invocation or output callback.
  */
 struct RuntimeRangeGeometryViewV1
 {
@@ -271,6 +270,55 @@ static_assert(offsetof(RuntimeRangeGeometryViewV1, lengthUnit) == 4U);
 static_assert(offsetof(RuntimeRangeGeometryViewV1, xScale) == 8U);
 static_assert(offsetof(RuntimeRangeGeometryViewV1, yColumnStep) == 48U);
 static_assert(sizeof(RuntimeRangeGeometryViewV1) == 56U);
+
+/**
+ * @brief Shared usability rule for a geometry companion against its selected Range.
+ * @details The selected tuple (mode, unit, X/Y scales and offsets) must match
+ * the geometry exactly, every coefficient must be finite, X/Y planes must be
+ * paired and present only for ExplicitXY, non-affine modes must have zero cross
+ * terms, UniformPhysical needs finite non-zero diagonal scales, PixelGrid
+ * needs its unit basis, and an affine basis must be non-singular. Neither the
+ * wrapper nor the Runtime keeps a second copy of these rules.
+ */
+[[nodiscard]] inline bool runtimeRangeGeometryMatchesSelectedRange(
+    const RuntimeRangeGeometryViewV1& geometry,
+    const std::int32_t xyCoordinateMode, const std::int32_t lengthUnit,
+    const double xScale, const double yScale,
+    const double xOffset, const double yOffset,
+    const bool hasXValues, const bool hasYValues) noexcept
+{
+    using Mode = RuntimeRangeGeometryModeV1;
+    using Unit = RuntimeRangeGeometryUnitV1;
+    if (xyCoordinateMode != static_cast<std::int32_t>(geometry.xyCoordinateMode)
+        || lengthUnit != static_cast<std::int32_t>(geometry.lengthUnit)
+        || xScale != geometry.xScale || yScale != geometry.yScale
+        || xOffset != geometry.xOffset || yOffset != geometry.yOffset) return false;
+    if (geometry.lengthUnit != Unit::Millimeter && geometry.lengthUnit != Unit::Micrometer
+        && geometry.lengthUnit != Unit::Nanometer && geometry.lengthUnit != Unit::Unspecified) return false;
+    for (const double coefficient : {geometry.xScale, geometry.yScale, geometry.xOffset,
+                                     geometry.yOffset, geometry.xRowStep, geometry.yColumnStep}) {
+        if (!std::isfinite(coefficient)) return false;
+    }
+    if (hasXValues != hasYValues) return false;
+    if (geometry.xyCoordinateMode == Mode::AffinePhysical) {
+        const double determinant = geometry.xScale * geometry.yScale - geometry.xRowStep * geometry.yColumnStep;
+        return !hasXValues && std::isfinite(determinant) && determinant != 0.0;
+    }
+    if (geometry.xRowStep != 0.0 || geometry.yColumnStep != 0.0) return false;
+    switch (geometry.xyCoordinateMode) {
+    case Mode::PixelGrid:
+        return !hasXValues && geometry.xScale == 1.0 && geometry.yScale == 1.0
+            && geometry.xOffset == 0.0 && geometry.yOffset == 0.0;
+    case Mode::UniformPhysical:
+        return !hasXValues && std::abs(geometry.xScale) >= (std::numeric_limits<double>::min)()
+            && std::abs(geometry.yScale) >= (std::numeric_limits<double>::min)();
+    case Mode::ExplicitXY:
+        return hasXValues;
+    case Mode::AffinePhysical:
+        break;
+    }
+    return false;
+}
 
 /** Column and row step vectors of a calibrated basis, in the declared native unit. */
 struct RuntimeRangeGridBasisV1
@@ -334,6 +382,79 @@ struct RuntimeRangeGridBasisV1
             + static_cast<double>(row) * basis->row[1]
     };
 }
+/**
+ * @brief Borrowed geometry companion of the existing selected Range resource.
+ *
+ * resourceId contains the exact UTF-8 bytes of that Range's resourceId;
+ * resourceIdBytes excludes the terminator. No new resource identity is
+ * generated here. A companion exists only for a selected Range, and belongs
+ * to that particular input invocation or existing synchronous output event.
+ * Consumers copy geometry by value if they need to retain its calibration.
+ *
+ * The selected RuntimeRangeView carries the true native xyCoordinateMode and
+ * lengthUnit, including AffinePhysical (3) and Unspecified (3). Its mode, unit,
+ * X/Y scales and offsets must match this companion; the unit also governs the
+ * existing Z calibration. The companion adds the cross terms, not a substitute
+ * unit or diagonal basis. An input or output carrying either of these new
+ * codes requires a matching companion and the frame metadata route.
+ */
+struct RuntimeRangeGeometryResourceViewV1
+{
+    const char* resourceId = nullptr;
+    std::uint32_t resourceIdBytes = 0U;
+    std::uint32_t reserved = 0U;
+    RuntimeRangeGeometryViewV1 geometry;
+};
+
+static_assert(std::is_standard_layout_v<RuntimeRangeGeometryResourceViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeRangeGeometryResourceViewV1>);
+static_assert(offsetof(RuntimeRangeGeometryResourceViewV1, resourceId) == 0U);
+static_assert(offsetof(RuntimeRangeGeometryResourceViewV1, resourceIdBytes) == sizeof(const char*));
+static_assert(sizeof(void*) != 8U || offsetof(RuntimeRangeGeometryResourceViewV1, geometry) == 16U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeGeometryResourceViewV1) == 72U);
+struct RuntimeRasterCoverageInputViewV1;
+/**
+ * @brief Composed ordinary metadata views for existing selected frame resources.
+ * @note Each pointer is independently optional and borrows the existing
+ *       metadata authority. The original source table is input-only. The
+ *       selected Range retains its native unit and basis; coverage reports
+ *       retain their own selected image and authority identities. Absence of
+ *       a coverage report is not an explicit Unknown or Complete report.
+ *       No new samples, ownership, or resource identities are introduced.
+ */
+struct RuntimeFrameMetadataInputViewV1
+{
+    const RuntimeOriginalInputViewV1* originals = nullptr;
+    const RuntimeRangeGeometryResourceViewV1* rangeGeometry = nullptr;
+    const RuntimeRasterCoverageInputViewV1* rasterCoverage = nullptr;
+};
+
+/**
+ * @brief Explicit metadata for existing selected output frame resources.
+ * @note Originals remain input-only. The existing coverage table shape is
+ *       reused as a collection of reports for output's own selected images;
+ *       this does not propagate any input report to a derived image. A
+ *       newly reported output has its own authority and existing identity.
+ *       The pointers borrow existing owned values; absent metadata remains
+ *       absent. Raster coverage is passed and accepted as null on this route.
+ */
+struct RuntimeFrameMetadataOutputViewV1
+{
+    const RuntimeRangeGeometryResourceViewV1* rangeGeometry = nullptr;
+    const RuntimeRasterCoverageInputViewV1* rasterCoverage = nullptr;
+};
+
+static_assert(std::is_standard_layout_v<RuntimeFrameMetadataInputViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeFrameMetadataInputViewV1>);
+static_assert(offsetof(RuntimeFrameMetadataInputViewV1, originals) == 0U);
+static_assert(offsetof(RuntimeFrameMetadataInputViewV1, rangeGeometry) == sizeof(const void*));
+static_assert(offsetof(RuntimeFrameMetadataInputViewV1, rasterCoverage) == 2U * sizeof(const void*));
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameMetadataInputViewV1) == 24U);
+static_assert(std::is_standard_layout_v<RuntimeFrameMetadataOutputViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeFrameMetadataOutputViewV1>);
+static_assert(offsetof(RuntimeFrameMetadataOutputViewV1, rangeGeometry) == 0U);
+static_assert(offsetof(RuntimeFrameMetadataOutputViewV1, rasterCoverage) == sizeof(const void*));
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameMetadataOutputViewV1) == 16U);
 
 } // namespace DynamicFilterAbi
 
@@ -344,6 +465,9 @@ using DynamicFilterOriginalAttributeView = DynamicFilterAbi::RuntimeOriginalAttr
 using OriginalAttributeType = DynamicFilterAbi::RuntimeOriginalAttributeTypeV1;
 using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
 using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
+using DynamicFilterRangeGeometryResourceView = DynamicFilterAbi::RuntimeRangeGeometryResourceViewV1;
+using DynamicFilterFrameMetadataInputView = DynamicFilterAbi::RuntimeFrameMetadataInputViewV1;
+using DynamicFilterFrameMetadataOutputView = DynamicFilterAbi::RuntimeFrameMetadataOutputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
 using DynamicFilterOutputDestinationView = DynamicFilterAbi::RuntimeOutputDestinationView;
 static DynamicFilterOutputDestinationView _dynamicFilterAnonymousDestination() { return DynamicFilterOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U}; }
@@ -351,6 +475,9 @@ static DynamicFilterOutputDestinationView _dynamicFilterNamedDestination(std::ui
 using DynamicFilterFrameOutputCallback = void (*)(const DynamicFilterOutputDestinationView*, const DynamicFilterFrameView*, std::uint64_t, void*);
 static DynamicFilterFrameOutputCallback _dynamicFilterFrameOutputCallback = nullptr;
 static void* _dynamicFilterFrameOutputUserData = nullptr;
+using DynamicFilterFrameMetadataOutputCallback = void (*)(const DynamicFilterOutputDestinationView*, const DynamicFilterFrameView*, const DynamicFilterFrameMetadataOutputView*, std::uint64_t, void*);
+static DynamicFilterFrameMetadataOutputCallback _dynamicFilterFrameMetadataOutputCallback = nullptr;
+static void* _dynamicFilterFrameMetadataOutputUserData = nullptr;
 
 using DynamicFilterClock = std::chrono::steady_clock;
 static thread_local DynamicFilterClock::time_point _dynamicFilterFrameStart;
@@ -1121,32 +1248,12 @@ private:
 namespace {
 enum class LengthUnit { Mm = 0, Um = 1, Nm = 2, Unspecified = 3 };
 using RangeGeometryValue = DynamicFilterAbi::RuntimeRangeGeometryViewV1;
-// The pure value model attaches only the native calibration of this selected Range.
+// The shared public usability rule decides whether the companion belongs to this selected Range.
 static bool _dynamicFilterMatchesRangeGeometryValue(const DynamicFilterRangeView& view, const RangeGeometryValue& geometry) {
-    using Mode = DynamicFilterAbi::RuntimeRangeGeometryModeV1;
-    using Unit = DynamicFilterAbi::RuntimeRangeGeometryUnitV1;
-    if (view.xyCoordinateMode != static_cast<int>(geometry.xyCoordinateMode) || view.lengthUnit != static_cast<int>(geometry.lengthUnit)
-        || view.xScale != geometry.xScale || view.yScale != geometry.yScale
-        || view.xOffset != geometry.xOffset || view.yOffset != geometry.yOffset) return false;
-    if (geometry.lengthUnit != Unit::Millimeter && geometry.lengthUnit != Unit::Micrometer
-        && geometry.lengthUnit != Unit::Nanometer && geometry.lengthUnit != Unit::Unspecified) return false;
-    for (const double coefficient : {geometry.xScale, geometry.yScale, geometry.xOffset, geometry.yOffset, geometry.xRowStep, geometry.yColumnStep})
-        if (!std::isfinite(coefficient)) return false;
-    const bool hasX = view.xValues != nullptr, hasY = view.yValues != nullptr;
-    if (hasX != hasY) return false;
-    if (geometry.xyCoordinateMode == Mode::AffinePhysical) {
-        const double determinant = geometry.xScale * geometry.yScale - geometry.xRowStep * geometry.yColumnStep;
-        return !hasX && std::isfinite(determinant) && determinant != 0.0;
-    }
-    if (geometry.xRowStep != 0.0 || geometry.yColumnStep != 0.0) return false;
-    switch (geometry.xyCoordinateMode) {
-    case Mode::PixelGrid: return !hasX && geometry.xScale == 1.0 && geometry.yScale == 1.0 && geometry.xOffset == 0.0 && geometry.yOffset == 0.0;
-    case Mode::UniformPhysical: return !hasX && std::abs(geometry.xScale) >= (std::numeric_limits<double>::min)()
-        && std::abs(geometry.yScale) >= (std::numeric_limits<double>::min)();
-    case Mode::ExplicitXY: return hasX;
-    case Mode::AffinePhysical: break;
-    }
-    return false;
+    return DynamicFilterAbi::runtimeRangeGeometryMatchesSelectedRange(
+        geometry, view.xyCoordinateMode, view.lengthUnit,
+        view.xScale, view.yScale, view.xOffset, view.yOffset,
+        view.xValues != nullptr, view.yValues != nullptr);
 }
 static double lengthUnitToMillimeters(LengthUnit unit) { return unit == LengthUnit::Nm ? 1e-6 : (unit == LengthUnit::Um ? 1e-3 : 1.0); }
 struct LengthSample { float value = 0.0F; LengthUnit unit = LengthUnit::Mm; double scale = 1.0; double offset = 0.0; bool valid = true; float native() const { return valid ? value : std::numeric_limits<float>::quiet_NaN(); } float to(LengthUnit target) const { if (!valid) return std::numeric_limits<float>::quiet_NaN(); const double calibrated = static_cast<double>(value) * scale + offset; return static_cast<float>(unit == LengthUnit::Unspecified || target == LengthUnit::Unspecified ? calibrated : calibrated * lengthUnitToMillimeters(unit) / lengthUnitToMillimeters(target)); } };
@@ -1368,12 +1475,16 @@ public:
     static Range _dynamicFilterFromRangeView(const DynamicFilterRangeView* view, std::uint64_t epoch) {
         return _dynamicFilterFromRangeGeometryValue(view, epoch, std::nullopt);
     }
-    // Data-only helper. The supplied geometry belongs to this selected Range and uses its unit.
-    // No existing invocation supplies the optional geometry yet.
+    // The supplied geometry belongs to this selected Range and uses its native unit.
     static Range _dynamicFilterFromRangeGeometryValue(const DynamicFilterRangeView* view, std::uint64_t epoch,
                                                        const std::optional<RangeGeometryValue>& geometry) {
         if (!view || !view->zValues || view->width <= 0 || view->height <= 0) return Range{};
-        if (geometry && !_dynamicFilterMatchesRangeGeometryValue(*view, *geometry)) return Range{};
+        if (geometry) {
+            if (!_dynamicFilterMatchesRangeGeometryValue(*view, *geometry)) return Range{};
+        } else if (view->xyCoordinateMode == static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryModeV1::AffinePhysical)
+                   || view->lengthUnit == static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryUnitV1::Unspecified)) {
+            return Range{};
+        }
         const bool borrowed = epoch != 0;
         const auto unit = static_cast<LengthUnit>(view->lengthUnit);
         Range result;
@@ -1763,7 +1874,7 @@ inline PointCloud Range::toPointCloud() const {
     const auto count = _dynamicFilterCheckedSampleCount(_width, _height);
     if (count > std::numeric_limits<std::size_t>::max() / 3U) throw std::runtime_error("Range toPointCloud storage size overflow");
     // Existing derived PointCloud is Float32. Unknown source units stay native.
-    const auto outUnit = _geometry && _unit == LengthUnit::Unspecified ? LengthUnit::Unspecified : LengthUnit::Mm;
+    const auto outUnit = _unit == LengthUnit::Unspecified ? LengthUnit::Unspecified : LengthUnit::Mm;
     const double unitToMm = lengthUnitToMillimeters(_unit);
     const auto pointAt = [&](const int x, const int y, float& physicalX, float& physicalY, float& physicalZ) {
         if (!sampleIsValid(x, y)) return false;
@@ -1825,8 +1936,9 @@ public:
     struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
     Frame()=default;
     Frame(const unsigned char* data,int width,int height,int channels,int step,ImagePixelFormat format=ImagePixelFormat::Unknown,int bits=0,int source=0,
-          const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0)
-        : _range(Range::_dynamicFilterFromRangeView(range,epoch)),
+          const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0,
+          const std::optional<RangeGeometryValue>& rangeGeometry=std::nullopt)
+        : _range(Range::_dynamicFilterFromRangeGeometryValue(range,epoch,rangeGeometry)),
           _pointCloud(PointCloud::_dynamicFilterFromPointCloudView(points,epoch)) {
         if(range) { _rangeId=range->resourceId?range->resourceId:"range"; _rangeName=range->displayName?range->displayName:"Range"; _rangeGroup=range->groupId?range->groupId:"script.output"; }
         if(points) { _pointId=points->resourceId?points->resourceId:"point-cloud"; _pointName=points->displayName?points->displayName:"Point Cloud"; _pointGroup=points->groupId?points->groupId:"script.output"; }
@@ -1951,6 +2063,7 @@ static DynamicFilterPointCloudView _pointCloudView;
 static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::int32_t _inputImageCount=0;
 // Thread-local invocation state, never set outside the existing RAII invocation boundary.
 static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
+static thread_local std::optional<DynamicFilterRangeGeometryResourceView> _inputRangeGeometry;
 
 /** Read-only source-engine capture metadata for the current invocation. */
 class OriginalAttribute {
@@ -2031,12 +2144,15 @@ public:
                                  std::int32_t pixelFormat,std::int32_t bitsPerPixel,std::int32_t sourceFormat,
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
                                  const DynamicFilterImageResourceView* images,std::int32_t imageCount,
-                                 const DynamicFilterOriginalInputView* originals = nullptr) {
+                                 const DynamicFilterOriginalInputView* originals = nullptr,
+                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         _inputImages = images;
         _inputImageCount = imageCount;
         _inputOriginals = originals;
+        _inputRangeGeometry.reset();
+        if (rangeGeometry) _inputRangeGeometry = *rangeGeometry;
         _imgData = imgData;
         _width = width;
         _height = height;
@@ -2054,6 +2170,7 @@ public:
         _inputImages = nullptr;
         _inputImageCount = 0;
         _inputOriginals = nullptr;
+        _inputRangeGeometry.reset();
         _imgData = nullptr;
         _width = 0;
         _height = 0;
@@ -2073,7 +2190,9 @@ public:
 
 Frame get() {
     const std::uint64_t epoch = _dynamicFilterCurrentEpoch();
-    Frame result(nullptr,0,0,0,0,ImagePixelFormat::Unknown,0,0,&_rangeView,&_pointCloudView,epoch);
+    std::optional<RangeGeometryValue> rangeGeometry;
+    if (_inputRangeGeometry) rangeGeometry = _inputRangeGeometry->geometry;
+    Frame result(nullptr,0,0,0,0,ImagePixelFormat::Unknown,0,0,&_rangeView,&_pointCloudView,epoch,rangeGeometry);
     if (_inputImageCount > 0) {
         for (std::int32_t index=0; index<_inputImageCount; ++index) {
             const auto& value=_inputImages[index];
@@ -2109,8 +2228,44 @@ static DynamicFilterPointCloudView _dynamicFilterPointCloudViewFor(const PointCl
     }
     return view;
 }
-void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& destination) {
+static void _dynamicFilterRangeGeometryFor(const Range& range,const DynamicFilterRangeView& view,
+    DynamicFilterRangeGeometryResourceView& storage,
+    const DynamicFilterRangeGeometryResourceView*& companion) {
+    companion=nullptr;
+    const auto geometry=range.geometry();
+    if (!geometry || !view.resourceId) return;
+    storage.resourceId=view.resourceId;
+    storage.resourceIdBytes=static_cast<std::uint32_t>(std::strlen(view.resourceId));
+    storage.reserved=0U;
+    storage.geometry=*geometry;
+    companion=&storage;
+}
+static void _dynamicFilterEmitFrame(const DynamicFilterOutputDestinationView& destination,
+    const DynamicFilterFrameView& view,
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry) {
+    if (_dynamicFilterFrameMetadataOutputCallback) {
+        DynamicFilterFrameMetadataOutputView metadata{};
+        metadata.rangeGeometry=rangeGeometry;
+        metadata.rasterCoverage=nullptr;
+        const DynamicFilterFrameMetadataOutputView* metadataPtr=rangeGeometry ? &metadata : nullptr;
+        _dynamicFilterFrameMetadataOutputCallback(&destination,&view,metadataPtr,0,_dynamicFilterFrameMetadataOutputUserData);
+        return;
+    }
     if (!_dynamicFilterFrameOutputCallback) return;
+    const bool rangePresent=(view.presentMask & 2U) != 0U;
+    const int rangeMode=rangePresent ? view.range.xyCoordinateMode : -1;
+    const int rangeUnit=rangePresent ? view.range.lengthUnit : -1;
+    const int geometryMode=rangeGeometry ? static_cast<int>(rangeGeometry->geometry.xyCoordinateMode) : -1;
+    const int geometryUnit=rangeGeometry ? static_cast<int>(rangeGeometry->geometry.lengthUnit) : -1;
+    constexpr int affineMode=static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryModeV1::AffinePhysical);
+    constexpr int unspecifiedUnit=static_cast<int>(DynamicFilterAbi::RuntimeRangeGeometryUnitV1::Unspecified);
+    if (rangeMode==affineMode || rangeUnit==unspecifiedUnit || geometryMode==affineMode || geometryUnit==unspecifiedUnit) {
+        throw std::runtime_error("Range geometry requires the frame metadata output callback");
+    }
+    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+}
+void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& destination) {
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     frame._dynamicFilterRequireValidBorrow();
     std::array<DynamicFilterImageResourceView,16> stackImages{};
     std::vector<DynamicFilterImageResourceView> heapImages;
@@ -2141,11 +2296,15 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
     if (frame.range().isValid()) { view.presentMask|=2U; view.range=_dynamicFilterRangeViewFor(frame.range(),frame.rangeId(),frame.rangeName(),frame.rangeGroupId()); }
     else if (frame.range()._dynamicFilterHasZChannel()) { view.presentMask|=2U; }
     if (frame.pointCloud().isValid()) { view.presentMask|=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(frame.pointCloud(),frame.pointCloudId(),frame.pointCloudName(),frame.pointCloudGroupId()); }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    DynamicFilterRangeGeometryResourceView rangeGeometryStorage;
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
+    if ((view.presentMask & 2U)!=0U && frame.range().isValid())
+        _dynamicFilterRangeGeometryFor(frame.range(),view.range,rangeGeometryStorage,rangeGeometry);
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     Image snapshot;
     const Image* published=&value;
     if (value._dynamicFilterNeedsEmitSnapshot()) {
@@ -2159,28 +2318,34 @@ static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutput
     view.presentMask=1U;
     view.images=&imageView;
     view.imageCount=1;
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,nullptr);
 }
 void show(const Image& value) { _dynamicFilterEmitImage(value,_dynamicFilterAnonymousDestination()); }
 void show(const Image& value,const char* name) { _dynamicFilterEmitImage(value,_dynamicFilterNamedDestination(2U,name)); }
 void showWindow(const Image& value,const char* name) { _dynamicFilterEmitImage(value,_dynamicFilterNamedDestination(3U,name)); }
 static void _dynamicFilterEmitRange(const Range& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
-    if (value.isValid()) { view.presentMask=2U; view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output"); }
+    DynamicFilterRangeGeometryResourceView rangeGeometryStorage;
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
+    if (value.isValid()) {
+        view.presentMask=2U;
+        view.range=_dynamicFilterRangeViewFor(value,"range","Range","script.output");
+        _dynamicFilterRangeGeometryFor(value,view.range,rangeGeometryStorage,rangeGeometry);
+    }
     else if (value._dynamicFilterHasZChannel()) { view.presentMask=2U; }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
 }
 void show(const Range& value) { _dynamicFilterEmitRange(value,_dynamicFilterAnonymousDestination()); }
 void show(const Range& value,const char* name) { _dynamicFilterEmitRange(value,_dynamicFilterNamedDestination(2U,name)); }
 void showWindow(const Range& value,const char* name) { _dynamicFilterEmitRange(value,_dynamicFilterNamedDestination(3U,name)); }
 static void _dynamicFilterEmitPointCloud(const PointCloud& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
-    if (!_dynamicFilterFrameOutputCallback) return;
+    if (!_dynamicFilterFrameMetadataOutputCallback && !_dynamicFilterFrameOutputCallback) return;
     DynamicFilterFrameView view;
     if (value.isValid()) { view.presentMask=4U; view.pointCloud=_dynamicFilterPointCloudViewFor(value,"point-cloud","Point Cloud","script.output"); }
-    _dynamicFilterFrameOutputCallback(&destination,&view,0,_dynamicFilterFrameOutputUserData);
+    _dynamicFilterEmitFrame(destination,view,nullptr);
 }
 void show(const PointCloud& value) { _dynamicFilterEmitPointCloud(value,_dynamicFilterAnonymousDestination()); }
 void show(const PointCloud& value,const char* name) { _dynamicFilterEmitPointCloud(value,_dynamicFilterNamedDestination(2U,name)); }
@@ -2205,6 +2370,11 @@ DYNAMIC_FILTER_EXPORT void set_script_frame_output_callback(DynamicFilterFrameOu
     _dynamicFilterFrameOutputUserData = userData;
 }
 
+DYNAMIC_FILTER_EXPORT void set_script_frame_metadata_output_callback_v1(DynamicFilterFrameMetadataOutputCallback callback, void* userData) {
+    _dynamicFilterFrameMetadataOutputCallback = callback;
+    _dynamicFilterFrameMetadataOutputUserData = userData;
+}
+
 DYNAMIC_FILTER_EXPORT void release_script_image_output(std::uint64_t leaseId) {
     (void)leaseId; // Output snapshots are copied before the callback returns.
 }
@@ -2220,14 +2390,15 @@ DYNAMIC_FILTER_EXPORT std::int32_t initialize_script() noexcept { return _dynami
 
 DYNAMIC_FILTER_EXPORT std::int32_t release_script() noexcept { return _dynamicFilterStatusOk; }
 
-DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
+DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(
     const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,
     std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
     const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,
     const DynamicFilterImageResourceView* images, std::int32_t imageCount,
-    const double* params, std::int32_t paramCount, const DynamicFilterOriginalInputView* originals) noexcept {
+    const double* params, std::int32_t paramCount, const DynamicFilterFrameMetadataInputView* metadata) noexcept {
 
-    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, originals);
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;
+    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry);
 
     _dynamicFilterFrameStart = DynamicFilterClock::now();
     _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;
@@ -2235,7 +2406,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2194 "dynamic_filter.cpp"
+#line 2359 "dynamic_filter.cpp"
     
     // USER SCRIPT END
     }();
@@ -2250,6 +2421,15 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
     }
     _dynamicFilterFlushLogs();
     return _dynamicFilterStatusOk;
+}
+DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(
+    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,
+    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
+    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,
+    const DynamicFilterImageResourceView* images, std::int32_t imageCount,
+    const double* params, std::int32_t paramCount, const DynamicFilterOriginalInputView* originals) noexcept {
+    const DynamicFilterFrameMetadataInputView metadata{originals, nullptr, nullptr};
+    return process_frame_with_metadata_v1(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, params, paramCount, &metadata);
 }
 DYNAMIC_FILTER_EXPORT std::int32_t process_frame(
     const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,

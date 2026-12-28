@@ -362,9 +362,10 @@ links or includes the document, script-language/build, platform (Qt
 Core) or editor code; `BuilderEngine::Runtime` links only
 `BuilderEngine::Contracts`, Threads and `${CMAKE_DL_LIBS}`, and
 `BuilderEngine::Engine` exposes it by linking the Runtime target
-PUBLIC (its objects exist once, in the Runtime archive). The exported
-symbol names live in `builder/script/abi.hpp` and the version/build
-identity values in the generated `builder/version.hpp`, so this header
+PUBLIC (its objects exist once, in the Runtime archive). The legacy exported
+symbol names live in `builder/script/abi.hpp`, the optional geometry metadata
+export names and callback types in `builder/script/frame_metadata.hpp`, and the
+version/build identity values in the generated `builder/version.hpp`, so this header
 includes no build/language/toolchain declaration and the Runtime target
 links no script codegen or build objects.
 
@@ -422,74 +423,87 @@ do not supply a calibrated basis. The geometry record is a value copy
 coefficients. This record relates to one range resource; its Z
 calibration and sample storage remain separate. The existing Float32
 point-cloud output cannot represent all binary64 native coordinates and
-must not be treated as an exact substitute for this record. This is a data-only
-foundation, not an invocation extension: no existing export, callback,
-script wrapper, or generated-library compatibility rule changes. A future
-negotiated input/output route is required before a script can round-trip
-affine geometry; legacy consumers must not receive it as a uniform grid or
-interpret an unknown unit as millimeters.
+must not be treated as an exact substitute for this record. Legacy
+consumers must not receive it as a uniform grid or interpret an unknown
+unit as millimeters.
 
-The companion signature declarations in `range_geometry_abi.hpp` describe
-that future route, **not implemented exports**. The input companion retains
-`RuntimeOriginalInputViewV1` and an optional `RuntimeRangeGeometryResourceViewV1`
-for the existing selected Range; the resource ID bytes identify exactly that
-Range, excluding a terminator. The proposed `process_frame_with_geometry_v1`
-keeps the existing positional input arguments and accepts this companion
-instead of the final original-input argument. The proposed
-`set_script_frame_geometry_output_callback_v1` accepts a callback with the
-same destination, frame and lease as the existing single output event and
-an optional companion for its Range. The companion is not another event
-or storage allocation, and does not add original-source output. The borrowed
-identity and views last only for the invocation/output callback; the geometry
-is a value record. Actual export implementation, wrapper consumption, output
-round-trip and host mapping require coordinated source integration and an exact
-SDK rebuild. No mixed-version activation or script execution support is
-asserted by these declarations.
+The geometry-aware route uses the optional generated-library exports in
+`builder/script/frame_metadata.hpp`: `process_frame_with_metadata_v1` keeps
+the positional input arguments of `process_frame_with_sources_v1` and takes
+`RuntimeFrameMetadataInputViewV1` as its final argument (originals,
+Range geometry and raster coverage, each nullable), and
+`set_script_frame_metadata_output_callback_v1` installs one output callback
+with the legacy destination, frame and lease plus an optional
+`RuntimeFrameMetadataOutputViewV1` after the frame. The metadata callback is
+called instead of the legacy callback, never in addition, so one publication
+is still one event. `process_frame_with_sources_v1` and `process_frame` keep
+their exact signatures and forward to the metadata implementation. The input
+companion retains `RuntimeOriginalInputViewV1` and an optional
+`RuntimeRangeGeometryResourceViewV1` for the existing selected Range; the
+resource ID bytes identify exactly that Range, excluding a terminator. The
+companion is not another event or storage allocation, and does not add
+original-source output. The borrowed identity and views last only for the
+invocation or output callback; the geometry is a value record. Raster
+coverage is data-only on this route: the Runtime passes and accepts null for
+`rasterCoverage`, and the wrapper ignores it.
 
 The geometry-aware route retains the selected `RuntimeRangeView`'s exact
 native `xyCoordinateMode` and `lengthUnit`, including code 3 for AffinePhysical
 and Unspecified respectively. The matching companion has the same selected
-resource ID, mode, unit, scales and offsets; it supplies the additional
-cross terms without changing Z calibration or its unit. A Range carrying
-either new code requires a matching geometry companion and a consumer of
-the new route. The existing `process_frame`, `process_frame_with_sources_v1`
-and frame output callback continue to carry only legacy mode/unit codes
-0..2. Future integration must not fall back by relabeling affine data as a
-uniform grid or unspecified units as millimeters. In particular, the future
-wrapper's `dx()`, `dy()` and `toPointCloud()` must not interpret affine
-mode without the matching geometry companion, and must not convert
-Unspecified as though it were mm. These are requirements for the future
-route, not a claim that the existing wrapper or dispatcher implements them.
+resource ID, mode, unit, scales and offsets; it supplies the additional cross
+terms without changing Z calibration or its unit. A Range carrying either new
+code requires a matching geometry companion and a consumer of the metadata
+route. The existing `process_frame`, `process_frame_with_sources_v1` and
+legacy frame output callback continue to carry only legacy mode/unit codes
+0..2. The Runtime refuses the new codes before user code when the companion is
+missing, mismatched or unusable, or when the loaded library lacks the metadata
+exports; a legacy-domain Range with geometry on an old library still uses the
+existing entry points unchanged. Nothing falls back by relabeling affine data
+as a uniform grid or unspecified units as millimeters. `dx()`, `dy()` and
+`toPointCloud()` do not interpret affine mode without the matching geometry
+companion, and do not convert Unspecified as though it were mm. The shared
+pure rule `runtimeRangeGeometryMatchesSelectedRange` in `range_geometry.inc`
+is used by the wrapper and Runtime for the finite, mode-shape and tuple checks.
 
 The wrapper value model shares the same native geometry math as the public
-header. Its separate value constructor can attach a geometry descriptor to
-one Range without synthesizing X/Y sample arrays. The companion must use
-the selected Range's native unit, which also governs Z; attaching it does
-not reinterpret that existing Z unit. The pure value factory associates
-only equal mode/unit/scales/offsets and the mode's normal finite basis or
-paired X/Y shape. It does not replace the selected Range's metadata or
-invent a fallback geometry. `geometry()` copies the record; `preciseNativeXY()` and `nativeXYDisplacement()` read the attached
-basis without narrowing. `dx()` and `dy()` use column/row vector lengths
-when the companion is present, preserving their existing diagonal behavior
-otherwise. Copy, clone and frame snapshot preserve the record with the
-component samples and masks. A derived Float32 point cloud retains the
-existing millimeter output for known units, but an Unspecified companion
-produces native bare coordinates and an Unspecified unit. This internal
-value support does not wire an invocation or output callback; existing
-entry-point behavior remains unchanged until coordinated integration.
+header. Its separate value constructor attaches a geometry descriptor to one
+Range without synthesizing X/Y sample arrays. The companion uses the selected
+Range's native unit, which also governs Z; attaching it does not reinterpret
+that existing Z unit. The pure value factory associates only equal
+mode/unit/scales/offsets and the mode's normal finite basis or paired X/Y
+shape, using the shared usability rule. It does not replace the selected
+Range's metadata or invent a fallback geometry. The invocation scope stores
+the input companion by value and `get()` attaches it to the selected Range;
+`geometry()` copies the record, `preciseNativeXY()` and
+`nativeXYDisplacement()` read the attached basis without narrowing, and `dx()`
+and `dy()` use column/row vector lengths when the companion is present,
+preserving their existing diagonal behavior otherwise. Copy, clone and frame
+snapshot preserve the record with the component samples and masks. A derived
+Float32 point cloud retains the existing millimeter output for known units,
+but an Unspecified companion produces native bare coordinates and an
+Unspecified unit. Every Range output path (`show(Frame)`, `show(Range)` and
+their named/window forms) supplies a companion with the exact output Range
+view resource ID when the Range has geometry. If the published Range needs a
+companion (mode 3 or unit 3) and only the legacy output callback is installed,
+the wrapper fails that publication rather than relabeling or dropping the
+geometry.
 
-The separate neutral C++ `RuntimeRange` owned payload retains an optional
-`RuntimeRangeGeometryViewV1` by value for a future geometry-aware output.
-`RuntimeLengthUnit::Unspecified` (3) is available in that owned model; the
-fixed C views and legacy routes retain the 0..2 domain above. A present
-geometry value belongs to `RuntimeRange::resourceId` and matches the native
-mode, unit, X/Y scales and offsets already stored on that resource. The
-existing Z calibration and array owners are not replaced. `RuntimeFrame`
-and its `RuntimeOutput` value preserve the optional record when copied or
-moved, without creating X/Y arrays. This changes the C++ owned type and
-requires a coordinated consumer source rebuild, not a change to the generated
-library C ABI. No invocation or output callback yet populates that value;
-acceptance/validation and dispatch remain unchanged.
+The neutral C++ `RuntimeRange` owned payload retains an optional
+`RuntimeRangeGeometryViewV1` by value. `RuntimeLengthUnit::Unspecified` (3)
+is available in that owned model; the fixed C views and legacy callback route
+retain the 0..2 domain above. A present geometry value belongs to
+`RuntimeRange::resourceId` and matches the native mode, unit, X/Y scales and
+offsets already stored on that resource. The existing Z calibration and array
+owners are not replaced. Output validation accepts mode/unit code 3 only with
+a matching usable companion, and retains the companion with
+`retainRuntimeRangeGeometry` so `RuntimeRange::geometry` reaches the owned
+consumer. `RuntimeFrame` and its `RuntimeOutput` value preserve the optional
+record when copied or moved, without creating X/Y arrays. Both output view
+sink paths receive the same validated companion through an optional borrowed
+`RuntimeFrameMetadataOutputViewV1` pointer after the frame view; it is null
+when the frame has none, and a sink must read `metadata->rangeGeometry` when
+`view.range` uses mode 3 or unit 3 and return false for metadata it cannot
+represent.
 
 `builder/script/range_geometry_data.hpp` supplies ordinary C++ value assembly
 for the selected Range: `retainRuntimeRangeGeometry` copies the matching
@@ -497,9 +511,8 @@ borrowed companion's calibration into the existing owned value, while
 `viewRuntimeRangeGeometry` forms a temporary companion whose identity is
 borrowed from that same owned Range. Both preserve the existing native tuple,
 Z calibration, samples and masks; the temporary view does not outlive its
-owned identity. Legacy values without geometry remain unchanged. These are
-pure data helpers; they do not implement a runtime entry or callback and do
-not change the fixed C ABI.
+owned identity. Legacy values without geometry remain unchanged. These
+helpers use the shared usability rule and do not change the fixed C ABI.
 
 Raster coverage data contract (version 1): the separate public header
 `builder/script/raster_coverage.hpp` declares an optional companion for
@@ -524,34 +537,38 @@ The fixed-layout borrowed region, resource report and input table views
 are respectively 40, 48 and 16 bytes on the supported 64-bit ABI. They
 borrow existing IDs and report values only; no extra sample array or
 output event. An owning C++ `RuntimeRasterCoverageValue` retains the
-IDs, optional part and report values by copy. Borrowed views for a future
-matching invocation or callback must not outlive their owner. The
-declarations and ordinary value fixture do not implement an export,
-script wrapper, dispatcher or runtime consumer, and do not widen the
-existing image/range/frame views or the affine companion. A coordinated
-data-aware route and matching host/source rebuild are required before
-a script can consume the coverage data. No mixed activation or separate
-release is asserted by this data-only contract.
+IDs, optional part and report values by copy. Borrowed views must not
+outlive their owner. Coverage remains data-only: no export, script wrapper,
+dispatcher or runtime consumer delivers it, and the frame metadata route
+passes and accepts null for `rasterCoverage`. The existing image/range/frame
+views and the affine companion are not widened.
 
 The separate `builder/script/frame_metadata.hpp` composes the existing
 three metadata authorities for ordinary selected input frame data: original
 source table, selected Range geometry, and selected image coverage reports.
 Each pointer is independently optional; the existing owned geometry and
-coverage values keep their identities and ownership. For output, the companion
-contains only the selected Range geometry and explicitly reported coverage
-for the output's own image resources; there is no original-source output and
-no automatic propagation of coverage to a derived image. These additive
-borrowed data shapes are 24 and 16 bytes respectively on the supported 64-bit
-ABI, without widening any previously declared fixed view (including the
-16-byte geometry-only input). They specify data coexistence only: no callable
-entry, export, callback, runtime support or activation is introduced.
+coverage values keep their identities and ownership. It defines the
+implemented optional exports `process_frame_with_metadata_v1` and
+`set_script_frame_metadata_output_callback_v1`: the input view carries
+originals and the selected Range geometry (raster coverage is passed as
+null), and the output view carries only the output's selected Range geometry
+(raster coverage is null). There is no original-source output, no coverage
+delivery, and no automatic propagation of coverage to a derived image. These
+additive borrowed data shapes are 24 and 16 bytes respectively on the
+supported 64-bit ABI, without widening any previously declared fixed view.
+`FrameViewSink` receives the optional `RuntimeFrameMetadataOutputViewV1*`
+after the frame view on both synchronous and asynchronous paths, after the
+same validation as the owned copy; the pointer is null when the frame has no
+metadata and borrowed until the sink returns.
 
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
-plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
-it calls the existing `process_frame` export with the original argument
-list. The existing `RuntimeInput`, `RuntimeFrameView` and the 80-byte
-`RuntimeImageResourceView` retain their layout. A host supplies ordered
+plus `RuntimeOriginalInputViewV1`. Runtime uses the metadata export when
+present, otherwise `process_frame_with_sources_v1` when present, otherwise the
+existing `process_frame` export with the original argument list. The existing
+`RuntimeInput`, `RuntimeFrameView` and the 80-byte `RuntimeImageResourceView`
+retain their layout; `RuntimeInput` adds an optional selected Range geometry
+field alongside the selected Range view. A host supplies ordered
 read-only part byte spans and an opaque source-engine layout record; BE
 neither defines nor translates source format identities. Each source also carries
 its actual source-engine capture attributes as a borrowed named scalar list
@@ -576,26 +593,29 @@ requires an approved additive minor version.
   through the log callback, returns false, and `isLoaded()` stays
   false until a later successful load/initialize.
 - `process` is one output transaction: borrowed input views
-  (`RuntimeInput`: image, range, point cloud, up to 1024 image
-  resources) must stay valid for the call. It returns true only when
-  the invocation completed and emitted at least one valid output.
-  A native failure status reports `failed=true` with
+  (`RuntimeInput`: image, range, optional selected-Range geometry, point
+  cloud, up to 1024 image resources) must stay valid for the call. It
+  returns true only when the invocation completed and emitted at least one
+  valid output. A native failure status reports `failed=true` with
   `ProcessFailureCode::RuntimeFailed`; a rejected synchronous output
   (malformed payload, invalid destination, refused view sink, refused
   sample storage, or exception in the synchronous owned-frame consumer)
-  reports `OutputRefused`; an invalid input
-  view fails before the native call with `failed=true` and code
-  `None`. Synchronous outputs already delivered through the callbacks
-  belong to the failed invocation and must be discarded by the
-  consumer: a failed invocation publishes nothing. After an output is
-  refused, later synchronous outputs in that invocation are not delivered
-  to either callback path; any associated leases are still returned.
+  reports `OutputRefused`; an invalid input view or Range geometry fails
+  before the native call with `failed=true`, code `None`, and a logged
+  reason. Synchronous outputs already delivered through the callbacks belong
+  to the failed invocation and must be discarded by the consumer: a failed
+  invocation publishes nothing. After an output is refused, later
+  synchronous outputs in that invocation are not delivered to either
+  callback path; any associated leases are still returned.
 - Outputs are validated against the destination rules (UTF-16-unit
   name bound 128, 65536-byte wire bound, trimmed names, reserved
   `Original` tab name) and one set of shape rules, shared by the view
   sink and the owned copy and checked before anything is copied; one
   malformed component rejects the whole frame, and
-  inside a synchronous invocation every other output with it.
+  inside a synchronous invocation every other output with it. Range output
+  validation accepts mode/unit code 3 only with a matching usable companion;
+  a legacy-domain Range keeps its optional companion through the metadata
+  callback, and a rejected output invalidates the invocation as before.
 - `release()` runs `@release` once without unloading; repeat calls
   are no-ops. The destructor releases the lifecycle, detaches the
   library callbacks and unloads the library.
@@ -607,15 +627,16 @@ values are snapshotted at the start of each `process` call, so
 indices read 0 and writes are ignored) are safe to call from any
 thread, including from inside an output callback during `process`.
 Synchronous outputs arrive on the `process` caller's thread through
-`frameOutput` (owned frames) or, when `frameViewOutput` is set,
-through the view sink as borrowed `RuntimeFrameView`s that stay valid
-only until the sink returns — the sink performs the single copy (or
-references recognized storage); a refused sink rejects the output.
-Outputs emitted outside a `process` call on the same Runtime (from
-`@init` or script threads) are independent, even if another Runtime is
-processing on the calling thread. They go to the output view sink when one is
-set (again a single copy, no owned intermediate), otherwise as owned
-`RuntimeOutput`s to the output consumer. Log callbacks receive UTF-8
+`frameOutput` (owned frames) or, when `frameViewOutput` is set, through the
+view sink as borrowed `RuntimeFrameView`s plus an optional borrowed
+`RuntimeFrameMetadataOutputViewV1*` that stay valid only until the sink
+returns — the sink performs the single copy (or references recognized storage);
+a refused sink rejects the output. Outputs emitted outside a `process` call on
+the same Runtime (from `@init` or script threads) are independent, even if
+another Runtime is processing on the calling thread. They go to the output
+view sink when one is set (again a single copy, no owned intermediate, with the
+same optional metadata pointer), otherwise as owned `RuntimeOutput`s to the
+output consumer. Log callbacks receive UTF-8
 text and may arrive from script threads; hosts marshal to their UI
 thread. The generated script's `cout`/`cerr` keep one buffer per thread
 behind a recursive mutex (never `thread_local`, so hot reload still

@@ -1,3 +1,4 @@
+#include "builder/script/frame_metadata.hpp"
 #include "builder/script/range_geometry_abi.hpp"
 #include "builder/script/range_geometry_data.hpp"
 #include "builder/script/runtime.hpp"
@@ -101,9 +102,10 @@ constexpr RuntimeFrameView selectedFrame = [] {
 constexpr RuntimeOriginalInputViewV1 originals{};
 constexpr RuntimeRangeGeometryResourceViewV1 resourceGeometry{
     selectedRangeId, sizeof(selectedRangeId) - 1U, 0U, unspecified};
-constexpr RuntimeFrameGeometryInputViewV1 inputGeometry{&originals, &resourceGeometry};
-constexpr RuntimeFrameGeometryInputViewV1 noRange{&originals, nullptr};
-static_assert(inputGeometry.originals == &originals && inputGeometry.rangeGeometry == &resourceGeometry);
+constexpr RuntimeFrameMetadataInputViewV1 inputGeometry{&originals, &resourceGeometry, nullptr};
+constexpr RuntimeFrameMetadataInputViewV1 noRange{&originals, nullptr, nullptr};
+static_assert(inputGeometry.originals == &originals && inputGeometry.rangeGeometry == &resourceGeometry
+    && !inputGeometry.rasterCoverage);
 static_assert(inputGeometry.rangeGeometry->resourceId == selectedRange.resourceId
     && inputGeometry.rangeGeometry->resourceIdBytes == sizeof(selectedRangeId) - 1U
     && inputGeometry.rangeGeometry->geometry.xRowStep == unspecified.xRowStep);
@@ -117,7 +119,7 @@ static_assert(selectedRange.xyCoordinateMode == static_cast<std::int32_t>(resour
 static_assert(selectedFrame.range.resourceId == resourceGeometry.resourceId
     && selectedFrame.range.zValues == selectedDepth
     && selectedFrame.range.zScale == 2.0 && selectedFrame.range.zOffset == 0.5);
-static_assert(noRange.originals == &originals && !noRange.rangeGeometry);
+static_assert(noRange.originals == &originals && !noRange.rangeGeometry && !noRange.rasterCoverage);
 constexpr RuntimeRangeGeometryViewV1 ownedGeometry = inputGeometry.rangeGeometry->geometry;
 static_assert(ownedGeometry.yColumnStep == unspecified.yColumnStep && ownedGeometry.lengthUnit == unspecified.lengthUnit);
 
@@ -138,16 +140,19 @@ constexpr RuntimeRangeView legacyRange = [] {
 }();
 static_assert(legacyRange.xyCoordinateMode == 1 && legacyRange.lengthUnit == 0);
 static_assert(legacyRange.xScale == uniform.xScale && legacyRange.yScale == uniform.yScale);
-using ExpectedGeometryProcess = std::int32_t (*)(const unsigned char*, std::int32_t, std::int32_t,
+using ExpectedMetadataProcess = std::int32_t (*)(const unsigned char*, std::int32_t, std::int32_t,
     std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
     const RuntimeRangeView*, const RuntimePointCloudView*, const RuntimeImageResourceView*,
-    std::int32_t, const double*, std::int32_t, const RuntimeFrameGeometryInputViewV1*);
-using ExpectedGeometryOutput = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*,
-    const RuntimeRangeGeometryResourceViewV1*, std::uint64_t, void*);
-static_assert(std::is_same_v<RuntimeProcessFrameWithGeometryV1, ExpectedGeometryProcess>);
-static_assert(std::is_same_v<RuntimeFrameGeometryOutputCallbackV1, ExpectedGeometryOutput>);
-static_assert(std::is_same_v<RuntimeSetFrameGeometryOutputCallbackV1,
-    void (*)(ExpectedGeometryOutput, void*)>);
+    std::int32_t, const double*, std::int32_t, const RuntimeFrameMetadataInputViewV1*);
+using ExpectedMetadataOutput = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*,
+    const RuntimeFrameMetadataOutputViewV1*, std::uint64_t, void*);
+static_assert(std::is_same_v<RuntimeProcessFrameWithMetadataV1, ExpectedMetadataProcess>);
+static_assert(std::is_same_v<RuntimeFrameMetadataOutputCallbackV1, ExpectedMetadataOutput>);
+static_assert(std::is_same_v<RuntimeSetFrameMetadataOutputCallbackV1,
+    void (*)(ExpectedMetadataOutput, void*)>);
+static_assert(std::string_view(kProcessWithMetadataV1SymbolName) == "process_frame_with_metadata_v1");
+static_assert(std::string_view(kSetFrameMetadataOutputCallbackV1SymbolName)
+    == "set_script_frame_metadata_output_callback_v1");
 
 // Borrowed projection is available from live lvalue owners only. The
 // compile-time checks do not construct or dereference any temporary view.
@@ -370,6 +375,67 @@ int selectedRangeGeometryValueTests()
     return 0;
 }
 
+int sharedGeometryUsabilityRuleTests()
+{
+    if (!runtimeRangeGeometryMatchesSelectedRange(
+            affine, static_cast<std::int32_t>(affine.xyCoordinateMode),
+            static_cast<std::int32_t>(affine.lengthUnit),
+            affine.xScale, affine.yScale, affine.xOffset, affine.yOffset, false, false)) return 1;
+    if (!runtimeRangeGeometryMatchesSelectedRange(
+            unspecified, static_cast<std::int32_t>(unspecified.xyCoordinateMode),
+            static_cast<std::int32_t>(unspecified.lengthUnit),
+            unspecified.xScale, unspecified.yScale, unspecified.xOffset, unspecified.yOffset, false, false)) return 1;
+    // Tuple mismatches and unusable shapes are all rejected by the shared rule.
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            affine, static_cast<std::int32_t>(affine.xyCoordinateMode),
+            static_cast<std::int32_t>(affine.lengthUnit),
+            affine.xScale, affine.yScale, affine.xOffset, affine.yOffset + 1.0, false, false)) return 2;
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            affine, static_cast<std::int32_t>(affine.xyCoordinateMode),
+            static_cast<std::int32_t>(affine.lengthUnit),
+            affine.xScale, affine.yScale, affine.xOffset, affine.yOffset, true, true)) return 2;
+    auto singular = affine;
+    singular.xScale = 1.0;
+    singular.yScale = 1.0;
+    singular.xRowStep = 1.0;
+    singular.yColumnStep = 1.0;
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            singular, static_cast<std::int32_t>(singular.xyCoordinateMode),
+            static_cast<std::int32_t>(singular.lengthUnit),
+            singular.xScale, singular.yScale, singular.xOffset, singular.yOffset, false, false)) return 3;
+    auto infinite = affine;
+    infinite.yColumnStep = std::numeric_limits<double>::infinity();
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            infinite, static_cast<std::int32_t>(infinite.xyCoordinateMode),
+            static_cast<std::int32_t>(infinite.lengthUnit),
+            infinite.xScale, infinite.yScale, infinite.xOffset, infinite.yOffset, false, false)) return 3;
+    auto crossTerm = uniform;
+    crossTerm.xRowStep = 0.5;
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            crossTerm, static_cast<std::int32_t>(crossTerm.xyCoordinateMode),
+            static_cast<std::int32_t>(crossTerm.lengthUnit),
+            crossTerm.xScale, crossTerm.yScale, crossTerm.xOffset, crossTerm.yOffset, false, false)) return 4;
+    if (!runtimeRangeGeometryMatchesSelectedRange(
+            uniform, static_cast<std::int32_t>(uniform.xyCoordinateMode),
+            static_cast<std::int32_t>(uniform.lengthUnit),
+            uniform.xScale, uniform.yScale, uniform.xOffset, uniform.yOffset, false, false)) return 4;
+    auto zeroScale = uniform;
+    zeroScale.xScale = 0.0;
+    if (runtimeRangeGeometryMatchesSelectedRange(
+            zeroScale, static_cast<std::int32_t>(zeroScale.xyCoordinateMode),
+            static_cast<std::int32_t>(zeroScale.lengthUnit),
+            zeroScale.xScale, zeroScale.yScale, zeroScale.xOffset, zeroScale.yOffset, false, false)) return 5;
+    constexpr RuntimeRangeGeometryViewV1 grid{
+        Mode::PixelGrid, Unit::Millimeter, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+    if (!runtimeRangeGeometryMatchesSelectedRange(grid, 0, 0, 1.0, 1.0, 0.0, 0.0, false, false)) return 6;
+    if (runtimeRangeGeometryMatchesSelectedRange(grid, 0, 0, 1.0, 1.0, 0.0, 0.0, true, true)) return 6;
+    constexpr RuntimeRangeGeometryViewV1 explicitValue{Mode::ExplicitXY, Unit::Nanometer, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+    if (!runtimeRangeGeometryMatchesSelectedRange(explicitValue, 2, 2, 1.0, 1.0, 0.0, 0.0, true, true)) return 7;
+    if (runtimeRangeGeometryMatchesSelectedRange(explicitValue, 2, 2, 1.0, 1.0, 0.0, 0.0, false, false)) return 7;
+    if (runtimeRangeGeometryMatchesSelectedRange(explicitValue, 2, 2, 1.0, 1.0, 0.0, 0.0, true, false)) return 7;
+    return 0;
+}
+
 int main()
 {
     const auto rotatedPitch = nativeRangeGridPitch(rotated);
@@ -386,6 +452,8 @@ int main()
     if (ownedResult != 0) return 14 + ownedResult;
     const int selectedResult = selectedRangeGeometryValueTests();
     if (selectedResult != 0) return 24 + selectedResult;
+    const int usabilityResult = sharedGeometryUsabilityRuleTests();
+    if (usabilityResult != 0) return 31 + usabilityResult;
     const int coverageResult = rasterCoverageValueTests();
-    return coverageResult == 0 ? 0 : 30 + coverageResult;
+    return coverageResult == 0 ? 0 : 41 + coverageResult;
 }

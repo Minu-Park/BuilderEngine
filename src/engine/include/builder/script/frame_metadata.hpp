@@ -5,48 +5,49 @@
 
 namespace builder::script {
 
-/**
- * @brief Composed ordinary metadata views for existing selected frame resources.
- * @note Each pointer is independently optional and borrows the existing
- *       metadata authority. The original source table is input-only. The
- *       selected Range retains its native unit and basis; coverage reports
- *       retain their own selected image and authority identities. Absence of
- *       a coverage report is not an explicit Unknown or Complete report.
- *       No new samples, ownership, or resource identities are introduced.
- *       This is a data declaration, not a callable entry or runtime route.
- */
-struct RuntimeFrameMetadataInputViewV1
-{
-    const RuntimeOriginalInputViewV1* originals = nullptr;
-    const RuntimeRangeGeometryResourceViewV1* rangeGeometry = nullptr;
-    const RuntimeRasterCoverageInputViewV1* rasterCoverage = nullptr;
-};
+struct RuntimeOriginalInputViewV1;
+struct RuntimeRangeView;
+struct RuntimePointCloudView;
+struct RuntimeImageResourceView;
+struct RuntimeFrameView;
+struct RuntimeOutputDestinationView;
+
+#include "builder/script/frame_metadata.inc"
+
+/** Optional generated-library process export carrying frame metadata input. */
+inline constexpr const char* kProcessWithMetadataV1SymbolName = "process_frame_with_metadata_v1";
+/** Optional generated-library setter for the single metadata-aware output event. */
+inline constexpr const char* kSetFrameMetadataOutputCallbackV1SymbolName = "set_script_frame_metadata_output_callback_v1";
 
 /**
- * @brief Explicit metadata for existing selected output frame resources.
- * @note Originals remain input-only. The existing coverage table shape is
- *       reused as a collection of reports for output's own selected images;
- *       this does not propagate any input report to a derived image. A
- *       newly reported output has its own authority and existing identity.
- *       The pointers borrow existing owned values; absent metadata remains
- *       absent. No new event, lease, callback or runtime route is declared.
+ * @brief Same positional input as process_frame_with_sources_v1 with a composed metadata view.
+ * @note The selected Range keeps its own native mode, unit, Z calibration and
+ *       samples; the optional rangeGeometry companion supplies the matching
+ *       XY geometry. Raster coverage is currently passed as null.
  */
-struct RuntimeFrameMetadataOutputViewV1
-{
-    const RuntimeRangeGeometryResourceViewV1* rangeGeometry = nullptr;
-    const RuntimeRasterCoverageInputViewV1* rasterCoverage = nullptr;
-};
+using RuntimeProcessFrameWithMetadataV1 = std::int32_t (*)(
+    const unsigned char* imgData, std::int32_t width, std::int32_t height,
+    std::int32_t channels, std::int32_t step,
+    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,
+    const RuntimeRangeView* rangeView, const RuntimePointCloudView* pointCloudView,
+    const RuntimeImageResourceView* images, std::int32_t imageCount,
+    const double* params, std::int32_t paramCount,
+    const RuntimeFrameMetadataInputViewV1* metadataInput);
 
-static_assert(std::is_standard_layout_v<RuntimeFrameMetadataInputViewV1>);
-static_assert(std::is_trivially_copyable_v<RuntimeFrameMetadataInputViewV1>);
-static_assert(offsetof(RuntimeFrameMetadataInputViewV1, originals) == 0U);
-static_assert(offsetof(RuntimeFrameMetadataInputViewV1, rangeGeometry) == sizeof(const void*));
-static_assert(offsetof(RuntimeFrameMetadataInputViewV1, rasterCoverage) == 2U * sizeof(const void*));
-static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameMetadataInputViewV1) == 24U);
-static_assert(std::is_standard_layout_v<RuntimeFrameMetadataOutputViewV1>);
-static_assert(std::is_trivially_copyable_v<RuntimeFrameMetadataOutputViewV1>);
-static_assert(offsetof(RuntimeFrameMetadataOutputViewV1, rangeGeometry) == 0U);
-static_assert(offsetof(RuntimeFrameMetadataOutputViewV1, rasterCoverage) == sizeof(const void*));
-static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameMetadataOutputViewV1) == 16U);
+/**
+ * @brief One metadata companion per existing frame output event.
+ * @note The callback is called instead of the legacy frame output callback
+ *       when installed, never in addition. The companion is null when the
+ *       output has no Range geometry. Pointers are borrowed for the
+ *       synchronous callback only; the geometry is a value record. Raster
+ *       coverage is currently null.
+ */
+using RuntimeFrameMetadataOutputCallbackV1 = void (*)(
+    const RuntimeOutputDestinationView* destination, const RuntimeFrameView* frame,
+    const RuntimeFrameMetadataOutputViewV1* metadata,
+    std::uint64_t imageLeaseId, void* userData);
+
+using RuntimeSetFrameMetadataOutputCallbackV1 = void (*)(
+    RuntimeFrameMetadataOutputCallbackV1 callback, void* userData);
 
 } // namespace builder::script

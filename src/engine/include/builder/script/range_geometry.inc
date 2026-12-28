@@ -26,7 +26,6 @@ enum class RuntimeRangeGeometryUnitV1 : std::int32_t
  * PixelGrid and ExplicitXY have no calibrated grid basis in this record.
  * All six values are in the declared native unit; Z calibration and sample
  * storage remain in the range view. Unspecified preserves bare numbers.
- * This is not an extension of any existing invocation or output callback.
  */
 struct RuntimeRangeGeometryViewV1
 {
@@ -47,6 +46,55 @@ static_assert(offsetof(RuntimeRangeGeometryViewV1, lengthUnit) == 4U);
 static_assert(offsetof(RuntimeRangeGeometryViewV1, xScale) == 8U);
 static_assert(offsetof(RuntimeRangeGeometryViewV1, yColumnStep) == 48U);
 static_assert(sizeof(RuntimeRangeGeometryViewV1) == 56U);
+
+/**
+ * @brief Shared usability rule for a geometry companion against its selected Range.
+ * @details The selected tuple (mode, unit, X/Y scales and offsets) must match
+ * the geometry exactly, every coefficient must be finite, X/Y planes must be
+ * paired and present only for ExplicitXY, non-affine modes must have zero cross
+ * terms, UniformPhysical needs finite non-zero diagonal scales, PixelGrid
+ * needs its unit basis, and an affine basis must be non-singular. Neither the
+ * wrapper nor the Runtime keeps a second copy of these rules.
+ */
+[[nodiscard]] inline bool runtimeRangeGeometryMatchesSelectedRange(
+    const RuntimeRangeGeometryViewV1& geometry,
+    const std::int32_t xyCoordinateMode, const std::int32_t lengthUnit,
+    const double xScale, const double yScale,
+    const double xOffset, const double yOffset,
+    const bool hasXValues, const bool hasYValues) noexcept
+{
+    using Mode = RuntimeRangeGeometryModeV1;
+    using Unit = RuntimeRangeGeometryUnitV1;
+    if (xyCoordinateMode != static_cast<std::int32_t>(geometry.xyCoordinateMode)
+        || lengthUnit != static_cast<std::int32_t>(geometry.lengthUnit)
+        || xScale != geometry.xScale || yScale != geometry.yScale
+        || xOffset != geometry.xOffset || yOffset != geometry.yOffset) return false;
+    if (geometry.lengthUnit != Unit::Millimeter && geometry.lengthUnit != Unit::Micrometer
+        && geometry.lengthUnit != Unit::Nanometer && geometry.lengthUnit != Unit::Unspecified) return false;
+    for (const double coefficient : {geometry.xScale, geometry.yScale, geometry.xOffset,
+                                     geometry.yOffset, geometry.xRowStep, geometry.yColumnStep}) {
+        if (!std::isfinite(coefficient)) return false;
+    }
+    if (hasXValues != hasYValues) return false;
+    if (geometry.xyCoordinateMode == Mode::AffinePhysical) {
+        const double determinant = geometry.xScale * geometry.yScale - geometry.xRowStep * geometry.yColumnStep;
+        return !hasXValues && std::isfinite(determinant) && determinant != 0.0;
+    }
+    if (geometry.xRowStep != 0.0 || geometry.yColumnStep != 0.0) return false;
+    switch (geometry.xyCoordinateMode) {
+    case Mode::PixelGrid:
+        return !hasXValues && geometry.xScale == 1.0 && geometry.yScale == 1.0
+            && geometry.xOffset == 0.0 && geometry.yOffset == 0.0;
+    case Mode::UniformPhysical:
+        return !hasXValues && std::abs(geometry.xScale) >= (std::numeric_limits<double>::min)()
+            && std::abs(geometry.yScale) >= (std::numeric_limits<double>::min)();
+    case Mode::ExplicitXY:
+        return hasXValues;
+    case Mode::AffinePhysical:
+        break;
+    }
+    return false;
+}
 
 /** Column and row step vectors of a calibrated basis, in the declared native unit. */
 struct RuntimeRangeGridBasisV1

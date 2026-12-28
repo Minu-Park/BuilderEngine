@@ -513,7 +513,11 @@ void generatedSymbolGoldens() {
     CHECK(isGeneratedSymbol("RuntimeFrameView"));
     CHECK(isGeneratedSymbol("RuntimeOriginalInputViewV1"));
     CHECK(isGeneratedSymbol("RuntimeOriginalAttributeViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeFrameMetadataInputViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeRangeGeometryResourceViewV1"));
     CHECK(isGeneratedSymbol("process_frame_with_sources_v1"));
+    CHECK(isGeneratedSymbol("process_frame_with_metadata_v1"));
+    CHECK(isGeneratedSymbol("set_script_frame_metadata_output_callback_v1"));
     CHECK(!isGeneratedSymbol("getOriginalComponents"));
     CHECK(!isGeneratedSymbol("OriginalComponent"));
     CHECK(!isGeneratedSymbol("OriginalAttribute"));

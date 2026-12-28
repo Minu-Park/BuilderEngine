@@ -17,8 +17,11 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <limits>
+#include <locale>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 #include <unordered_set>
@@ -57,6 +60,49 @@ std::string joinedLogs(const std::vector<std::string>& logs) {
         out += '\n';
     }
     return out;
+}
+
+std::optional<std::vector<std::string>> logFields(const std::vector<std::string>& logs,
+                                                  const std::string& prefix) {
+    for (const std::string& message : logs) {
+        if (message.rfind(prefix, 0) != 0) continue;
+        std::string rest = message.substr(prefix.size());
+        while (!rest.empty() && (rest.back() == '\n' || rest.back() == '\r')) rest.pop_back();
+        std::vector<std::string> fields;
+        std::size_t start = 0;
+        while (true) {
+            const std::size_t comma = rest.find(',', start);
+            fields.push_back(rest.substr(start, comma == std::string::npos ? std::string::npos : comma - start));
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+        return fields;
+    }
+    return std::nullopt;
+}
+
+double parseLoggedDouble(const std::string& text) {
+    std::istringstream stream(text);
+    stream.imbue(std::locale::classic());
+    double value = 0.0;
+    stream >> value;
+    return value;
+}
+
+bool sameRangeGeometry(const RuntimeRangeGeometryViewV1& left, const RuntimeRangeGeometryViewV1& right) {
+    return left.xyCoordinateMode == right.xyCoordinateMode && left.lengthUnit == right.lengthUnit
+        && left.xScale == right.xScale && left.yScale == right.yScale
+        && left.xOffset == right.xOffset && left.yOffset == right.yOffset
+        && left.xRowStep == right.xRowStep && left.yColumnStep == right.yColumnStep;
+}
+
+void applyRangeGeometry(RuntimeRangeView& range, const RuntimeRangeGeometryViewV1& geometry) {
+    range.xyCoordinateMode = static_cast<std::int32_t>(geometry.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(geometry.lengthUnit);
+    range.xScale = geometry.xScale;
+    range.yScale = geometry.yScale;
+    range.xOffset = geometry.xOffset;
+    range.yOffset = geometry.yOffset;
 }
 
 bool loadOk(Runtime& runtime, const std::string& path, const std::string& symbol,
@@ -1342,7 +1388,7 @@ void malformedPayloadsRejected() {
         int delivered = 0;
         RuntimeProcessCallbacks callbacks;
         if (viewOutput) {
-            callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) {
+            callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&, const RuntimeFrameMetadataOutputViewV1*) {
                 ++delivered;
                 return true;
             };
@@ -1511,7 +1557,7 @@ void namedWindowAndTypedOutputs() {
         };
         CHECK(runtime.process(RuntimeInput{}, callbacks));
         callbacks.frameOutput = {};
-        callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView& view) {
+        callbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView& view, const RuntimeFrameMetadataOutputViewV1*) {
             for (std::int32_t index = 0; index < view.imageCount; ++index)
                 bits.push_back(view.images[index].significantBits);
             return true;
@@ -1943,7 +1989,7 @@ void asyncOutputsBothPaths() {
         runtime.setOutputConsumer([&](RuntimeOutput&&) { ++consumerOutputs; });
         int sinkOutputs = 0;
         unsigned char copied[4] = {0, 0, 0, 0};
-        runtime.setOutputViewSink([&](const OutputDestination& destination, const RuntimeFrameView& view) {
+        runtime.setOutputViewSink([&](const OutputDestination& destination, const RuntimeFrameView& view, const RuntimeFrameMetadataOutputViewV1*) {
             if (!destination.isUnassignedAnonymous()) return false;
             if (view.presentMask != 1U || view.imageCount != 0 || !view.image.data) return false;
             std::memcpy(copied, view.image.data, 4);
@@ -1973,7 +2019,7 @@ void asyncOutputsBothPaths() {
         CHECK(runtime.initialize());
         int sinkOutputs = 0;
         RuntimeProcessCallbacks accept;
-        accept.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) {
+        accept.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&, const RuntimeFrameMetadataOutputViewV1*) {
             ++sinkOutputs;
             return true;
         };
@@ -1983,7 +2029,7 @@ void asyncOutputsBothPaths() {
         CHECK(sinkOutputs == 1);
 
         RuntimeProcessCallbacks reject;
-        reject.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&) { return false; };
+        reject.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView&, const RuntimeFrameMetadataOutputViewV1*) { return false; };
         ProcessFailureCode code = ProcessFailureCode::None;
         CHECK(!runtime.process(RuntimeInput{}, reject, &failed, &code));
         CHECK(failed && code == ProcessFailureCode::OutputRefused);
@@ -2009,7 +2055,7 @@ void throwingBorrowedViewReleasesLease() {
     const int before = fixtureCounter(lib, "fixture_lease_releases");
     CHECK(before >= 0);
     RuntimeProcessCallbacks reject;
-    reject.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&) -> bool {
+    reject.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&, const RuntimeFrameMetadataOutputViewV1*) -> bool {
         throw std::runtime_error("host view sink failed");
     };
     bool failed = false;
@@ -2027,7 +2073,7 @@ void throwingBorrowedViewReleasesLease() {
     CHECK(leasesAtDiagnostic == before + 1);
     CHECK(fixtureCounter(lib, "fixture_lease_releases") == before + 1);
     RuntimeProcessCallbacks accept;
-    accept.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&) { return true; };
+    accept.frameViewOutput = [](const OutputDestination&, const RuntimeFrameView&, const RuntimeFrameMetadataOutputViewV1*) { return true; };
     CHECK(runtime.process(RuntimeInput{}, accept, &failed, &code));
     CHECK(!failed && code == ProcessFailureCode::None);
     CHECK(fixtureCounter(lib, "fixture_lease_releases") == before + 2);
@@ -2247,7 +2293,7 @@ void nestedOutputScopeRestored() {
 
         int innerDelivered = 0;
         RuntimeProcessCallbacks innerCallbacks;
-        innerCallbacks.frameViewOutput = [&](const OutputDestination& destination, const RuntimeFrameView& frame) {
+        innerCallbacks.frameViewOutput = [&](const OutputDestination& destination, const RuntimeFrameView& frame, const RuntimeFrameMetadataOutputViewV1*) {
             if (!destination.isUnassignedAnonymous() || frame.image.width != 2 || frame.image.stride != 2) {
                 return false;
             }
@@ -3695,6 +3741,980 @@ void generatedLifecycleSurvivesException() {
     cleanupDir(dir);
 }
 
+struct DirectGeometryOutputCapture {
+    int legacyCalls = 0;
+    int metadataCalls = 0;
+    bool hasRangeGeometry = false;
+    RuntimeRangeGeometryViewV1 geometry{};
+    std::string geometryResourceId;
+};
+
+void directGeometryLogCallback(const char* message, int, void* userData) {
+    if (auto* logs = static_cast<std::vector<std::string>*>(userData)) {
+        logs->push_back(message ? message : "");
+    }
+}
+
+void directGeometryLegacyCallback(
+    const RuntimeOutputDestinationView*, const RuntimeFrameView*, std::uint64_t, void* userData) {
+    ++static_cast<DirectGeometryOutputCapture*>(userData)->legacyCalls;
+}
+
+void directGeometryMetadataCallback(
+    const RuntimeOutputDestinationView*, const RuntimeFrameView*,
+    const RuntimeFrameMetadataOutputViewV1* metadata, std::uint64_t, void* userData) {
+    auto* capture = static_cast<DirectGeometryOutputCapture*>(userData);
+    ++capture->metadataCalls;
+    if (metadata && metadata->rangeGeometry) {
+        capture->hasRangeGeometry = true;
+        capture->geometry = metadata->rangeGeometry->geometry;
+        if (metadata->rangeGeometry->resourceId) {
+            capture->geometryResourceId.assign(metadata->rangeGeometry->resourceId,
+                                               metadata->rangeGeometry->resourceIdBytes);
+        }
+    }
+}
+
+const char* kRangeGeometryRouteScript = R"SCRIPT(
+#include <cstdio>
+int publish = 0; // @interactive-range(0, 3)
+auto printNumber = [](double value) {
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.17g", value);
+    cout << text;
+};
+cout << "user-code-ran" << endl;
+auto frame = get();
+const Range& input = frame.range();
+if (!input.isValid()) throw std::runtime_error("range input invalid");
+cout << "type=" << input.xyCoordinateMode() << "," << static_cast<int>(input.nativeUnit()) << endl;
+cout << "z="; printNumber(input.zScale()); cout << ","; printNumber(input.zOffset()); cout << endl;
+const auto geometry = input.geometry();
+if (geometry) {
+    cout << "geometry=" << static_cast<int>(geometry->xyCoordinateMode) << ","
+         << static_cast<int>(geometry->lengthUnit) << ",";
+    printNumber(geometry->xScale); cout << ",";
+    printNumber(geometry->yScale); cout << ",";
+    printNumber(geometry->xOffset); cout << ",";
+    printNumber(geometry->yOffset); cout << ",";
+    printNumber(geometry->xRowStep); cout << ",";
+    printNumber(geometry->yColumnStep); cout << endl;
+} else {
+    cout << "geometry=none" << endl;
+}
+const auto point = input.preciseNativeXY(1, 1);
+if (point) {
+    cout << "point="; printNumber((*point)[0]); cout << ","; printNumber((*point)[1]); cout << endl;
+} else {
+    cout << "point=none" << endl;
+}
+if (publish == 0) {
+    show(input);
+} else if (publish == 1) {
+    show(frame);
+} else if (publish == 2) {
+    show(frame.range());
+} else {
+    show(frame);
+    show(frame.range());
+    show(frame.range(), "NamedRange");
+    show(frame, "NamedFrame");
+}
+)SCRIPT";
+
+void rangeGeometryScriptRoute() {
+    fs::path dir;
+    const std::optional<std::string> lib =
+        buildGenerated("runtime-range-geometry-route", kRangeGeometryRouteScript, &dir);
+    if (!lib) return;
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *lib, kProcessSymbolName, specsOf(kRangeGeometryRouteScript)));
+    CHECK(runtime.initialize());
+
+    static const float inputZ[] = {1.5F, -2.25F, 0.0F, 4.0F};
+    static const unsigned char inputMask[] = {1U, 1U, 0U, 1U};
+    static const float inputX[] = {10.0F, 12.0F, 10.0F, 12.5F};
+    static const float inputY[] = {20.0F, 20.0F, 23.0F, 23.5F};
+
+    const auto makeInput = [](const RuntimeRangeGeometryViewV1& geometry, const bool withGeometry) {
+        RuntimeInput input;
+        input.range.width = 2;
+        input.range.height = 2;
+        input.range.zValues = inputZ;
+        input.range.validMask = inputMask;
+        input.range.resourceId = "range.calibrated";
+        applyRangeGeometry(input.range, geometry);
+        input.range.zScale = 2.0;
+        input.range.zOffset = 0.5;
+        if (geometry.xyCoordinateMode == RuntimeRangeGeometryModeV1::ExplicitXY) {
+            input.range.xValues = inputX;
+            input.range.yValues = inputY;
+        }
+        if (withGeometry) input.rangeGeometry = geometry;
+        return input;
+    };
+
+    std::vector<RuntimeFrame> outputs;
+    std::vector<OutputDestination> destinations;
+    RuntimeProcessCallbacks callbacks;
+    callbacks.frameOutput = [&](const OutputDestination& destination, RuntimeFrame&& frame) {
+        destinations.push_back(destination);
+        outputs.push_back(std::move(frame));
+    };
+
+    const auto invoke = [&](const RuntimeInput& input, const double publish) {
+        runtime.setParameter(0, publish);
+        logs.clear();
+        outputs.clear();
+        destinations.clear();
+        bool failed = true;
+        ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+        const bool published = runtime.process(input, callbacks, &failed, &code);
+        CHECK(published);
+        CHECK(!failed);
+        CHECK(code == ProcessFailureCode::None);
+    };
+    const auto checkLoggedGeometry = [&](const RuntimeRangeGeometryViewV1& expected) {
+        const auto fields = logFields(logs, "geometry=");
+        CHECK(fields && fields->size() == 8U);
+        if (fields && fields->size() == 8U) {
+            CHECK(std::stoi((*fields)[0]) == static_cast<int>(expected.xyCoordinateMode));
+            CHECK(std::stoi((*fields)[1]) == static_cast<int>(expected.lengthUnit));
+            CHECK(parseLoggedDouble((*fields)[2]) == expected.xScale);
+            CHECK(parseLoggedDouble((*fields)[3]) == expected.yScale);
+            CHECK(parseLoggedDouble((*fields)[4]) == expected.xOffset);
+            CHECK(parseLoggedDouble((*fields)[5]) == expected.yOffset);
+            CHECK(parseLoggedDouble((*fields)[6]) == expected.xRowStep);
+            CHECK(parseLoggedDouble((*fields)[7]) == expected.yColumnStep);
+        }
+    };
+    const auto checkLoggedType = [&](const int mode, const int unit) {
+        const auto fields = logFields(logs, "type=");
+        CHECK(fields && fields->size() == 2U);
+        if (fields && fields->size() == 2U) {
+            CHECK(std::stoi((*fields)[0]) == mode);
+            CHECK(std::stoi((*fields)[1]) == unit);
+        }
+    };
+    const auto checkLoggedZ = [&](const double scale, const double offset) {
+        const auto fields = logFields(logs, "z=");
+        CHECK(fields && fields->size() == 2U);
+        if (fields && fields->size() == 2U) {
+            CHECK(parseLoggedDouble((*fields)[0]) == scale);
+            CHECK(parseLoggedDouble((*fields)[1]) == offset);
+        }
+    };
+
+    const RuntimeRangeGeometryViewV1 affineMicrometers{
+        RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+        -2.0, 3.0, 1.0e9 + 0.125, -1.0e9 - 0.25, 0.5, -0.75};
+
+    // (a) Affine micrometers with a large origin and non-zero cross terms.
+    {
+        const RuntimeInput input = makeInput(affineMicrometers, true);
+        invoke(input, 0.0);
+        CHECK(outputs.size() == 1U);
+        checkLoggedType(3, 1);
+        checkLoggedZ(2.0, 0.5);
+        checkLoggedGeometry(affineMicrometers);
+        const auto point = logFields(logs, "point=");
+        CHECK(point && point->size() == 2U);
+        if (point && point->size() == 2U) {
+            CHECK(parseLoggedDouble((*point)[0]) == 999999998.625);
+            CHECK(parseLoggedDouble((*point)[1]) == -999999998.0);
+        }
+        CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+        if (outputs.size() == 1U && outputs[0].range.has_value()) {
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.resourceId == "range");
+            CHECK(range.xyCoordinateMode == 3);
+            CHECK(range.lengthUnit == RuntimeLengthUnit::Micrometer);
+            CHECK(range.xScale == affineMicrometers.xScale);
+            CHECK(range.yScale == affineMicrometers.yScale);
+            CHECK(range.xOffset == affineMicrometers.xOffset);
+            CHECK(range.yOffset == affineMicrometers.yOffset);
+            CHECK(range.zScale == 2.0);
+            CHECK(range.zOffset == 0.5);
+            CHECK(range.zValues.toVector() == std::vector<float>({1.5F, -2.25F, 0.0F, 4.0F}));
+            CHECK(range.validMask.toVector() == std::vector<unsigned char>({1U, 1U, 0U, 1U}));
+            CHECK(range.xValues.empty() && range.yValues.empty());
+            CHECK(range.geometry.has_value());
+            if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, affineMicrometers));
+        }
+    }
+
+    // (b) Unspecified stays Unspecified in both directions.
+    {
+        const RuntimeRangeGeometryViewV1 unspecified{
+            RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Unspecified,
+            0.5, -1.25, 10.0, -20.0, 1.5, -0.25};
+        const RuntimeInput input = makeInput(unspecified, true);
+        invoke(input, 0.0);
+        CHECK(outputs.size() == 1U);
+        checkLoggedType(3, 3);
+        checkLoggedGeometry(unspecified);
+        const auto point = logFields(logs, "point=");
+        CHECK(point && point->size() == 2U);
+        if (point && point->size() == 2U) {
+            CHECK(parseLoggedDouble((*point)[0]) == 12.0);
+            CHECK(parseLoggedDouble((*point)[1]) == -21.5);
+        }
+        CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+        if (outputs.size() == 1U && outputs[0].range.has_value()) {
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.lengthUnit == RuntimeLengthUnit::Unspecified);
+            CHECK(range.xyCoordinateMode == 3);
+            CHECK(range.geometry.has_value());
+            if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, unspecified));
+        }
+    }
+
+    // (c) Frame, show(Range) and named outputs each carry the companion with their own ID.
+    {
+        const RuntimeInput input = makeInput(affineMicrometers, true);
+        invoke(input, 3.0);
+        CHECK(outputs.size() == 4U);
+        CHECK(destinations.size() == 4U);
+        if (outputs.size() == 4U && destinations.size() == 4U) {
+            CHECK(destinations[0].isUnassignedAnonymous());
+            CHECK(destinations[1].isUnassignedAnonymous());
+            CHECK(destinations[2] == *OutputDestination::namedTab("NamedRange"));
+            CHECK(destinations[3] == *OutputDestination::namedTab("NamedFrame"));
+            const char* expectedIds[] = {"range.calibrated", "range", "range", "range.calibrated"};
+            for (std::size_t index = 0; index < 4U; ++index) {
+                CHECK(outputs[index].range.has_value());
+                if (!outputs[index].range.has_value()) continue;
+                const RuntimeRange& range = *outputs[index].range;
+                CHECK(range.resourceId == expectedIds[index]);
+                CHECK(range.lengthUnit == RuntimeLengthUnit::Micrometer);
+                CHECK(range.xyCoordinateMode == 3);
+                CHECK(range.geometry.has_value());
+                if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, affineMicrometers));
+            }
+        }
+    }
+
+    // (d) Legacy modes still behave as before, with and without a companion.
+    {
+        const RuntimeRangeGeometryViewV1 pixelGrid{
+            RuntimeRangeGeometryModeV1::PixelGrid, RuntimeRangeGeometryUnitV1::Millimeter,
+            1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+        const RuntimeRangeGeometryViewV1 uniform{
+            RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+            0.5, -0.25, 10.0, -20.0, 0.0, 0.0};
+        const RuntimeRangeGeometryViewV1 explicitXy{
+            RuntimeRangeGeometryModeV1::ExplicitXY, RuntimeRangeGeometryUnitV1::Nanometer,
+            1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+        const auto runLegacyCase = [&](const RuntimeRangeGeometryViewV1& geometry, const bool withGeometry) {
+            const RuntimeInput input = makeInput(geometry, withGeometry);
+            invoke(input, 0.0);
+            CHECK(outputs.size() == 1U);
+            CHECK(destinations.size() == 1U);
+            checkLoggedType(static_cast<int>(geometry.xyCoordinateMode), static_cast<int>(geometry.lengthUnit));
+            checkLoggedZ(2.0, 0.5);
+            CHECK(outputs.size() == 1U && outputs[0].range.has_value());
+            if (outputs.size() != 1U || !outputs[0].range.has_value()) return;
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.xyCoordinateMode == static_cast<int>(geometry.xyCoordinateMode));
+            CHECK(range.lengthUnit == static_cast<RuntimeLengthUnit>(geometry.lengthUnit));
+            CHECK(range.zValues.toVector() == std::vector<float>({1.5F, -2.25F, 0.0F, 4.0F}));
+            if (withGeometry) {
+                CHECK(range.geometry.has_value());
+                if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, geometry));
+                checkLoggedGeometry(geometry);
+            } else {
+                CHECK(!range.geometry.has_value());
+                const auto fields = logFields(logs, "geometry=");
+                CHECK(fields && fields->size() == 1U && (*fields)[0] == "none");
+                const auto point = logFields(logs, "point=");
+                CHECK(point && point->size() == 1U && (*point)[0] == "none");
+            }
+            if (geometry.xyCoordinateMode == RuntimeRangeGeometryModeV1::ExplicitXY) {
+                CHECK(range.xValues.toVector() == std::vector<float>({10.0F, 12.0F, 10.0F, 12.5F}));
+                CHECK(range.yValues.toVector() == std::vector<float>({20.0F, 20.0F, 23.0F, 23.5F}));
+            }
+        };
+        runLegacyCase(pixelGrid, false);
+        runLegacyCase(pixelGrid, true);
+        runLegacyCase(uniform, false);
+        runLegacyCase(uniform, true);
+        runLegacyCase(explicitXy, false);
+        runLegacyCase(explicitXy, true);
+    }
+
+    // (e) Input refusals happen before user code runs.
+    {
+        const auto expectRefused = [&](const RuntimeInput& input, const char* reason) {
+            runtime.setParameter(0, 0.0);
+            logs.clear();
+            outputs.clear();
+            destinations.clear();
+            bool failed = false;
+            ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+            const bool published = runtime.process(input, callbacks, &failed, &code);
+            CHECK(!published);
+            CHECK(failed);
+            CHECK(code == ProcessFailureCode::None);
+            CHECK(outputs.empty());
+            CHECK(destinations.empty());
+            CHECK(logContains(logs, reason));
+            CHECK(!logContains(logs, "user-code-ran"));
+        };
+        {
+            const RuntimeInput input = makeInput(affineMicrometers, false);
+            expectRefused(input, "requires geometry metadata");
+        }
+        {
+            const RuntimeRangeGeometryViewV1 unspecifiedUniform{
+                RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Unspecified,
+                0.5, 0.25, 10.0, 20.0, 0.0, 0.0};
+            const RuntimeInput input = makeInput(unspecifiedUniform, false);
+            expectRefused(input, "requires geometry metadata");
+        }
+        const RuntimeRangeGeometryViewV1 uniform{
+            RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+            0.5, 0.25, 10.0, 20.0, 0.0, 0.0};
+        const auto expectMismatch = [&](const RuntimeRangeGeometryViewV1& geometry) {
+            RuntimeInput input = makeInput(uniform, false);
+            input.rangeGeometry = geometry;
+            expectRefused(input, "does not match the selected Range or is not usable");
+        };
+        {
+            auto geometry = uniform;
+            geometry.xyCoordinateMode = RuntimeRangeGeometryModeV1::PixelGrid;
+            expectMismatch(geometry);
+            geometry = uniform;
+            geometry.lengthUnit = RuntimeRangeGeometryUnitV1::Millimeter;
+            expectMismatch(geometry);
+            geometry = uniform;
+            geometry.xScale = 0.75;
+            expectMismatch(geometry);
+            geometry = uniform;
+            geometry.yScale = 0.5;
+            expectMismatch(geometry);
+            geometry = uniform;
+            geometry.xOffset = 11.0;
+            expectMismatch(geometry);
+            geometry = uniform;
+            geometry.yOffset = 21.0;
+            expectMismatch(geometry);
+        }
+        {
+            const RuntimeRangeGeometryViewV1 affine{
+                RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+                1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+            {
+                auto bad = affine;
+                bad.xRowStep = std::numeric_limits<double>::infinity();
+                RuntimeInput input = makeInput(affine, false);
+                input.rangeGeometry = bad;
+                expectRefused(input, "does not match the selected Range or is not usable");
+            }
+            {
+                auto bad = affine;
+                bad.xRowStep = 1.0;
+                bad.yColumnStep = 1.0;
+                RuntimeInput input = makeInput(affine, false);
+                input.rangeGeometry = bad;
+                expectRefused(input, "does not match the selected Range or is not usable");
+            }
+            {
+                RuntimeInput input = makeInput(affine, false);
+                input.range.xValues = inputX;
+                input.range.yValues = inputY;
+                input.rangeGeometry = affine;
+                expectRefused(input, "does not match the selected Range or is not usable");
+            }
+        }
+        {
+            auto bad = uniform;
+            bad.xRowStep = 0.5;
+            RuntimeInput input = makeInput(uniform, false);
+            input.rangeGeometry = bad;
+            expectRefused(input, "does not match the selected Range or is not usable");
+        }
+        {
+            const RuntimeRangeGeometryViewV1 zeroScale{
+                RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+                0.0, 0.25, 10.0, 20.0, 0.0, 0.0};
+            RuntimeInput input = makeInput(zeroScale, false);
+            input.rangeGeometry = zeroScale;
+            expectRefused(input, "does not match the selected Range or is not usable");
+        }
+        {
+            const RuntimeRangeGeometryViewV1 explicitNoPlanes{
+                RuntimeRangeGeometryModeV1::ExplicitXY, RuntimeRangeGeometryUnitV1::Micrometer,
+                1.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+            RuntimeInput input = makeInput(explicitNoPlanes, false);
+            input.range.xValues = nullptr;
+            input.range.yValues = nullptr;
+            input.rangeGeometry = explicitNoPlanes;
+            expectRefused(input, "does not match the selected Range or is not usable");
+        }
+        {
+            const RuntimeRangeGeometryViewV1 badGrid{
+                RuntimeRangeGeometryModeV1::PixelGrid, RuntimeRangeGeometryUnitV1::Millimeter,
+                2.0, 1.0, 0.0, 0.0, 0.0, 0.0};
+            RuntimeInput input = makeInput(badGrid, false);
+            input.rangeGeometry = badGrid;
+            expectRefused(input, "does not match the selected Range or is not usable");
+        }
+    }
+
+    runtime.release();
+    cleanupDir(dir);
+}
+
+void rangeGeometryOldLibraryCompatibility() {
+    if (!fixturesUsable("rangeGeometryOldLibraryCompatibility")) return;
+    const fs::path dir = unicodeTempDir("runtime-range-geometry-old");
+    const char* source = R"FIXTURE(
+#include "builder/script/runtime.hpp"
+
+using namespace builder::script;
+
+#ifndef OLD_VERSION_VALUE
+#define OLD_VERSION_VALUE "0.0.0"
+#endif
+#ifndef OLD_IDENTITY_VALUE
+#define OLD_IDENTITY_VALUE "0.0.0+old"
+#endif
+
+#if defined(_WIN32)
+#define OLD_EXPORT extern "C" __declspec(dllexport)
+#else
+#define OLD_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+static int calls = 0;
+
+OLD_EXPORT const char* builder_engine_version() { return OLD_VERSION_VALUE; }
+OLD_EXPORT const char* builder_engine_build_identity() { return OLD_IDENTITY_VALUE; }
+OLD_EXPORT std::int32_t initialize_script() { return 0; }
+OLD_EXPORT std::int32_t release_script() { return 0; }
+OLD_EXPORT int old_calls() { return calls; }
+OLD_EXPORT std::int32_t process_frame(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double*, std::int32_t) { ++calls; return 0; }
+)FIXTURE";
+    const auto planIsMsvc = [](const engine::CompilePlan& plan) {
+        return plan.compilerPath.find("cl.exe") != std::string::npos
+            || plan.compilerPath.find("clang-cl") != std::string::npos;
+    };
+    const auto tweak = [&planIsMsvc](engine::CompilePlan& plan) {
+        insertDefine(plan, "OLD_VERSION_VALUE=\"" + std::string(builder::kVersion) + "\"", planIsMsvc(plan));
+        insertDefine(plan, "OLD_IDENTITY_VALUE=\"" + std::string(builder::kBuildIdentity) + "\"", planIsMsvc(plan));
+    };
+    std::string reason;
+    const auto legacy = compileFixture(dir, "old_geometry.cpp", source, tweak, &reason);
+    CHECK(legacy.has_value());
+    if (!legacy) return;
+
+    Runtime runtime;
+    std::vector<std::string> logs;
+    runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+    CHECK(loadOk(runtime, *legacy, kProcessSymbolName));
+    CHECK(runtime.initialize());
+    RuntimeProcessCallbacks callbacks;
+    int delivered = 0;
+    callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&&) { ++delivered; };
+
+    static const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
+    const RuntimeRangeGeometryViewV1 uniform{
+        RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+        0.5, 0.25, 10.0, 20.0, 0.0, 0.0};
+    RuntimeInput legacyDomain;
+    legacyDomain.range.width = 2;
+    legacyDomain.range.height = 2;
+    legacyDomain.range.zValues = z;
+    legacyDomain.range.resourceId = "range.old";
+    applyRangeGeometry(legacyDomain.range, uniform);
+
+    bool failed = true;
+    ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+    CHECK(!runtime.process(legacyDomain, callbacks, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(delivered == 0 && fixtureCounter(*legacy, "old_calls") == 1);
+
+    // A legacy-domain Range with geometry still uses the existing entry unchanged.
+    legacyDomain.rangeGeometry = uniform;
+    failed = true;
+    code = ProcessFailureCode::RuntimeFailed;
+    logs.clear();
+    CHECK(!runtime.process(legacyDomain, callbacks, &failed, &code));
+    CHECK(!failed && code == ProcessFailureCode::None);
+    CHECK(delivered == 0 && fixtureCounter(*legacy, "old_calls") == 2);
+    CHECK(!logContains(logs, "does not support the Range geometry metadata route"));
+
+    // Affine input needs the new exports and must not reach the old entry point.
+    const RuntimeRangeGeometryViewV1 affine{
+        RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+        1.0, 1.0, 0.0, 0.0, 0.5, 0.25};
+    RuntimeInput affineInput = legacyDomain;
+    applyRangeGeometry(affineInput.range, affine);
+    affineInput.rangeGeometry = affine;
+    failed = false;
+    code = ProcessFailureCode::RuntimeFailed;
+    logs.clear();
+    CHECK(!runtime.process(affineInput, callbacks, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::None);
+    CHECK(delivered == 0 && fixtureCounter(*legacy, "old_calls") == 2);
+    CHECK(logContains(logs, "does not support the Range geometry metadata route"));
+
+    affineInput.rangeGeometry.reset();
+    failed = false;
+    code = ProcessFailureCode::RuntimeFailed;
+    logs.clear();
+    CHECK(!runtime.process(affineInput, callbacks, &failed, &code));
+    CHECK(failed && code == ProcessFailureCode::None);
+    CHECK(fixtureCounter(*legacy, "old_calls") == 2);
+    CHECK(logContains(logs, "requires geometry metadata"));
+
+    runtime.release();
+    cleanupDir(dir);
+}
+
+void rangeGeometryOutputValidation() {
+    if (!fixturesUsable("rangeGeometryOutputValidation")) return;
+    const fs::path dir = unicodeTempDir("runtime-range-geometry-output");
+    const char* source = R"FIXTURE(
+#include "builder/script/runtime.hpp"
+
+#include <cstdint>
+
+using namespace builder::script;
+
+#ifndef FIXTURE_VERSION_VALUE
+#define FIXTURE_VERSION_VALUE "0.0.0"
+#endif
+#ifndef FIXTURE_IDENTITY_VALUE
+#define FIXTURE_IDENTITY_VALUE "0.0.0+fixture"
+#endif
+
+#if defined(_WIN32)
+#define FIXTURE_EXPORT extern "C" __declspec(dllexport)
+#else
+#define FIXTURE_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
+
+namespace {
+
+using LegacyCallback = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*, std::uint64_t, void*);
+using MetadataCallback = void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*, const RuntimeFrameMetadataOutputViewV1*, std::uint64_t, void*);
+
+LegacyCallback legacyCallback = nullptr;
+void* legacyUserData = nullptr;
+MetadataCallback metadataCallback = nullptr;
+void* metadataUserData = nullptr;
+
+const float kZ[] = {1.0F, 2.0F, 3.0F, 4.0F};
+const unsigned char kPixels[] = {1U, 2U, 3U, 4U};
+const char kRangeId[] = "range.out";
+const char kOtherId[] = "range.other";
+
+RuntimeOutputDestinationView anonymousDest() {
+    return RuntimeOutputDestinationView{1U, {0U, 0U, 0U}, 0U, nullptr, 0U};
+}
+
+RuntimeRangeGeometryViewV1 affineGeometry() {
+    return RuntimeRangeGeometryViewV1{
+        RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+        1.0, 1.0, 1.0e9 + 0.125, -2.0, 0.5, 0.25};
+}
+
+void fillRange(RuntimeRangeView& range, const RuntimeRangeGeometryViewV1& geometry, const char* id) {
+    range.width = 2;
+    range.height = 2;
+    range.zValues = kZ;
+    range.resourceId = id;
+    range.xyCoordinateMode = static_cast<std::int32_t>(geometry.xyCoordinateMode);
+    range.lengthUnit = static_cast<std::int32_t>(geometry.lengthUnit);
+    range.xScale = geometry.xScale;
+    range.yScale = geometry.yScale;
+    range.xOffset = geometry.xOffset;
+    range.yOffset = geometry.yOffset;
+    range.zScale = 2.0;
+    range.zOffset = 0.5;
+}
+
+void emitVariant(const int variant) {
+    const RuntimeOutputDestinationView dest = anonymousDest();
+    RuntimeFrameView frame{};
+    frame.presentMask = 2U;
+    if (variant == 4) {
+        fillRange(frame.range, affineGeometry(), kRangeId);
+        if (legacyCallback) legacyCallback(&dest, &frame, 0, legacyUserData);
+        return;
+    }
+    if (variant == 6) {
+        frame.presentMask = 1U;
+        frame.image.data = kPixels;
+        frame.image.width = 2;
+        frame.image.height = 2;
+        frame.image.channels = 1;
+        frame.image.stride = 2;
+        frame.image.pixelFormat = 1;
+        frame.image.bitsPerPixel = 8;
+        const auto geometry = affineGeometry();
+        RuntimeRangeGeometryResourceViewV1 companion{
+            kRangeId, static_cast<std::uint32_t>(sizeof(kRangeId) - 1U), 0U, geometry};
+        RuntimeFrameMetadataOutputViewV1 metadata{&companion, nullptr};
+        if (metadataCallback) metadataCallback(&dest, &frame, &metadata, 0, metadataUserData);
+        return;
+    }
+    if (variant == 5) {
+        const RuntimeRangeGeometryViewV1 uniform{
+            RuntimeRangeGeometryModeV1::UniformPhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+            0.5, 0.25, 10.0, 20.0, 0.0, 0.0};
+        fillRange(frame.range, uniform, kRangeId);
+        if (metadataCallback) metadataCallback(&dest, &frame, nullptr, 0, metadataUserData);
+        return;
+    }
+    const auto geometry = affineGeometry();
+    fillRange(frame.range, geometry, kRangeId);
+    RuntimeFrameMetadataOutputViewV1 metadata{};
+    RuntimeRangeGeometryResourceViewV1 companion{
+        kRangeId, static_cast<std::uint32_t>(sizeof(kRangeId) - 1U), 0U, geometry};
+    if (variant == 0) {
+        metadata.rangeGeometry = &companion;
+    } else if (variant == 1) {
+        metadata.rangeGeometry = nullptr;
+    } else if (variant == 2) {
+        companion.resourceId = kOtherId;
+        companion.resourceIdBytes = static_cast<std::uint32_t>(sizeof(kOtherId) - 1U);
+        metadata.rangeGeometry = &companion;
+    } else if (variant == 3) {
+        companion.geometry.xRowStep = 1.0;
+        companion.geometry.yColumnStep = 1.0;
+        metadata.rangeGeometry = &companion;
+    }
+    if (metadataCallback) metadataCallback(&dest, &frame, &metadata, 0, metadataUserData);
+}
+
+} // namespace
+
+FIXTURE_EXPORT const char* builder_engine_version() { return FIXTURE_VERSION_VALUE; }
+FIXTURE_EXPORT const char* builder_engine_build_identity() { return FIXTURE_IDENTITY_VALUE; }
+FIXTURE_EXPORT void set_script_frame_output_callback(LegacyCallback callback, void* userData) {
+    legacyCallback = callback;
+    legacyUserData = userData;
+}
+FIXTURE_EXPORT void set_script_frame_metadata_output_callback_v1(MetadataCallback callback, void* userData) {
+    metadataCallback = callback;
+    metadataUserData = userData;
+}
+FIXTURE_EXPORT std::int32_t initialize_script() {
+    emitVariant(0);
+    emitVariant(5);
+    return 0;
+}
+FIXTURE_EXPORT std::int32_t release_script() { return 0; }
+FIXTURE_EXPORT std::int32_t process_geometry_output(
+    const unsigned char*, std::int32_t, std::int32_t, std::int32_t, std::int32_t,
+    std::int32_t, std::int32_t, std::int32_t,
+    const RuntimeRangeView*, const RuntimePointCloudView*,
+    const RuntimeImageResourceView*, std::int32_t,
+    const double* params, std::int32_t paramCount) {
+    emitVariant(params && paramCount > 0 ? static_cast<int>(params[0]) : 0);
+    return 0;
+}
+)FIXTURE";
+    const auto planIsMsvc = [](const engine::CompilePlan& plan) {
+        return plan.compilerPath.find("cl.exe") != std::string::npos
+            || plan.compilerPath.find("clang-cl") != std::string::npos;
+    };
+    const auto tweak = [&planIsMsvc](engine::CompilePlan& plan) {
+        insertDefine(plan, "FIXTURE_VERSION_VALUE=\"" + std::string(builder::kVersion) + "\"", planIsMsvc(plan));
+        insertDefine(plan, "FIXTURE_IDENTITY_VALUE=\"" + std::string(builder::kBuildIdentity) + "\"", planIsMsvc(plan));
+    };
+    std::string reason;
+    const auto lib = compileFixture(dir, "geometry_output_fixture.cpp", source, tweak, &reason);
+    CHECK(lib.has_value());
+    if (!lib) return;
+    const RuntimeRangeGeometryViewV1 affine{
+        RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+        1.0, 1.0, 1.0e9 + 0.125, -2.0, 0.5, 0.25};
+    RuntimeParameterSpec spec;
+    spec.name = "variant";
+    spec.minValue = 0.0;
+    spec.maxValue = 10.0;
+    spec.defaultValue = 0.0;
+    spec.decimals = 0;
+    const auto checkSinkCompanion = [&](const RuntimeFrameView& view,
+                                        const RuntimeFrameMetadataOutputViewV1* metadata) {
+        CHECK(metadata != nullptr);
+        if (!metadata) return false;
+        CHECK(metadata->rasterCoverage == nullptr);
+        CHECK(metadata->rangeGeometry != nullptr);
+        if (!metadata->rangeGeometry) return false;
+        const RuntimeRangeGeometryResourceViewV1& companion = *metadata->rangeGeometry;
+        CHECK(companion.resourceId != nullptr);
+        if (companion.resourceId) {
+            CHECK(companion.resourceIdBytes == static_cast<std::uint32_t>(sizeof("range.out") - 1U));
+            CHECK(std::string_view(companion.resourceId, companion.resourceIdBytes) == "range.out");
+        }
+        CHECK(companion.geometry.xyCoordinateMode == RuntimeRangeGeometryModeV1::AffinePhysical);
+        CHECK(companion.geometry.lengthUnit == RuntimeRangeGeometryUnitV1::Micrometer);
+        CHECK(companion.geometry.xScale == affine.xScale);
+        CHECK(companion.geometry.yScale == affine.yScale);
+        CHECK(companion.geometry.xOffset == affine.xOffset);
+        CHECK(companion.geometry.yOffset == affine.yOffset);
+        CHECK(companion.geometry.xRowStep == affine.xRowStep);
+        CHECK(companion.geometry.yColumnStep == affine.yColumnStep);
+        CHECK(view.range.xyCoordinateMode == 3);
+        CHECK(view.range.lengthUnit == 1);
+        CHECK(view.range.resourceId != nullptr && std::string_view(view.range.resourceId) == "range.out");
+        return true;
+    };
+
+    // The independent initialize outputs reach the owned consumer with geometry.
+    {
+        Runtime runtime;
+        std::vector<RuntimeOutput> consumed;
+        runtime.setOutputConsumer([&](RuntimeOutput&& output) { consumed.push_back(std::move(output)); });
+        CHECK(loadOk(runtime, *lib, "process_geometry_output", {spec}));
+        CHECK(runtime.initialize());
+        CHECK(consumed.size() == 2U);
+        if (consumed.size() == 2U && consumed[0].frame.range.has_value()) {
+            const RuntimeRange& range = *consumed[0].frame.range;
+            CHECK(range.resourceId == "range.out");
+            CHECK(range.xyCoordinateMode == 3);
+            CHECK(range.lengthUnit == RuntimeLengthUnit::Micrometer);
+            CHECK(range.zScale == 2.0 && range.zOffset == 0.5);
+            CHECK(range.zValues.toVector() == std::vector<float>({1.0F, 2.0F, 3.0F, 4.0F}));
+            CHECK(range.geometry.has_value());
+            if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, affine));
+        } else {
+            CHECK(false);
+        }
+        if (consumed.size() == 2U && consumed[1].frame.range.has_value()) {
+            const RuntimeRange& range = *consumed[1].frame.range;
+            CHECK(range.resourceId == "range.out");
+            CHECK(range.xyCoordinateMode == 1);
+            CHECK(range.lengthUnit == RuntimeLengthUnit::Micrometer);
+            CHECK(!range.geometry.has_value());
+        } else {
+            CHECK(false);
+        }
+        runtime.release();
+    }
+
+    // The async view sink receives the companion, and null metadata for a legacy Range.
+    {
+        Runtime runtime;
+        int sinkCalls = 0;
+        bool firstCompanionOk = false;
+        bool secondMetadataNull = false;
+        runtime.setOutputViewSink([&](const OutputDestination&, const RuntimeFrameView& view,
+                                      const RuntimeFrameMetadataOutputViewV1* metadata) {
+            ++sinkCalls;
+            if (sinkCalls == 1) {
+                firstCompanionOk = checkSinkCompanion(view, metadata);
+            } else if (sinkCalls == 2) {
+                secondMetadataNull = metadata == nullptr
+                    && view.range.xyCoordinateMode == 1 && view.range.lengthUnit == 1;
+            }
+            return true;
+        });
+        CHECK(loadOk(runtime, *lib, "process_geometry_output", {spec}));
+        CHECK(runtime.initialize());
+        CHECK(sinkCalls == 2);
+        CHECK(firstCompanionOk);
+        CHECK(secondMetadataNull);
+        runtime.release();
+    }
+
+    // Synchronous output validation and the synchronous view sink.
+    {
+        Runtime runtime;
+        std::vector<std::string> logs;
+        runtime.setLogCallback([&](const std::string& message, bool) { logs.push_back(message); });
+        CHECK(loadOk(runtime, *lib, "process_geometry_output", {spec}));
+        CHECK(runtime.initialize());
+        std::vector<RuntimeFrame> outputs;
+        RuntimeProcessCallbacks callbacks;
+        callbacks.frameOutput = [&](const OutputDestination&, RuntimeFrame&& frame) {
+            outputs.push_back(std::move(frame));
+        };
+        const auto runVariant = [&](const int variant, const bool expectSuccess, const char* logNeedle) {
+            runtime.setParameter(0, static_cast<double>(variant));
+            logs.clear();
+            outputs.clear();
+            bool failed = false;
+            ProcessFailureCode code = ProcessFailureCode::None;
+            const bool published = runtime.process(RuntimeInput{}, callbacks, &failed, &code);
+            if (expectSuccess) {
+                CHECK(published);
+                CHECK(!failed);
+                CHECK(code == ProcessFailureCode::None);
+                CHECK(outputs.size() == 1U);
+            } else {
+                CHECK(!published);
+                CHECK(failed);
+                CHECK(code == ProcessFailureCode::OutputRefused);
+                CHECK(outputs.empty());
+                if (logNeedle) CHECK(logContains(logs, logNeedle));
+            }
+        };
+        runVariant(0, true, nullptr);
+        if (outputs.size() == 1U && outputs[0].range.has_value()) {
+            const RuntimeRange& range = *outputs[0].range;
+            CHECK(range.geometry.has_value());
+            if (range.geometry) CHECK(sameRangeGeometry(*range.geometry, affine));
+        }
+        runVariant(1, false, "rejected an invalid frame payload");
+        runVariant(2, false, "rejected an invalid frame payload");
+        runVariant(3, false, "rejected an invalid frame payload");
+        runVariant(4, false, "rejected an invalid frame payload");
+        runVariant(5, true, nullptr);
+        if (outputs.size() == 1U && outputs[0].range.has_value()) {
+            CHECK(!outputs[0].range->geometry.has_value());
+            CHECK(outputs[0].range->xyCoordinateMode == 1);
+            CHECK(outputs[0].range->lengthUnit == RuntimeLengthUnit::Micrometer);
+        }
+        runVariant(6, false, "rejected an invalid frame payload");
+
+        int sinkCalls = 0;
+        bool sinkCompanionOk = false;
+        bool sinkLegacyNull = false;
+        RuntimeProcessCallbacks sinkCallbacks;
+        sinkCallbacks.frameViewOutput = [&](const OutputDestination&, const RuntimeFrameView& view,
+                                            const RuntimeFrameMetadataOutputViewV1* metadata) {
+            ++sinkCalls;
+            if (metadata) sinkCompanionOk = checkSinkCompanion(view, metadata);
+            else sinkLegacyNull = view.range.xyCoordinateMode == 1 && view.range.lengthUnit == 1;
+            return true;
+        };
+        runtime.setParameter(0, 0.0);
+        logs.clear();
+        sinkCalls = 0;
+        sinkCompanionOk = false;
+        sinkLegacyNull = false;
+        bool failed = true;
+        ProcessFailureCode code = ProcessFailureCode::RuntimeFailed;
+        CHECK(runtime.process(RuntimeInput{}, sinkCallbacks, &failed, &code));
+        CHECK(!failed && code == ProcessFailureCode::None);
+        CHECK(sinkCalls == 1);
+        CHECK(sinkCompanionOk);
+        CHECK(!sinkLegacyNull);
+
+        runtime.setParameter(0, 5.0);
+        logs.clear();
+        sinkCalls = 0;
+        sinkCompanionOk = false;
+        sinkLegacyNull = false;
+        failed = true;
+        code = ProcessFailureCode::RuntimeFailed;
+        CHECK(runtime.process(RuntimeInput{}, sinkCallbacks, &failed, &code));
+        CHECK(!failed && code == ProcessFailureCode::None);
+        CHECK(sinkCalls == 1);
+        CHECK(!sinkCompanionOk);
+        CHECK(sinkLegacyNull);
+
+        for (const int variant : {1, 2, 3}) {
+            runtime.setParameter(0, static_cast<double>(variant));
+            logs.clear();
+            sinkCalls = 0;
+            sinkCompanionOk = false;
+            sinkLegacyNull = false;
+            failed = false;
+            code = ProcessFailureCode::None;
+            CHECK(!runtime.process(RuntimeInput{}, sinkCallbacks, &failed, &code));
+            CHECK(failed && code == ProcessFailureCode::OutputRefused);
+            CHECK(sinkCalls == 0);
+            CHECK(logContains(logs, "rejected an invalid frame payload"));
+        }
+        runtime.release();
+    }
+
+    cleanupDir(dir);
+}
+
+void generatedGeometryRequiresMetadataCallback() {
+    fs::path dir;
+    const std::optional<std::string> lib =
+        buildGenerated("runtime-range-geometry-legacy-callback", kRangeGeometryRouteScript, &dir);
+    if (!lib) return;
+#if defined(_WIN32)
+    const HMODULE module = LoadLibraryW(pathFromUtf8(*lib).wstring().c_str());
+    if (!module) {
+        CHECK(module != nullptr);
+        cleanupDir(dir);
+        return;
+    }
+    const auto lookup = [module](const char* name) -> void* {
+        return reinterpret_cast<void*>(GetProcAddress(module, name));
+    };
+#else
+    void* const module = ::dlopen(lib->c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!module) {
+        CHECK(module != nullptr);
+        cleanupDir(dir);
+        return;
+    }
+    const auto lookup = [module](const char* name) -> void* { return ::dlsym(module, name); };
+#endif
+    using SetLog = void (*)(void (*)(const char*, int, void*), void*);
+    using SetLegacy = void (*)(void (*)(const RuntimeOutputDestinationView*, const RuntimeFrameView*,
+                                        std::uint64_t, void*), void*);
+    const auto setLog = reinterpret_cast<SetLog>(lookup("set_script_log_callback"));
+    const auto setLegacy = reinterpret_cast<SetLegacy>(lookup("set_script_frame_output_callback"));
+    const auto setMetadata = reinterpret_cast<RuntimeSetFrameMetadataOutputCallbackV1>(
+        lookup(kSetFrameMetadataOutputCallbackV1SymbolName));
+    const auto process = reinterpret_cast<RuntimeProcessFrameWithMetadataV1>(
+        lookup(kProcessWithMetadataV1SymbolName));
+    CHECK(lookup(kProcessWithSourcesSymbolName) != nullptr);
+    CHECK(setLog && setLegacy && setMetadata && process);
+    if (setLog && setLegacy && setMetadata && process) {
+        static const char rangeId[] = "direct.range";
+        static const float z[] = {1.0F, 2.0F, 3.0F, 4.0F};
+        const RuntimeRangeGeometryViewV1 geometry{
+            RuntimeRangeGeometryModeV1::AffinePhysical, RuntimeRangeGeometryUnitV1::Micrometer,
+            1.0, 1.0, 1.0e9 + 0.125, -2.0, 0.5, 0.25};
+        RuntimeRangeView range{};
+        range.width = 2;
+        range.height = 2;
+        range.zValues = z;
+        range.resourceId = rangeId;
+        applyRangeGeometry(range, geometry);
+        RuntimeRangeGeometryResourceViewV1 companion{
+            rangeId, static_cast<std::uint32_t>(sizeof(rangeId) - 1U), 0U, geometry};
+        RuntimeFrameMetadataInputViewV1 metadata{nullptr, &companion, nullptr};
+
+        std::vector<std::string> logs;
+        DirectGeometryOutputCapture capture;
+        setLog(&directGeometryLogCallback, &logs);
+        setLegacy(&directGeometryLegacyCallback, &capture);
+        setMetadata(nullptr, nullptr);
+        const std::int32_t legacyStatus = process(
+            nullptr, 0, 0, 0, 0, 0, 0, 0, &range, nullptr, nullptr, 0, nullptr, 0, &metadata);
+        CHECK(legacyStatus != 0);
+        CHECK(capture.legacyCalls == 0 && capture.metadataCalls == 0);
+        CHECK(logContains(logs, "Range geometry requires the frame metadata output callback"));
+
+        logs.clear();
+        capture = DirectGeometryOutputCapture{};
+        setMetadata(&directGeometryMetadataCallback, &capture);
+        const std::int32_t metadataStatus = process(
+            nullptr, 0, 0, 0, 0, 0, 0, 0, &range, nullptr, nullptr, 0, nullptr, 0, &metadata);
+        CHECK(metadataStatus == 0);
+        CHECK(capture.legacyCalls == 0 && capture.metadataCalls == 1);
+        CHECK(capture.hasRangeGeometry && sameRangeGeometry(capture.geometry, geometry));
+        CHECK(capture.geometryResourceId == "range");
+    }
+#if defined(_WIN32)
+    FreeLibrary(module);
+#else
+    ::dlclose(module);
+#endif
+    cleanupDir(dir);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -3730,6 +4750,10 @@ int main(int argc, char** argv) {
     unicodePathAndDependency();
     generatedPublishOnlyCompleted();
     generatedEchoInputs();
+    rangeGeometryScriptRoute();
+    rangeGeometryOldLibraryCompatibility();
+    rangeGeometryOutputValidation();
+    generatedGeometryRequiresMetadataCallback();
     significantBitsTravelThroughAScript();
     originalSourcesAreOptionalAndInvocationScoped();
     generatedWrapperPayloadSafety();

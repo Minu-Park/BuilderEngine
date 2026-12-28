@@ -12,6 +12,7 @@
 // static_asserts below pin their layout.
 
 #include "builder/script/abi.hpp"
+#include "builder/script/frame_metadata.hpp"
 #include "builder/script/output_destination.hpp"
 #include "builder/script/range_geometry.hpp"
 #include "builder/version.hpp"
@@ -405,6 +406,8 @@ struct RuntimeInput
     RuntimeRangeView range;
     RuntimePointCloudView pointCloud;
     RuntimeImageViewBuffer images;
+    /** Optional native geometry companion of the selected `range` resource. */
+    std::optional<RuntimeRangeGeometryViewV1> rangeGeometry;
 };
 
 // Layout pins for the ABI-facing view structs. The generated wrapper embeds
@@ -465,9 +468,14 @@ struct RuntimeOutput
  * @brief Receives one validated output frame view before the runtime copies anything.
  * @details The view's pointers stay valid only until the sink returns, so the sink writes the samples
  *          once into storage it owns, or references storage it recognizes. Returning false rejects the
- *          frame; the sink reports why through its own diagnostic.
+ *          frame; the sink reports why through its own diagnostic. `metadata` is null when the frame has
+ *          none and is borrowed until the sink returns; otherwise its `rangeGeometry` is the validated
+ *          companion of `view.range`. A sink must read `metadata->rangeGeometry` when `view.range` uses
+ *          mode 3 or unit 3, and must return false for metadata it cannot represent.
  */
-using FrameViewSink = std::function<bool(const OutputDestination& destination, const RuntimeFrameView& view)>;
+using FrameViewSink = std::function<bool(
+    const OutputDestination& destination, const RuntimeFrameView& view,
+    const RuntimeFrameMetadataOutputViewV1* metadata)>;
 
 /** @brief Consumer callbacks used while a generated script processes a frame. */
 struct RuntimeProcessCallbacks
@@ -517,8 +525,9 @@ public:
     void setOutputConsumer(OutputConsumer consumer);
 
     /**
-     * Routes outputs emitted outside a process call to @p sink as views. While it is set, such outputs
-     * skip the owned-copy conversion and `setOutputConsumer`; the sink owns the single copy.
+     * Routes outputs emitted outside a process call to @p sink as views with the same optional metadata
+     * view as synchronous frame output sinks. While it is set, such outputs skip the owned-copy
+     * conversion and `setOutputConsumer`; the sink owns the single copy.
      */
     void setOutputViewSink(FrameViewSink sink);
 
@@ -564,7 +573,8 @@ public:
 
     /**
      * Invokes the generated per-frame function as one output transaction.
-     * @param input Borrowed input views valid for the call duration.
+     * @param input Borrowed input views valid for the call duration. The optional
+     *        `input.rangeGeometry` describes `input.range` when present.
      * @param callbacks Output callbacks that translate synchronous events.
      * @param failed Optional caller-owned flag; true when this invocation failed
      *        rather than intentionally producing no output.
@@ -583,7 +593,8 @@ public:
         ProcessFailureCode* failureCode = nullptr);
 
     /** Optional original-component input; absent legacy export still uses process_frame unchanged.
-     * All descriptors and part bytes are borrowed for the invocation only. */
+     * Selected Range geometry comes from `input.rangeGeometry`. All descriptors and part bytes are
+     * borrowed for the invocation only. */
     bool processWithSources(
         const RuntimeInput& input,
         const RuntimeOriginalInputViewV1& originals,
@@ -609,6 +620,7 @@ private:
         const RuntimeRangeView* rangeView, const RuntimePointCloudView* pointCloudView,
         const RuntimeImageResourceView* images, std::int32_t imageCount,
         const double* params, std::int32_t paramCount, const RuntimeOriginalInputViewV1* originals);
+    using ProcessWithMetadataFunc = RuntimeProcessFrameWithMetadataV1;
     using VersionFunc = const char* (*)();
     using BuildIdentityFunc = const char* (*)();
     using InitializeScriptFunc = std::int32_t (*)();
@@ -619,6 +631,8 @@ private:
         const RuntimeOutputDestinationView* destination, const RuntimeFrameView* frame,
         std::uint64_t imageLeaseId, void* userData);
     using SetScriptFrameOutputCallbackFunc = void (*)(ScriptFrameOutputCallbackFunc callback, void* userData);
+    using ScriptFrameMetadataOutputCallbackFunc = RuntimeFrameMetadataOutputCallbackV1;
+    using SetScriptFrameMetadataOutputCallbackFunc = RuntimeSetFrameMetadataOutputCallbackV1;
     using ReleaseScriptImageOutputFunc = void (*)(std::uint64_t leaseId);
 
     void detachCallbacksLocked();
@@ -629,6 +643,12 @@ private:
     // here) must not unwind into the script or replace a refusal result.
     void dispatchLog(std::string_view message, bool isError) noexcept;
     void dispatchLog(std::string_view prefix, std::string_view detail, bool isError) noexcept;
+    void dispatchScriptFrameImpl(
+        const RuntimeOutputDestinationView* destination,
+        const RuntimeFrameView* frame,
+        const RuntimeFrameMetadataOutputViewV1* metadata,
+        std::uint64_t imageLeaseId,
+        void* userData);
 
     static void dispatchScriptLog(const char* message, int isError, void* userData);
     static void dispatchScriptFrame(
@@ -636,16 +656,24 @@ private:
         const RuntimeFrameView* frame,
         std::uint64_t imageLeaseId,
         void* userData);
+    static void dispatchScriptFrameMetadata(
+        const RuntimeOutputDestinationView* destination,
+        const RuntimeFrameView* frame,
+        const RuntimeFrameMetadataOutputViewV1* metadata,
+        std::uint64_t imageLeaseId,
+        void* userData);
 
     std::shared_ptr<detail::LibraryLoader> _loader;
     ProcessFrameFunc _func = nullptr;
     ProcessWithSourcesFunc _funcWithSources = nullptr;
+    ProcessWithMetadataFunc _funcWithMetadata = nullptr;
     VersionFunc _versionFunc = nullptr;
     BuildIdentityFunc _buildIdentityFunc = nullptr;
     InitializeScriptFunc _initializeFunc = nullptr;
     ReleaseScriptFunc _releaseFunc = nullptr;
     SetScriptLogCallbackFunc _setLogCallback = nullptr;
     SetScriptFrameOutputCallbackFunc _setFrameOutputCallback = nullptr;
+    SetScriptFrameMetadataOutputCallbackFunc _setFrameMetadataOutputCallback = nullptr;
     ReleaseScriptImageOutputFunc _releaseImageOutput = nullptr;
     bool _writesSignificantBits = false; // The library exports kImageSignificantBitsSymbolName.
     std::vector<RuntimeParameterSpec> _specs;
