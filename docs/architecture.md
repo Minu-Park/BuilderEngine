@@ -533,6 +533,19 @@ data-aware route and matching host/source rebuild are required before
 a script can consume the coverage data. No mixed activation or separate
 release is asserted by this data-only contract.
 
+The separate `builder/script/frame_metadata.hpp` composes the existing
+three metadata authorities for ordinary selected input frame data: original
+source table, selected Range geometry, and selected image coverage reports.
+Each pointer is independently optional; the existing owned geometry and
+coverage values keep their identities and ownership. For output, the companion
+contains only the selected Range geometry and explicitly reported coverage
+for the output's own image resources; there is no original-source output and
+no automatic propagation of coverage to a derived image. These additive
+borrowed data shapes are 24 and 16 bytes respectively on the supported 64-bit
+ABI, without widening any previously declared fixed view (including the
+16-byte geometry-only input). They specify data coexistence only: no callable
+entry, export, callback, runtime support or activation is introduced.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
