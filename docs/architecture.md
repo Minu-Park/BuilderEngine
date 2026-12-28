@@ -491,6 +491,16 @@ requires a coordinated consumer source rebuild, not a change to the generated
 library C ABI. No invocation or output callback yet populates that value;
 acceptance/validation and dispatch remain unchanged.
 
+`builder/script/range_geometry_data.hpp` supplies ordinary C++ value assembly
+for the selected Range: `retainRuntimeRangeGeometry` copies the matching
+borrowed companion's calibration into the existing owned value, while
+`viewRuntimeRangeGeometry` forms a temporary companion whose identity is
+borrowed from that same owned Range. Both preserve the existing native tuple,
+Z calibration, samples and masks; the temporary view does not outlive its
+owned identity. Legacy values without geometry remain unchanged. These are
+pure data helpers; they do not implement a runtime entry or callback and do
+not change the fixed C ABI.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
