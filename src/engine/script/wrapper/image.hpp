@@ -296,6 +296,7 @@ static std::size_t _dynamicFilterMinRowBytes(int width, int channels, ImagePixel
     return static_cast<std::size_t>(width) * perPixel;
 }
 
+namespace { class Frame; }
 class Image {
 public:
     Image() = default;
@@ -623,7 +624,10 @@ private:
         swap(_significantBits, other._significantBits);
         swap(_dynamicFilterEpoch, other._dynamicFilterEpoch);
         swap(_dynamicFilterWritableExposed, other._dynamicFilterWritableExposed);
+        swap(_dynamicFilterBinding, other._dynamicFilterBinding);
     }
+    friend Frame;
+    // A standalone Image copy has no frame slot. Moves transfer the binding with the image.
     _dynamicFilterStorageOrigin _dynamicFilterOrigin = _dynamicFilterStorageOrigin::Empty;
     std::shared_ptr<unsigned char[]> _storage;
     const unsigned char* _data = nullptr;
@@ -640,4 +644,5 @@ private:
     int _significantBits = 0;
     std::uint64_t _dynamicFilterEpoch = 0;
     bool _dynamicFilterWritableExposed = false;
+    std::shared_ptr<const void> _dynamicFilterBinding;
 };

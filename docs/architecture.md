@@ -539,14 +539,17 @@ output event. An owning C++ `RuntimeRasterCoverageValue` retains the
 IDs, optional part and report values by copy. Borrowed views must not
 outlive their owner. `RuntimeInput::rasterCoverage` supplies the input reports.
 The wrapper exposes each report through `Frame::rasterCoverage(index)`.
-Keep the frame alive while using the returned pointer. A missing report
+Keep the frame alive and its image collection unchanged while using the returned pointer. A missing report
 returns null. A report with `complete == false` and no regions explicitly
 describes an all-Unknown grid.
 
 Use `Frame::setRasterCoverage(index, report)` to declare coverage for an
 existing output image. The output image itself is authoritative and has
 no source part association. Showing an input frame does not implicitly
-declare output coverage. The Runtime validates report identities and
+declare output coverage. Assigning another image through `frame.image(index)`
+invalidates the previous report for that slot even if the dimensions match.
+Reading the image or editing its pixels in place keeps the report. Declare
+coverage again after replacing an image. The Runtime validates report identities and
 geometry before delivery. An owned `RuntimeFrame::rasterCoverage` snapshot
 retains the reports after the callback returns.
 

@@ -305,6 +305,42 @@ int rasterCoverageWrapperTests()
         || capture.reports[0].authorityId != "coverage-only"
         || capture.reports[0].kind != DynamicFilterAbi::RuntimeRasterCoverageKindV1::Complete) return 18;
 
+    // A mutable reference may be retained across a declaration. Reading or
+    // editing pixels keeps the report, but assigning a different image clears it.
+    Image& slot = inputFrame.image(0);
+    if (slot.at(0, 0) != 1U || !inputFrame.rasterCoverage(0)) return 21;
+    slot.mutableAt(0, 0) = 7U;
+    if (slot.at(0, 0) != 7U || !inputFrame.rasterCoverage(0)) return 22;
+    const Image sameSize = Image::create(2, 2, ImagePixelFormat::Mono8);
+    slot = sameSize;
+    if (inputFrame.rasterCoverage(0) || !inputFrame.rasterCoverage(1)) return 23;
+
+    // Old regions could still fit an unrelated grid, or invalidate a smaller
+    // one. Neither replacement may publish them or affect the second image.
+    inputFrame.setRasterCoverage(1, complete);
+    for (const bool smaller : {false, true}) {
+        inputFrame.setRasterCoverage(0, report);
+        slot.setSample(0, 0, 9.0);
+        if (!inputFrame.rasterCoverage(0)) return 24;
+        if (smaller) slot = Image::create(1, 1, ImagePixelFormat::Mono8);
+        else slot = sameSize;
+        const Frame copied = inputFrame;
+        const Frame cloned = inputFrame.clone();
+        for (const Frame* frame : {static_cast<const Frame*>(&inputFrame), &copied, &cloned}) {
+            if (frame->rasterCoverage(0) || !frame->rasterCoverage(1)) return 25;
+            capture.clearEvent();
+            capture.metadataCalls = 0;
+            publishFrame(*frame, destination);
+            if (capture.metadataCalls != 1 || capture.legacyCalls != 0 || !capture.hasRangeGeometry
+                || capture.reports.size() != 1U || capture.reports[0].imageId != "other") return 26;
+        }
+    }
+    inputFrame.setRasterCoverage(0, complete);
+    capture.clearEvent();
+    publishFrame(inputFrame, destination);
+    if (capture.reports.size() != 2U || capture.reports[0].imageId != "alias"
+        || capture.reports[0].authorityId != "alias" || capture.reports[0].hasPart) return 27;
+
     // The legacy callback cannot represent explicit coverage; refuse instead of
     // silently dropping it or emitting a second event.
     installCallbacks(capture, false, true);
