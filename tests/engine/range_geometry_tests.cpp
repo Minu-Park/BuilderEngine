@@ -162,6 +162,7 @@ static_assert(!CanViewRuntimeRangeGeometry<RuntimeRange&&>::value);
 static_assert(!CanViewRuntimeRangeGeometry<const RuntimeRange&&>::value);
 
 int rangeGeometryWrapperValueTests();
+int rasterCoverageValueTests();
 
 // Ordinary owned values only: no Runtime instance, callback, or script execution.
 int ownedRangeGeometryValueTests()
@@ -384,5 +385,7 @@ int main()
     const int ownedResult = ownedRangeGeometryValueTests();
     if (ownedResult != 0) return 14 + ownedResult;
     const int selectedResult = selectedRangeGeometryValueTests();
-    return selectedResult == 0 ? 0 : 24 + selectedResult;
+    if (selectedResult != 0) return 24 + selectedResult;
+    const int coverageResult = rasterCoverageValueTests();
+    return coverageResult == 0 ? 0 : 30 + coverageResult;
 }

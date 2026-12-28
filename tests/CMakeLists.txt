@@ -79,8 +79,9 @@ target_link_libraries(BuilderEngineLanguageTests PRIVATE BuilderEngine::Engine T
 builder_engine_add_test(BuilderEngineLanguageTests)
 set_tests_properties(BuilderEngineLanguageTests PROPERTIES TIMEOUT 300)
 
-# Data-only range geometry contract: no runtime library or script execution.
-add_executable(BuilderEngineRangeGeometryTests engine/range_geometry_tests.cpp)
+# Data-only frame metadata contracts: no runtime library or script execution.
+add_executable(BuilderEngineRangeGeometryTests engine/range_geometry_tests.cpp
+    engine/raster_coverage_value_proof.cpp)
 target_include_directories(BuilderEngineRangeGeometryTests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/engine/include ${BUILDER_ENGINE_GENERATED_INCLUDE_DIR})
 add_dependencies(BuilderEngineRangeGeometryTests builder_engine_version)

@@ -501,6 +501,38 @@ owned identity. Legacy values without geometry remain unchanged. These are
 pure data helpers; they do not implement a runtime entry or callback and do
 not change the fixed C ABI.
 
+Raster coverage data contract (version 1): the separate public header
+`builder/script/raster_coverage.hpp` declares an optional companion for
+existing selected image resources, without changing their fixed C views.
+Each report identifies both the exact selected image and the existing
+authoritative source or independently derived resource by their UTF-8 ID
+bytes (lengths exclude a terminator). An optional ordered source part index
+distinguishes an actual part zero from an absent part association.
+No report means no coverage assertion. An explicit Complete report and
+an explicit empty ReportedRegions description (all Unknown) are distinct.
+Complete requires an empty region list (borrowed regionCount zero and an
+empty owned regions vector); a Complete report containing region entries
+is not a valid V1 contract value. A future consumer must not silently
+interpret that combination as a different coverage kind.
+Each region uses logical pixel coordinates and the explicit Unknown,
+Measured or Unavailable state; Measured does not assert numerical validity.
+The selected image's existing grid, sample storage and calibration remain
+authoritative. The host supplies the source engine's typed facts; BE
+does not decode a separate coverage record or infer coverage from samples.
+
+The fixed-layout borrowed region, resource report and input table views
+are respectively 40, 48 and 16 bytes on the supported 64-bit ABI. They
+borrow existing IDs and report values only; no extra sample array or
+output event. An owning C++ `RuntimeRasterCoverageValue` retains the
+IDs, optional part and report values by copy. Borrowed views for a future
+matching invocation or callback must not outlive their owner. The
+declarations and ordinary value fixture do not implement an export,
+script wrapper, dispatcher or runtime consumer, and do not widen the
+existing image/range/frame views or the affine companion. A coordinated
+data-aware route and matching host/source rebuild are required before
+a script can consume the coverage data. No mixed activation or separate
+release is asserted by this data-only contract.
+
 Optional original-source input (version 1): a separate
 `process_frame_with_sources_v1` export accepts the unchanged legacy input
 plus `RuntimeOriginalInputViewV1`. Runtime uses it when present; otherwise
