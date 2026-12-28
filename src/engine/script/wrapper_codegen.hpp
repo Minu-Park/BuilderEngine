@@ -21,6 +21,7 @@ extern const std::string_view log_callback;
 extern const std::string_view runtime_views;
 extern const std::string_view range_geometry;
 extern const std::string_view range_geometry_abi;
+extern const std::string_view raster_coverage_abi;
 extern const std::string_view frame_metadata;
 extern const std::string_view frame_views;
 extern const std::string_view checkpoint;
@@ -28,6 +29,7 @@ extern const std::string_view log_stream;
 extern const std::string_view borrow;
 extern const std::string_view image;
 extern const std::string_view geometry;
+extern const std::string_view raster_coverage;
 extern const std::string_view frame;
 // Only with @init/@release.
 extern const std::string_view lifecycle_task;

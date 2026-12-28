@@ -2,8 +2,30 @@ namespace {
 
 class Frame {
 public:
-    struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
+    struct ImageResource {
+        std::string id,displayName,groupId,registeredResourceId;
+        int registration=0;
+        Image value;
+        std::optional<RasterCoverage> outputCoverage;
+        std::optional<RasterCoverage> inputCoverage;
+    };
     Frame()=default;
+    Frame(const Frame& other)
+        : _rangeId(other._rangeId),_rangeName(other._rangeName),_rangeGroup(other._rangeGroup),
+          _pointId(other._pointId),_pointName(other._pointName),_pointGroup(other._pointGroup),
+          _hasInlineImage(other._hasInlineImage),_inlineImage(other._inlineImage),
+          _extraImages(other._extraImages),_range(other._range),_pointCloud(other._pointCloud) {
+        _dynamicFilterDropInputCoverage();
+    }
+    Frame& operator=(const Frame& other) {
+        if(this!=&other) {
+            Frame copy(other);
+            *this=std::move(copy);
+        }
+        return *this;
+    }
+    Frame(Frame&&) noexcept=default;
+    Frame& operator=(Frame&&) noexcept=default;
     Frame(const unsigned char* data,int width,int height,int channels,int step,ImagePixelFormat format=ImagePixelFormat::Unknown,int bits=0,int source=0,
           const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0,
           const std::optional<RangeGeometryValue>& rangeGeometry=std::nullopt)
@@ -72,6 +94,24 @@ public:
         _extraImages.clear();
         return _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,std::move(snapshot)});
     }
+    const RasterCoverage* rasterCoverage(int index=0) const {
+        const auto* resource=_dynamicFilterResourceAt(index);
+        if(!resource) return nullptr;
+        if(resource->outputCoverage) return &*resource->outputCoverage;
+        if(resource->inputCoverage) return &*resource->inputCoverage;
+        return nullptr;
+    }
+    Frame& setRasterCoverage(int index,const RasterCoverage& report) {
+        auto* resource=_dynamicFilterResourceAt(index);
+        if(!resource) throw std::out_of_range("Raster coverage image resource index");
+        RasterCoverage own;
+        own.imageResourceId=resource->id;
+        own.authorityResourceId=resource->id;
+        own.complete=report.complete;
+        own.regions=report.regions;
+        resource->outputCoverage=std::move(own);
+        return *this;
+    }
     const char* rangeId() const { return _rangeId.c_str(); } const char* rangeName() const { return _rangeName.c_str(); } const char* rangeGroupId() const { return _rangeGroup.c_str(); }
     const char* pointCloudId() const { return _pointId.c_str(); } const char* pointCloudName() const { return _pointName.c_str(); } const char* pointCloudGroupId() const { return _pointGroup.c_str(); }
     const Range& range() const { return _range; }
@@ -97,10 +137,12 @@ public:
         result._pointCloud=_pointCloud.clone();
         for(int index=0; index<imageCount(); ++index) {
             const auto* resource=_dynamicFilterResourceAt(index);
-            result._dynamicFilterAppendResource(ImageResource{
+            ImageResource copy{
                 resource->id,resource->displayName,resource->groupId,
                 resource->registeredResourceId,resource->registration,
-                resource->value.clone()});
+                resource->value.clone()};
+            copy.outputCoverage=resource->outputCoverage;
+            result._dynamicFilterAppendResource(std::move(copy));
         }
         return result;
     }
@@ -112,6 +154,10 @@ public:
         return _range.isValid() || _pointCloud.isValid();
     }
 private:
+    void _dynamicFilterDropInputCoverage() {
+        if(_hasInlineImage) _inlineImage.inputCoverage.reset();
+        for(auto& resource : _extraImages) resource.inputCoverage.reset();
+    }
     std::string _rangeId="range",_rangeName="Range",_rangeGroup="script.output",_pointId="point-cloud",_pointName="Point Cloud",_pointGroup="script.output";
     bool _hasInlineImage = false;
     ImageResource _inlineImage;
@@ -133,6 +179,7 @@ static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::i
 // Thread-local invocation state, never set outside the existing RAII invocation boundary.
 static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
 static thread_local std::optional<DynamicFilterRangeGeometryResourceView> _inputRangeGeometry;
+static thread_local std::vector<RasterCoverage> _dynamicFilterInputRasterCoverage;
 
 /** Read-only source-engine capture metadata for the current invocation. */
 class OriginalAttribute {
@@ -214,9 +261,12 @@ public:
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
                                  const DynamicFilterImageResourceView* images,std::int32_t imageCount,
                                  const DynamicFilterOriginalInputView* originals = nullptr,
-                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr) {
+                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr,
+                                 const DynamicFilterRasterCoverageInputView* rasterCoverage = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        // Finish the potentially throwing copy before publishing any borrowed input.
+        _dynamicFilterInputRasterCoverage = _dynamicFilterCopyRasterCoverageInput(rasterCoverage);
         _inputImages = images;
         _inputImageCount = imageCount;
         _inputOriginals = originals;
@@ -240,6 +290,7 @@ public:
         _inputImageCount = 0;
         _inputOriginals = nullptr;
         _inputRangeGeometry.reset();
+        _dynamicFilterInputRasterCoverage.clear();
         _imgData = nullptr;
         _width = 0;
         _height = 0;
@@ -276,6 +327,18 @@ Frame get() {
         Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,0,epoch);
         result._dynamicFilterAppendResource(Frame::ImageResource{"image","Image","script.output","",0,image});
     }
+    if(!_dynamicFilterInputRasterCoverage.empty()) {
+        for(int index=0; index<result.imageCount(); ++index) {
+            auto* resource=result._dynamicFilterResourceAt(index);
+            if(!resource) continue;
+            for(const auto& report : _dynamicFilterInputRasterCoverage) {
+                if(report.imageResourceId==resource->id) {
+                    resource->inputCoverage=report;
+                    break;
+                }
+            }
+        }
+    }
     return result;
 }
 
@@ -311,16 +374,18 @@ static void _dynamicFilterRangeGeometryFor(const Range& range,const DynamicFilte
 }
 static void _dynamicFilterEmitFrame(const DynamicFilterOutputDestinationView& destination,
     const DynamicFilterFrameView& view,
-    const DynamicFilterRangeGeometryResourceView* rangeGeometry) {
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry,
+    const DynamicFilterRasterCoverageInputView* rasterCoverage = nullptr) {
     if (_dynamicFilterFrameMetadataOutputCallback) {
         DynamicFilterFrameMetadataOutputView metadata{};
         metadata.rangeGeometry=rangeGeometry;
-        metadata.rasterCoverage=nullptr;
-        const DynamicFilterFrameMetadataOutputView* metadataPtr=rangeGeometry ? &metadata : nullptr;
+        metadata.rasterCoverage=rasterCoverage;
+        const DynamicFilterFrameMetadataOutputView* metadataPtr=(rangeGeometry || rasterCoverage) ? &metadata : nullptr;
         _dynamicFilterFrameMetadataOutputCallback(&destination,&view,metadataPtr,0,_dynamicFilterFrameMetadataOutputUserData);
         return;
     }
     if (!_dynamicFilterFrameOutputCallback) return;
+    if (rasterCoverage) throw std::runtime_error("Raster coverage requires the frame metadata output callback");
     const bool rangePresent=(view.presentMask & 2U) != 0U;
     const int rangeMode=rangePresent ? view.range.xyCoordinateMode : -1;
     const int rangeUnit=rangePresent ? view.range.lengthUnit : -1;
@@ -369,7 +434,50 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
     const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
     if ((view.presentMask & 2U)!=0U && frame.range().isValid())
         _dynamicFilterRangeGeometryFor(frame.range(),view.range,rangeGeometryStorage,rangeGeometry);
-    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
+    std::vector<DynamicFilterRasterCoverageRegionView> rasterCoverageRegions;
+    std::vector<DynamicFilterRasterCoverageResourceView> rasterCoverageReports;
+    std::size_t rasterCoverageRegionCount=0U;
+    for (int index=0; index<count; ++index) {
+        const auto* resource=frame._dynamicFilterResourceAt(index);
+        if (resource && resource->outputCoverage) rasterCoverageRegionCount+=resource->outputCoverage->regions.size();
+    }
+    rasterCoverageRegions.reserve(rasterCoverageRegionCount);
+    for (int index=0; index<count; ++index) {
+        const auto* resource=frame._dynamicFilterResourceAt(index);
+        if (!resource || !resource->outputCoverage) continue;
+        const auto& report=*resource->outputCoverage;
+        const std::size_t regionStart=rasterCoverageRegions.size();
+        for (const auto& region : report.regions) {
+            DynamicFilterRasterCoverageRegionView regionView{};
+            regionView.column=region.column;
+            regionView.row=region.row;
+            regionView.width=region.width;
+            regionView.height=region.height;
+            regionView.state=static_cast<DynamicFilterRasterCoverageState>(region.state);
+            regionView.reserved=0U;
+            rasterCoverageRegions.push_back(regionView);
+        }
+        DynamicFilterRasterCoverageResourceView reportView{};
+        reportView.imageResourceId=resource->id.c_str();
+        reportView.authorityResourceId=resource->id.c_str();
+        reportView.imageResourceIdBytes=static_cast<std::uint32_t>(resource->id.size());
+        reportView.authorityResourceIdBytes=static_cast<std::uint32_t>(resource->id.size());
+        reportView.regions=report.regions.empty() ? nullptr : rasterCoverageRegions.data()+regionStart;
+        reportView.regionCount=static_cast<std::uint32_t>(report.regions.size());
+        reportView.sourcePartIndex=0U;
+        reportView.hasSourcePartIndex=0U;
+        reportView.kind=report.complete ? DynamicFilterRasterCoverageKind::Complete : DynamicFilterRasterCoverageKind::ReportedRegions;
+        rasterCoverageReports.push_back(reportView);
+    }
+    DynamicFilterRasterCoverageInputView rasterCoverageTable{};
+    const DynamicFilterRasterCoverageInputView* rasterCoverage=nullptr;
+    if (!rasterCoverageReports.empty()) {
+        rasterCoverageTable.reports=rasterCoverageReports.data();
+        rasterCoverageTable.reportCount=static_cast<std::uint32_t>(rasterCoverageReports.size());
+        rasterCoverageTable.reserved=0U;
+        rasterCoverage=&rasterCoverageTable;
+    }
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry,rasterCoverage);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();

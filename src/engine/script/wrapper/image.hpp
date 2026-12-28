@@ -80,7 +80,7 @@ enum class ImagePacking {
     PackedPairs  // two samples in three bytes (GigE Vision Mono12Packed)
 };
 
-int defaultChannelsForPixelFormat(ImagePixelFormat format) {
+inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     switch (format) {
     case ImagePixelFormat::RGB24:
     case ImagePixelFormat::BGR24:

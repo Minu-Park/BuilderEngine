@@ -27,6 +27,7 @@ LengthUnit::Nm
 LengthUnit::Um	
 LengthUnit::Unspecified	
 Mat	
+Measured	
 Mm	
 Mono16	
 Mono32	
@@ -42,7 +43,15 @@ Ptr
 RGB24	
 RGBA32	
 Range	<b>class Range</b><p>Organized Z with optional X/Y, intensity, confidence, validity masks, and RGB. Channel <code>data()</code> is read-only; copy with <code>Range output = get().range(); float* z = output.z().mutableData(); ... show(output);</code> to edit Range alone (only Z detaches while X/Y/RGB/masks stay shared; publishing the Range alone carries no point cloud), or use <code>frame.mutableRange().z().mutableData()</code> when editing a range inside an assembled multi-component <code>Frame</code>. Each detach affects only that plane. <code>clone()</code> materializes every plane, mask, and RGB buffer. The optional native geometry companion is returned by <code>geometry()</code>; <code>preciseNativeXY()</code> and <code>nativeXYDisplacement()</code> read its binary64 basis. <code>toPointCloud()</code> converts this range on demand to an owned packed XYZ <code>PointCloud</code>; publish it with <code>show(range.toPointCloud())</code>.</p>
+RasterCoverage	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
+RasterCoverageRegion	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
+RasterCoverageState	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
+RasterCoverageState::Measured	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
+RasterCoverageState::Unavailable	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
+RasterCoverageState::Unknown	<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>
 Um	
+Unavailable	
+Unknown	
 addImage	<b>Frame&amp; addImage(const char* id, const Image&amp; value, const char* name=nullptr, const char* group=nullptr)</b><p>Appends an image: borrowed invocation input and unexposed owned storage are shared with no copy, while external buffers and writable-exposed images are snapshotted once. IDs must be non-empty and unique. <code>setImage()</code> replaces the entire image collection. <code>show(get())</code> republishes all input images.</p>
 addImage()	
 at	
@@ -136,6 +145,8 @@ range	<b>const Range&amp; range() const</b><p>Borrowed organized-range component
 range()	
 rangeFromMat	
 rangeFromMat()	
+rasterCoverage	<b>const RasterCoverage* rasterCoverage(int index=0) const</b><p>Returns the declared coverage report for the image at index, or nullptr when absent. Input reports are invocation metadata only; copying or publishing an input frame never turns them into output declarations. A report carries imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and logical-pixel regions (column, row, width, height, state).</p>
+rasterCoverage()	<b>const RasterCoverage* rasterCoverage(int index=0) const</b><p>Returns the declared coverage report for the image at index, or nullptr when absent. Input reports are invocation metadata only; copying or publishing an input frame never turns them into output declarations. A report carries imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and logical-pixel regions (column, row, width, height, state).</p>
 sampleAt	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Reads or writes the one sample of a Mono or Bayer pixel, of 8 to 32 bits and in every <code>packing()</code>, so an image as the camera sent it needs no unpacking. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
 sampleAt()	
 sampleIsValid	<b>bool sampleIsValid(int x, int y) const</b><p>False for out-of-bounds samples, a zero validity-mask bit, or a non-finite value.</p>
@@ -146,6 +157,8 @@ setPointCloud
 setPointCloud()	
 setRange	
 setRange()	
+setRasterCoverage	<b>Frame&amp; setRasterCoverage(int index, const RasterCoverage&amp; report)</b><p>Attaches an explicit coverage declaration to the existing output image at index and throws for an invalid index. The stored imageResourceId and authorityResourceId come from that output image and sourcePartIndex is cleared; complete selects Complete with no regions, otherwise regions are reported logical-pixel areas with RasterCoverageState values. Replacing a report clears stale content, and replacing images clears all attached output coverage.</p>
+setRasterCoverage()	<b>Frame&amp; setRasterCoverage(int index, const RasterCoverage&amp; report)</b><p>Attaches an explicit coverage declaration to the existing output image at index and throws for an invalid index. The stored imageResourceId and authorityResourceId come from that output image and sourcePartIndex is cleared; complete selects Complete with no regions, otherwise regions are reported logical-pixel areas with RasterCoverageState values. Replacing a report clears stale content, and replacing images clears all attached output coverage.</p>
 setSample	<b>double sampleAt(int y,int x) const; void setSample(int y,int x,double value)</b><p>Reads or writes the one sample of a Mono or Bayer pixel, of 8 to 32 bits and in every <code>packing()</code>, so an image as the camera sent it needs no unpacking. Preserves uint32 and float32 values. Non-finite float samples remain invalid measurements. <code>at()</code> is read-only byte access; write bytes through <code>mutableAt()</code>/<code>mutableData()</code>. <code>setSample()</code> detaches before writing.</p>
 setSample()	
 show	<b>show(value) / show(value, name) / showWindow(value, name)</b><p>Publishes one complete <code>Image</code>, <code>Range</code>, <code>PointCloud</code>, or <code>Frame</code> to a typed destination. Unnamed <code>show(value)</code> takes the next anonymous tab ordinal (1-based, assigned per synchronous invocation and counting only unnamed calls; inputless asynchronous unnamed output uses ordinal 1) and never targets the raw Original. <code>show(value, name)</code> takes that named tab and <code>showWindow(value, name)</code> that named window; the two may share a name. A repeated call to the same named destination replaces its frame. Names are trimmed, nonempty, case-sensitive, and at most 128 UTF-16 code units; <code>Original</code> is reserved for tabs case-insensitively. A blank or otherwise invalid explicit name, or any invalid output, rejects the whole invocation and publishes nothing.</p>

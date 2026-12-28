@@ -14,6 +14,8 @@ emphasized	toPointCloud
 emphasized	geometry
 emphasized	preciseNativeXY
 emphasized	nativeXYDisplacement
+emphasized	rasterCoverage
+emphasized	setRasterCoverage
 emphasized	mutableData
 emphasized	mutableAt
 emphasized	mutableRgb

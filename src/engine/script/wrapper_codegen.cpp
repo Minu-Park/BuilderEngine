@@ -435,7 +435,7 @@ GeneratedSource generateUnifiedSource(
     source += wrapper::runtime_views;
     source += wrapper::range_geometry;
     source += wrapper::range_geometry_abi;
-    source += "struct RuntimeRasterCoverageInputViewV1;\n";
+    source += wrapper::raster_coverage_abi;
     source += wrapper::frame_metadata;
     source += '\n';
     source += "} // namespace DynamicFilterAbi\n\n";
@@ -446,6 +446,7 @@ GeneratedSource generateUnifiedSource(
 
     appendHeader(source, wrapper::image);
     appendHeader(source, wrapper::geometry);
+    appendHeader(source, wrapper::raster_coverage);
     appendHeader(source, wrapper::frame);
 
     const int userScriptBaseLine = countNewlines(source);
@@ -633,7 +634,8 @@ GeneratedSource generateUnifiedSource(
     source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
     source += "    const double* params, std::int32_t paramCount, const DynamicFilterFrameMetadataInputView* metadata) noexcept {\n\n";
     source += "    const DynamicFilterRangeGeometryResourceView* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;\n";
-    source += "    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry);\n\n";
+    source += "    const DynamicFilterRasterCoverageInputView* rasterCoverage = metadata ? metadata->rasterCoverage : nullptr;\n";
+    source += "    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry, rasterCoverage);\n\n";
     source += "    _dynamicFilterFrameStart = DynamicFilterClock::now();\n";
     source += "    _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;\n\n";
 

@@ -267,6 +267,8 @@ struct RuntimeFrame
     std::vector<RuntimeImageResource> images;
     std::optional<RuntimeRange> range;
     std::optional<RuntimePointCloud> pointCloud;
+    /** Owned raster coverage reports for selected output images; empty means no assertion. */
+    std::vector<RuntimeRasterCoverageValue> rasterCoverage;
 
     [[nodiscard]] bool isValid() const noexcept
     {
@@ -408,6 +410,8 @@ struct RuntimeInput
     RuntimeImageViewBuffer images;
     /** Optional native geometry companion of the selected `range` resource. */
     std::optional<RuntimeRangeGeometryViewV1> rangeGeometry;
+    /** Optional selected-image raster coverage reports; empty means no assertion. */
+    std::vector<RuntimeRasterCoverageValue> rasterCoverage;
 };
 
 // Layout pins for the ABI-facing view structs. The generated wrapper embeds
@@ -469,9 +473,11 @@ struct RuntimeOutput
  * @details The view's pointers stay valid only until the sink returns, so the sink writes the samples
  *          once into storage it owns, or references storage it recognizes. Returning false rejects the
  *          frame; the sink reports why through its own diagnostic. `metadata` is null when the frame has
- *          none and is borrowed until the sink returns; otherwise its `rangeGeometry` is the validated
- *          companion of `view.range`. A sink must read `metadata->rangeGeometry` when `view.range` uses
- *          mode 3 or unit 3, and must return false for metadata it cannot represent.
+ *          neither Range geometry nor raster coverage and is borrowed until the sink returns; otherwise
+ *          its `rangeGeometry` is the validated companion of `view.range` and its `rasterCoverage`
+ *          contains validated reports for selected output image IDs. A sink must read
+ *          `metadata->rangeGeometry` when `view.range` uses mode 3 or unit 3, and must return false for
+ *          metadata it cannot represent.
  */
 using FrameViewSink = std::function<bool(
     const OutputDestination& destination, const RuntimeFrameView& view,

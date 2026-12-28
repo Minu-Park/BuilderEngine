@@ -10,7 +10,7 @@ namespace DynamicFilterAbi {
 #include "builder/script/runtime_views.inc"
 #include "builder/script/range_geometry.inc"
 #include "builder/script/range_geometry_abi.inc"
-struct RuntimeRasterCoverageInputViewV1;
+#include "builder/script/raster_coverage_abi.inc"
 #include "builder/script/frame_metadata.inc"
 }
 #include "script/wrapper/frame_views.hpp"
@@ -19,6 +19,7 @@ struct RuntimeRasterCoverageInputViewV1;
 #include "script/wrapper/borrow.hpp"
 #include "script/wrapper/image.hpp"
 #include "script/wrapper/geometry.hpp"
+#include "script/wrapper/raster_coverage.hpp"
 #include "script/wrapper/frame.hpp"
 #include "script/wrapper/lifecycle_task.hpp"
 

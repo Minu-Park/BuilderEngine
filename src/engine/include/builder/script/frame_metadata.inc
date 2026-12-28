@@ -21,7 +21,8 @@ struct RuntimeFrameMetadataInputViewV1
  *       this does not propagate any input report to a derived image. A
  *       newly reported output has its own authority and existing identity.
  *       The pointers borrow existing owned values; absent metadata remains
- *       absent. Raster coverage is passed and accepted as null on this route.
+ *       absent. Output coverage is validated for selected output image IDs
+ *       and must name the image itself as authority with no source part.
  */
 struct RuntimeFrameMetadataOutputViewV1
 {

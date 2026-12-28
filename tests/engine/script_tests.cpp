@@ -515,6 +515,9 @@ void generatedSymbolGoldens() {
     CHECK(isGeneratedSymbol("RuntimeOriginalAttributeViewV1"));
     CHECK(isGeneratedSymbol("RuntimeFrameMetadataInputViewV1"));
     CHECK(isGeneratedSymbol("RuntimeRangeGeometryResourceViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeRasterCoverageInputViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeRasterCoverageResourceViewV1"));
+    CHECK(isGeneratedSymbol("RuntimeRasterCoverageRegionViewV1"));
     CHECK(isGeneratedSymbol("process_frame_with_sources_v1"));
     CHECK(isGeneratedSymbol("process_frame_with_metadata_v1"));
     CHECK(isGeneratedSymbol("set_script_frame_metadata_output_callback_v1"));
@@ -522,6 +525,11 @@ void generatedSymbolGoldens() {
     CHECK(!isGeneratedSymbol("OriginalComponent"));
     CHECK(!isGeneratedSymbol("OriginalAttribute"));
     CHECK(!isGeneratedSymbol("Range"));
+    CHECK(!isGeneratedSymbol("RasterCoverage"));
+    CHECK(!isGeneratedSymbol("RasterCoverageRegion"));
+    CHECK(!isGeneratedSymbol("RasterCoverageState"));
+    CHECK(!isGeneratedSymbol("rasterCoverage"));
+    CHECK(!isGeneratedSymbol("setRasterCoverage"));
     for (const std::string& line : splitLines(golden("generated-symbols.txt"))) {
         const std::vector<std::string> parts = splitTabs(line);
         CHECK(parts.size() == 2);

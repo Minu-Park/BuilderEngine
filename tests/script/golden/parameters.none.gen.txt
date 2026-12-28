@@ -1,26 +1,26 @@
-userScriptStartLine=2358
+userScriptStartLine=2604
 sourceMap=21
-2401	4	4	8
-2402	4	7	11
-2403	4	6	8
-2404	4	5	8
-2405	4	5	7
-2406	4	5	9
-2407	0	8	6
-2408	4	4	9
-2409	4	7	10
-2410	4	7	7
-2411	4	7	12
-2412	4	7	12
-2413	4	7	8
-2414	4	4	13
-2415	4	7	6
-2416	3	5	6
-2439	4	0	-1
-2440	4	0	-1
-2417	4	7	8
-2418	4	4	8
-2443	4	0	-1
+2648	4	4	8
+2649	4	7	11
+2650	4	6	8
+2651	4	5	8
+2652	4	5	7
+2653	4	5	9
+2654	0	8	6
+2655	4	4	9
+2656	4	7	10
+2657	4	7	7
+2658	4	7	12
+2659	4	7	12
+2660	4	7	8
+2661	4	4	13
+2662	4	7	6
+2663	3	5	6
+2686	4	0	-1
+2687	4	0	-1
+2664	4	7	8
+2665	4	4	8
+2690	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -432,7 +432,90 @@ static_assert(offsetof(RuntimeRangeGeometryResourceViewV1, resourceId) == 0U);
 static_assert(offsetof(RuntimeRangeGeometryResourceViewV1, resourceIdBytes) == sizeof(const char*));
 static_assert(sizeof(void*) != 8U || offsetof(RuntimeRangeGeometryResourceViewV1, geometry) == 16U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeGeometryResourceViewV1) == 72U);
-struct RuntimeRasterCoverageInputViewV1;
+// Shared fixed-layout raster coverage views; includer supplies the namespace,
+// std headers and ABI rules (docs/architecture.md, "Version compatibility contract").
+
+/** Explicit measurement coverage of a logical raster cell, not numerical validity. */
+enum class RuntimeRasterCoverageStateV1 : std::uint32_t
+{
+    Unknown = 0U,
+    Measured = 1U,
+    Unavailable = 2U
+};
+
+/** A reported region list (including empty, all Unknown) or explicit complete coverage.
+ * Complete has no region entries; a Complete report with a nonempty region list is not a valid V1 value.
+ */
+enum class RuntimeRasterCoverageKindV1 : std::uint32_t
+{
+    ReportedRegions = 0U,
+    Complete = 1U
+};
+
+/** Coordinates are logical pixels of the selected image, not bytes or physical units. */
+struct RuntimeRasterCoverageRegionViewV1
+{
+    std::uint64_t column = 0U;
+    std::uint64_t row = 0U;
+    std::uint64_t width = 0U;
+    std::uint64_t height = 0U;
+    RuntimeRasterCoverageStateV1 state = RuntimeRasterCoverageStateV1::Unknown;
+    std::uint32_t reserved = 0U;
+};
+
+/**
+ * Separate data-only coverage companion for one existing image resource.
+ * Both UTF-8 IDs are exact existing identities; the byte lengths exclude
+ * terminators. The authoritative ID names the original source for an exact
+ * alias, or the independently reported standalone/derived image itself.
+ *
+ * The selected image's existing grid is authoritative. No coverage is
+ * inferred from its pixels, dimensions, layout, or numerical values.
+ * sourcePartIndex is meaningful only when hasSourcePartIndex is 1; zero
+ * is a real ordered part index. Region entries are reported disjoint areas;
+ * unreported cells are Unknown. Complete requires regionCount == 0; a
+ * Complete report with region entries is not a valid V1 value. Complete
+ * means an explicit report, not an assertion that numerical values are valid.
+ *
+ * References are borrowed only for the matching invocation or output callback.
+ */
+struct RuntimeRasterCoverageResourceViewV1
+{
+    const char* imageResourceId = nullptr;
+    const char* authorityResourceId = nullptr;
+    const RuntimeRasterCoverageRegionViewV1* regions = nullptr;
+    std::uint32_t imageResourceIdBytes = 0U;
+    std::uint32_t authorityResourceIdBytes = 0U;
+    std::uint32_t regionCount = 0U;
+    std::uint32_t sourcePartIndex = 0U;
+    std::uint32_t hasSourcePartIndex = 0U;
+    RuntimeRasterCoverageKindV1 kind = RuntimeRasterCoverageKindV1::ReportedRegions;
+};
+
+/** Reports for selected existing image IDs. No entry means no coverage assertion. */
+struct RuntimeRasterCoverageInputViewV1
+{
+    const RuntimeRasterCoverageResourceViewV1* reports = nullptr;
+    std::uint32_t reportCount = 0U;
+    std::uint32_t reserved = 0U;
+};
+
+static_assert(std::is_standard_layout_v<RuntimeRasterCoverageRegionViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeRasterCoverageRegionViewV1>);
+static_assert(sizeof(RuntimeRasterCoverageRegionViewV1) == 40U);
+static_assert(offsetof(RuntimeRasterCoverageRegionViewV1, state) == 32U);
+static_assert(std::is_standard_layout_v<RuntimeRasterCoverageResourceViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeRasterCoverageResourceViewV1>);
+static_assert(offsetof(RuntimeRasterCoverageResourceViewV1, imageResourceId) == 0U);
+static_assert(offsetof(RuntimeRasterCoverageResourceViewV1, authorityResourceId) == sizeof(const char*));
+static_assert(sizeof(void*) != 8U || offsetof(RuntimeRasterCoverageResourceViewV1, imageResourceIdBytes) == 24U);
+static_assert(sizeof(void*) != 8U || offsetof(RuntimeRasterCoverageResourceViewV1, kind) == 44U);
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeRasterCoverageResourceViewV1) == 48U);
+static_assert(std::is_standard_layout_v<RuntimeRasterCoverageInputViewV1>);
+static_assert(std::is_trivially_copyable_v<RuntimeRasterCoverageInputViewV1>);
+static_assert(offsetof(RuntimeRasterCoverageInputViewV1, reports) == 0U);
+static_assert(offsetof(RuntimeRasterCoverageInputViewV1, reportCount) == sizeof(const void*));
+static_assert(sizeof(void*) != 8U || sizeof(RuntimeRasterCoverageInputViewV1) == 16U);
 /**
  * @brief Composed ordinary metadata views for existing selected frame resources.
  * @note Each pointer is independently optional and borrows the existing
@@ -456,7 +539,8 @@ struct RuntimeFrameMetadataInputViewV1
  *       this does not propagate any input report to a derived image. A
  *       newly reported output has its own authority and existing identity.
  *       The pointers borrow existing owned values; absent metadata remains
- *       absent. Raster coverage is passed and accepted as null on this route.
+ *       absent. Output coverage is validated for selected output image IDs
+ *       and must name the image itself as authority with no source part.
  */
 struct RuntimeFrameMetadataOutputViewV1
 {
@@ -486,6 +570,11 @@ using OriginalAttributeType = DynamicFilterAbi::RuntimeOriginalAttributeTypeV1;
 using DynamicFilterOriginalComponentView = DynamicFilterAbi::RuntimeOriginalComponentViewV1;
 using DynamicFilterOriginalInputView = DynamicFilterAbi::RuntimeOriginalInputViewV1;
 using DynamicFilterRangeGeometryResourceView = DynamicFilterAbi::RuntimeRangeGeometryResourceViewV1;
+using DynamicFilterRasterCoverageState = DynamicFilterAbi::RuntimeRasterCoverageStateV1;
+using DynamicFilterRasterCoverageKind = DynamicFilterAbi::RuntimeRasterCoverageKindV1;
+using DynamicFilterRasterCoverageRegionView = DynamicFilterAbi::RuntimeRasterCoverageRegionViewV1;
+using DynamicFilterRasterCoverageResourceView = DynamicFilterAbi::RuntimeRasterCoverageResourceViewV1;
+using DynamicFilterRasterCoverageInputView = DynamicFilterAbi::RuntimeRasterCoverageInputViewV1;
 using DynamicFilterFrameMetadataInputView = DynamicFilterAbi::RuntimeFrameMetadataInputViewV1;
 using DynamicFilterFrameMetadataOutputView = DynamicFilterAbi::RuntimeFrameMetadataOutputViewV1;
 using DynamicFilterFrameView = DynamicFilterAbi::RuntimeFrameView;
@@ -703,7 +792,7 @@ enum class ImagePacking {
     PackedPairs  // two samples in three bytes (GigE Vision Mono12Packed)
 };
 
-int defaultChannelsForPixelFormat(ImagePixelFormat format) {
+inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     switch (format) {
     case ImagePixelFormat::RGB24:
     case ImagePixelFormat::BGR24:
@@ -1950,11 +2039,82 @@ inline PointCloud Range::toPointCloud() const {
 } // namespace
 
 namespace {
+enum class RasterCoverageState : std::uint32_t { Unknown=0U, Measured=1U, Unavailable=2U };
+struct RasterCoverageRegion {
+    std::uint64_t column=0U;
+    std::uint64_t row=0U;
+    std::uint64_t width=0U;
+    std::uint64_t height=0U;
+    RasterCoverageState state=RasterCoverageState::Unknown;
+};
+struct RasterCoverage {
+    std::string imageResourceId;
+    std::string authorityResourceId;
+    std::optional<std::uint32_t> sourcePartIndex;
+    bool complete=false;
+    std::vector<RasterCoverageRegion> regions;
+};
+static std::string _dynamicFilterRasterCoverageText(const char* data,std::uint32_t bytes) {
+    return data && bytes!=0U ? std::string(data,bytes) : std::string();
+}
+static std::vector<RasterCoverage> _dynamicFilterCopyRasterCoverageInput(const DynamicFilterRasterCoverageInputView* input) {
+    std::vector<RasterCoverage> result;
+    if(!input || !input->reports || input->reportCount==0U) return result;
+    result.reserve(input->reportCount);
+    for(std::uint32_t index=0; index<input->reportCount; ++index) {
+        const auto& source=input->reports[index];
+        if(source.kind!=DynamicFilterRasterCoverageKind::ReportedRegions && source.kind!=DynamicFilterRasterCoverageKind::Complete) continue;
+        if(!source.regions && source.regionCount!=0U) continue;
+        RasterCoverage report;
+        report.imageResourceId=_dynamicFilterRasterCoverageText(source.imageResourceId,source.imageResourceIdBytes);
+        report.authorityResourceId=_dynamicFilterRasterCoverageText(source.authorityResourceId,source.authorityResourceIdBytes);
+        if(source.hasSourcePartIndex!=0U) report.sourcePartIndex=source.sourcePartIndex;
+        report.complete=source.kind==DynamicFilterRasterCoverageKind::Complete;
+        report.regions.reserve(source.regionCount);
+        for(std::uint32_t regionIndex=0; regionIndex<source.regionCount; ++regionIndex) {
+            const auto& sourceRegion=source.regions[regionIndex];
+            RasterCoverageRegion region;
+            region.column=sourceRegion.column;
+            region.row=sourceRegion.row;
+            region.width=sourceRegion.width;
+            region.height=sourceRegion.height;
+            region.state=static_cast<RasterCoverageState>(sourceRegion.state);
+            report.regions.push_back(region);
+        }
+        result.push_back(std::move(report));
+    }
+    return result;
+}
+} // namespace
+
+namespace {
 
 class Frame {
 public:
-    struct ImageResource { std::string id,displayName,groupId,registeredResourceId; int registration=0; Image value; };
+    struct ImageResource {
+        std::string id,displayName,groupId,registeredResourceId;
+        int registration=0;
+        Image value;
+        std::optional<RasterCoverage> outputCoverage;
+        std::optional<RasterCoverage> inputCoverage;
+    };
     Frame()=default;
+    Frame(const Frame& other)
+        : _rangeId(other._rangeId),_rangeName(other._rangeName),_rangeGroup(other._rangeGroup),
+          _pointId(other._pointId),_pointName(other._pointName),_pointGroup(other._pointGroup),
+          _hasInlineImage(other._hasInlineImage),_inlineImage(other._inlineImage),
+          _extraImages(other._extraImages),_range(other._range),_pointCloud(other._pointCloud) {
+        _dynamicFilterDropInputCoverage();
+    }
+    Frame& operator=(const Frame& other) {
+        if(this!=&other) {
+            Frame copy(other);
+            *this=std::move(copy);
+        }
+        return *this;
+    }
+    Frame(Frame&&) noexcept=default;
+    Frame& operator=(Frame&&) noexcept=default;
     Frame(const unsigned char* data,int width,int height,int channels,int step,ImagePixelFormat format=ImagePixelFormat::Unknown,int bits=0,int source=0,
           const DynamicFilterRangeView* range=nullptr,const DynamicFilterPointCloudView* points=nullptr,std::uint64_t epoch=0,
           const std::optional<RangeGeometryValue>& rangeGeometry=std::nullopt)
@@ -2023,6 +2183,24 @@ public:
         _extraImages.clear();
         return _dynamicFilterAppendResource(ImageResource{"image","Image","script.output","",0,std::move(snapshot)});
     }
+    const RasterCoverage* rasterCoverage(int index=0) const {
+        const auto* resource=_dynamicFilterResourceAt(index);
+        if(!resource) return nullptr;
+        if(resource->outputCoverage) return &*resource->outputCoverage;
+        if(resource->inputCoverage) return &*resource->inputCoverage;
+        return nullptr;
+    }
+    Frame& setRasterCoverage(int index,const RasterCoverage& report) {
+        auto* resource=_dynamicFilterResourceAt(index);
+        if(!resource) throw std::out_of_range("Raster coverage image resource index");
+        RasterCoverage own;
+        own.imageResourceId=resource->id;
+        own.authorityResourceId=resource->id;
+        own.complete=report.complete;
+        own.regions=report.regions;
+        resource->outputCoverage=std::move(own);
+        return *this;
+    }
     const char* rangeId() const { return _rangeId.c_str(); } const char* rangeName() const { return _rangeName.c_str(); } const char* rangeGroupId() const { return _rangeGroup.c_str(); }
     const char* pointCloudId() const { return _pointId.c_str(); } const char* pointCloudName() const { return _pointName.c_str(); } const char* pointCloudGroupId() const { return _pointGroup.c_str(); }
     const Range& range() const { return _range; }
@@ -2048,10 +2226,12 @@ public:
         result._pointCloud=_pointCloud.clone();
         for(int index=0; index<imageCount(); ++index) {
             const auto* resource=_dynamicFilterResourceAt(index);
-            result._dynamicFilterAppendResource(ImageResource{
+            ImageResource copy{
                 resource->id,resource->displayName,resource->groupId,
                 resource->registeredResourceId,resource->registration,
-                resource->value.clone()});
+                resource->value.clone()};
+            copy.outputCoverage=resource->outputCoverage;
+            result._dynamicFilterAppendResource(std::move(copy));
         }
         return result;
     }
@@ -2063,6 +2243,10 @@ public:
         return _range.isValid() || _pointCloud.isValid();
     }
 private:
+    void _dynamicFilterDropInputCoverage() {
+        if(_hasInlineImage) _inlineImage.inputCoverage.reset();
+        for(auto& resource : _extraImages) resource.inputCoverage.reset();
+    }
     std::string _rangeId="range",_rangeName="Range",_rangeGroup="script.output",_pointId="point-cloud",_pointName="Point Cloud",_pointGroup="script.output";
     bool _hasInlineImage = false;
     ImageResource _inlineImage;
@@ -2084,6 +2268,7 @@ static const DynamicFilterImageResourceView* _inputImages=nullptr; static std::i
 // Thread-local invocation state, never set outside the existing RAII invocation boundary.
 static thread_local const DynamicFilterOriginalInputView* _inputOriginals = nullptr;
 static thread_local std::optional<DynamicFilterRangeGeometryResourceView> _inputRangeGeometry;
+static thread_local std::vector<RasterCoverage> _dynamicFilterInputRasterCoverage;
 
 /** Read-only source-engine capture metadata for the current invocation. */
 class OriginalAttribute {
@@ -2165,9 +2350,12 @@ public:
                                  const DynamicFilterRangeView* rangeView,const DynamicFilterPointCloudView* pointCloudView,
                                  const DynamicFilterImageResourceView* images,std::int32_t imageCount,
                                  const DynamicFilterOriginalInputView* originals = nullptr,
-                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr) {
+                                 const DynamicFilterRangeGeometryResourceView* rangeGeometry = nullptr,
+                                 const DynamicFilterRasterCoverageInputView* rasterCoverage = nullptr) {
         std::uint64_t epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
         if (epoch == 0) epoch = _dynamicFilterEpochCounter.fetch_add(1, std::memory_order_relaxed) + 1;
+        // Finish the potentially throwing copy before publishing any borrowed input.
+        _dynamicFilterInputRasterCoverage = _dynamicFilterCopyRasterCoverageInput(rasterCoverage);
         _inputImages = images;
         _inputImageCount = imageCount;
         _inputOriginals = originals;
@@ -2191,6 +2379,7 @@ public:
         _inputImageCount = 0;
         _inputOriginals = nullptr;
         _inputRangeGeometry.reset();
+        _dynamicFilterInputRasterCoverage.clear();
         _imgData = nullptr;
         _width = 0;
         _height = 0;
@@ -2227,6 +2416,18 @@ Frame get() {
         Image image=Image::_dynamicFilterBorrowedInput(_imgData,_width,_height,_channels,_step,_pixelFormat,_bitsPerPixel,_sourceFormat,ImagePacking::Packed,0,epoch);
         result._dynamicFilterAppendResource(Frame::ImageResource{"image","Image","script.output","",0,image});
     }
+    if(!_dynamicFilterInputRasterCoverage.empty()) {
+        for(int index=0; index<result.imageCount(); ++index) {
+            auto* resource=result._dynamicFilterResourceAt(index);
+            if(!resource) continue;
+            for(const auto& report : _dynamicFilterInputRasterCoverage) {
+                if(report.imageResourceId==resource->id) {
+                    resource->inputCoverage=report;
+                    break;
+                }
+            }
+        }
+    }
     return result;
 }
 
@@ -2262,16 +2463,18 @@ static void _dynamicFilterRangeGeometryFor(const Range& range,const DynamicFilte
 }
 static void _dynamicFilterEmitFrame(const DynamicFilterOutputDestinationView& destination,
     const DynamicFilterFrameView& view,
-    const DynamicFilterRangeGeometryResourceView* rangeGeometry) {
+    const DynamicFilterRangeGeometryResourceView* rangeGeometry,
+    const DynamicFilterRasterCoverageInputView* rasterCoverage = nullptr) {
     if (_dynamicFilterFrameMetadataOutputCallback) {
         DynamicFilterFrameMetadataOutputView metadata{};
         metadata.rangeGeometry=rangeGeometry;
-        metadata.rasterCoverage=nullptr;
-        const DynamicFilterFrameMetadataOutputView* metadataPtr=rangeGeometry ? &metadata : nullptr;
+        metadata.rasterCoverage=rasterCoverage;
+        const DynamicFilterFrameMetadataOutputView* metadataPtr=(rangeGeometry || rasterCoverage) ? &metadata : nullptr;
         _dynamicFilterFrameMetadataOutputCallback(&destination,&view,metadataPtr,0,_dynamicFilterFrameMetadataOutputUserData);
         return;
     }
     if (!_dynamicFilterFrameOutputCallback) return;
+    if (rasterCoverage) throw std::runtime_error("Raster coverage requires the frame metadata output callback");
     const bool rangePresent=(view.presentMask & 2U) != 0U;
     const int rangeMode=rangePresent ? view.range.xyCoordinateMode : -1;
     const int rangeUnit=rangePresent ? view.range.lengthUnit : -1;
@@ -2320,7 +2523,50 @@ void publishFrame(const Frame& frame,const DynamicFilterOutputDestinationView& d
     const DynamicFilterRangeGeometryResourceView* rangeGeometry=nullptr;
     if ((view.presentMask & 2U)!=0U && frame.range().isValid())
         _dynamicFilterRangeGeometryFor(frame.range(),view.range,rangeGeometryStorage,rangeGeometry);
-    _dynamicFilterEmitFrame(destination,view,rangeGeometry);
+    std::vector<DynamicFilterRasterCoverageRegionView> rasterCoverageRegions;
+    std::vector<DynamicFilterRasterCoverageResourceView> rasterCoverageReports;
+    std::size_t rasterCoverageRegionCount=0U;
+    for (int index=0; index<count; ++index) {
+        const auto* resource=frame._dynamicFilterResourceAt(index);
+        if (resource && resource->outputCoverage) rasterCoverageRegionCount+=resource->outputCoverage->regions.size();
+    }
+    rasterCoverageRegions.reserve(rasterCoverageRegionCount);
+    for (int index=0; index<count; ++index) {
+        const auto* resource=frame._dynamicFilterResourceAt(index);
+        if (!resource || !resource->outputCoverage) continue;
+        const auto& report=*resource->outputCoverage;
+        const std::size_t regionStart=rasterCoverageRegions.size();
+        for (const auto& region : report.regions) {
+            DynamicFilterRasterCoverageRegionView regionView{};
+            regionView.column=region.column;
+            regionView.row=region.row;
+            regionView.width=region.width;
+            regionView.height=region.height;
+            regionView.state=static_cast<DynamicFilterRasterCoverageState>(region.state);
+            regionView.reserved=0U;
+            rasterCoverageRegions.push_back(regionView);
+        }
+        DynamicFilterRasterCoverageResourceView reportView{};
+        reportView.imageResourceId=resource->id.c_str();
+        reportView.authorityResourceId=resource->id.c_str();
+        reportView.imageResourceIdBytes=static_cast<std::uint32_t>(resource->id.size());
+        reportView.authorityResourceIdBytes=static_cast<std::uint32_t>(resource->id.size());
+        reportView.regions=report.regions.empty() ? nullptr : rasterCoverageRegions.data()+regionStart;
+        reportView.regionCount=static_cast<std::uint32_t>(report.regions.size());
+        reportView.sourcePartIndex=0U;
+        reportView.hasSourcePartIndex=0U;
+        reportView.kind=report.complete ? DynamicFilterRasterCoverageKind::Complete : DynamicFilterRasterCoverageKind::ReportedRegions;
+        rasterCoverageReports.push_back(reportView);
+    }
+    DynamicFilterRasterCoverageInputView rasterCoverageTable{};
+    const DynamicFilterRasterCoverageInputView* rasterCoverage=nullptr;
+    if (!rasterCoverageReports.empty()) {
+        rasterCoverageTable.reports=rasterCoverageReports.data();
+        rasterCoverageTable.reportCount=static_cast<std::uint32_t>(rasterCoverageReports.size());
+        rasterCoverageTable.reserved=0U;
+        rasterCoverage=&rasterCoverageTable;
+    }
+    _dynamicFilterEmitFrame(destination,view,rangeGeometry,rasterCoverage);
 }
 static void _dynamicFilterEmitImage(const Image& value,const DynamicFilterOutputDestinationView& destination) {
     value._dynamicFilterRequireValidBorrow();
@@ -2418,7 +2664,8 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(
     const double* params, std::int32_t paramCount, const DynamicFilterFrameMetadataInputView* metadata) noexcept {
 
     const DynamicFilterRangeGeometryResourceView* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;
-    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry);
+    const DynamicFilterRasterCoverageInputView* rasterCoverage = metadata ? metadata->rasterCoverage : nullptr;
+    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry, rasterCoverage);
 
     _dynamicFilterFrameStart = DynamicFilterClock::now();
     _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;
@@ -2444,7 +2691,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2359 "dynamic_filter.cpp"
+#line 2605 "dynamic_filter.cpp"
     // [interactive parameter] int plainInt = 42; // @interactive
     // [interactive parameter] double plainDouble = 3.14; // @interactive
     // [interactive parameter] float floatVal = 2.5f; // @interactive
