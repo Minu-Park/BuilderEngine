@@ -1,4 +1,7 @@
-// Local data-only design proof. No entry, dispatch, runtime or generated script.
+// Ordinary data-only contract. No entry, dispatch, runtime or generated script.
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #include "builder/script/raster_coverage.hpp"
 #include "builder/script/range_geometry_abi.hpp"
 #include "builder/script/runtime.hpp"
@@ -22,7 +25,7 @@ static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameView) == 280U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeRangeGeometryResourceViewV1) == 72U);
 static_assert(sizeof(void*) != 8U || sizeof(RuntimeFrameGeometryInputViewV1) == 16U);
 
-int main()
+int rasterCoverageValueTests()
 {
     constexpr std::array<std::uint8_t, 10> pixels{0, 42, 0, 0, 5, 6, 7, 255, 9, 10};
     RuntimeImageResourceView image;
@@ -78,4 +81,5 @@ int main()
         && table.reports[2].kind == Kind::ReportedRegions && table.reports[2].regionCount == 0U);
     assert(table.reports[1].hasSourcePartIndex == 0U && table.reports[2].hasSourcePartIndex == 0U);
     assert(!absent && pixels.front() == 0 && pixels[7] == 255);
+    return 0;
 }
