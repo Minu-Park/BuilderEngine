@@ -113,3 +113,25 @@ int rangeGeometryWrapperValueTests()
         || explicitCloud.data()[6] != 12.5F || explicitCloud.data()[7] != 23.5F || explicitCloud.data()[8] != 8.5F) return 10;
     return 0;
 }
+
+// Use the real wrapper's ordinary format classification without any image data or runtime.
+int imageFormatValueTests()
+{
+    static_assert(static_cast<int>(ImagePixelFormat::BGR24) == 9);
+    static_assert(static_cast<int>(ImagePixelFormat::BGRA32) == 25);
+    static_assert(static_cast<int>(ImagePixelFormat::RGBX32) == 30);
+    static_assert(static_cast<int>(ImagePixelFormat::Mono32Float) == 70);
+    static_assert(static_cast<int>(ImagePixelFormat::BGRX32) == 71);
+    if (defaultChannelsForPixelFormat(ImagePixelFormat::BGRX32) != 4
+        || _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat::BGRX32) != 32
+        || _dynamicFilterStoredBitsPerPixel(ImagePixelFormat::BGRX32, ImagePacking::Packed, 0) != 32
+        || _dynamicFilterChannels(ImagePixelFormat::BGRX32, 4) != 4
+        || _dynamicFilterSingleSampleBits(ImagePixelFormat::BGRX32) != 0) return 1;
+    if (defaultChannelsForPixelFormat(ImagePixelFormat::BGR24) != 3
+        || _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat::BGR24) != 24
+        || defaultChannelsForPixelFormat(ImagePixelFormat::RGBX32) != 4
+        || _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat::RGBX32) != 32
+        || defaultChannelsForPixelFormat(ImagePixelFormat::BGRA32) != 4
+        || _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat::BGRA32) != 32) return 2;
+    return 0;
+}

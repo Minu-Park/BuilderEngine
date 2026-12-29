@@ -1,18 +1,18 @@
-userScriptStartLine=2641
+userScriptStartLine=2644
 sourceMap=13
 29	0	0	-1
 30	0	0	-1
 31	0	0	-1
-2709	4	0	-1
-2710	4	0	-1
--1	-1	0	-1
-32	0	0	-1
+2712	4	0	-1
 2713	4	0	-1
 -1	-1	0	-1
-2720	12	0	-1
-2721	12	0	-1
-2722	12	0	-1
+32	0	0	-1
+2716	4	0	-1
+-1	-1	0	-1
 2723	12	0	-1
+2724	12	0	-1
+2725	12	0	-1
+2726	12	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -781,7 +781,8 @@ enum class ImagePixelFormat {
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    BGRX32 = 71  // B, G, R, unused X byte; X is not alpha.
 };
 
 // How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
@@ -816,6 +817,7 @@ inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
     case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::RGBX14:
@@ -876,6 +878,7 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGBA32:
     case ImagePixelFormat::BGRA32:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
         return 32;
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
@@ -2719,13 +2722,13 @@ static const double* _dynamicFilterScriptParams = nullptr;
 static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
-#line 2642 "dynamic_filter.cpp"
+#line 2645 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [hoisted]   #  include   "my_header.hpp"
     // [hoisted] #include <string>
     
     // #include <not_a_directive.hpp> stays in place
-#line 2648 "dynamic_filter.cpp"
+#line 2651 "dynamic_filter.cpp"
     // [hoisted] #include <vector>
     int counter = 0;
     while (true) {
@@ -2733,7 +2736,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         if (_dynamicFilterScriptReleaseRequested) break;
         try {
         [&]() {
-#line 2651 "dynamic_filter.cpp"
+#line 2654 "dynamic_filter.cpp"
             
             auto img = get().image();
             show(img);

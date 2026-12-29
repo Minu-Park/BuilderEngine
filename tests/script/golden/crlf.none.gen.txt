@@ -1,13 +1,13 @@
-userScriptStartLine=2635
+userScriptStartLine=2638
 sourceMap=8
-2699	4	4	9
-2700	4	4	11
-2704	4	0	-1
-2705	4	0	-1
--1	-1	0	-1
+2702	4	4	9
+2703	4	4	11
 2707	4	0	-1
+2708	4	0	-1
 -1	-1	0	-1
-2716	12	0	-1
+2710	4	0	-1
+-1	-1	0	-1
+2719	12	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -770,7 +770,8 @@ enum class ImagePixelFormat {
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    BGRX32 = 71  // B, G, R, unused X byte; X is not alpha.
 };
 
 // How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
@@ -805,6 +806,7 @@ inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
     case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::RGBX14:
@@ -865,6 +867,7 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGBA32:
     case ImagePixelFormat::BGRA32:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
         return 32;
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
@@ -2710,12 +2713,12 @@ static int _dynamicFilterScriptParamCount = 0;
 DynamicFilterScriptTask runDynamicFilterScript() {
     int crlfParam = static_cast<int>(12);
     int secondParam = static_cast<int>(3);
-#line 2636 "dynamic_filter.cpp"
+#line 2639 "dynamic_filter.cpp"
     // [interactive parameter] int crlfParam = 12; // @interactive-range(0, 20)
     // [interactive parameter] int secondParam = 3; // @interactive
     auto img = get().image();
     show(img);
-#line 2641 "dynamic_filter.cpp"
+#line 2644 "dynamic_filter.cpp"
     int initCounter = 0;
     while (true) {
         co_await std::suspend_always{};
@@ -2724,7 +2727,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         secondParam = static_cast<int>((_dynamicFilterScriptParamCount > 1) ? _dynamicFilterScriptParams[1] : 3);
         try {
         [&]() {
-#line 2643 "dynamic_filter.cpp"
+#line 2646 "dynamic_filter.cpp"
             
         }();
         } catch (const std::exception& exception) {
