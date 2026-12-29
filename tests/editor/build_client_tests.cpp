@@ -118,8 +118,8 @@ struct ModelView {
 
 const char* kValidSource =
     "int gain = 5; // @interactive-range(0, 10)\n"
-    "auto img = get().image();\n"
-    "if (img.isValid()) {\n    show(img);\n}\n";
+    "int value = gain;\n"
+    "(void)value;\n";
 const char* kFailingSource = "// first\nundefinedProbe;\n";
 const char* kHeavySource =
     "#include <tuple>\n"
@@ -127,8 +127,8 @@ const char* kHeavySource =
     "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
     "auto firstHeavy = std::get<0>(packedHeavy);\n"
     "(void)firstHeavy;\n"
-    "auto img = get().image();\n"
-    "if (img.isValid()) {\n    show(img);\n}\n";
+    "int value = 1;\n"
+    "(void)value;\n";
 
 } // namespace
 

@@ -3,6 +3,7 @@
 #include "ScriptConsoleModel.h"
 #include "builder/contracts/build.hpp"
 #include "builder/script/build.hpp"
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
 #include "builder/script/workspace.hpp"
 
@@ -43,8 +44,9 @@ class CodeDocumentBridge;
 // handler attaches the document that is current now and forgets the removed
 // one. So the model and host code may remove any document.
 //
-// GUI thread only. Starts with one untitled document holding
-// script::document::defaultTemplate().
+// GUI thread only. The first untitled document holds
+// script::document::defaultTemplate(hostProfile()) and is created on first
+// access (or in setBridge), so the host can install its profile first.
 class ScriptEditorModel : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -88,7 +90,12 @@ public:
     void setBridge(CodeDocumentBridge* bridge);
 
     // Host C++ API ----------------------------------------------------------
-    builder::script::ScriptWorkspace& workspace() { return workspace_; }
+    // The host profile used for templates, completion and help. Call before
+    // the first document is created; later calls update future templates and
+    // the attached bridge's catalog/help/dialect.
+    void setHostProfile(builder::script::HostProfile profile);
+    const builder::script::HostProfile& hostProfile() const { return hostProfile_; }
+    builder::script::ScriptWorkspace& workspace();
     BuildClient& buildClient() { return *buildClient_; }
     // Build environment (nullopt: none detected).
     void setEnvironment(std::optional<builder::script::ScriptEnvironment> environment);
@@ -214,7 +221,12 @@ private:
     void publishDocumentsIfChanged();
     void forgetRemovedDocuments();
 
-    builder::script::ScriptWorkspace workspace_;
+    void ensureInitialDocument() const;
+    mutable builder::script::ScriptWorkspace workspace_;
+    builder::script::HostProfile hostProfile_;
+    bool hostProfileSet_ = false;
+    mutable bool initialDocumentCreated_ = false;
+    mutable bool creatingInitialDocument_ = false;
     BuildClient* buildClient_ = nullptr;  // child QObject
     QPointer<CodeDocumentBridge> bridge_;
     QMetaObject::Connection bridgeEditedConnection_;

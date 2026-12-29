@@ -8,6 +8,10 @@ find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Qml Quick QuickWidgets Widgets)
 set(CMAKE_AUTOMOC ON)
 
 qt_add_executable(BuilderEngineScriptEditorHost main.cpp)
+target_include_directories(BuilderEngineScriptEditorHost PRIVATE
+    ${PROJECT_SOURCE_DIR}/tests/script/host)
+target_compile_definitions(BuilderEngineScriptEditorHost PRIVATE
+    BUILDER_ENGINE_SCRIPT_HOST_DIR="${PROJECT_SOURCE_DIR}/tests/script/host")
 target_link_libraries(BuilderEngineScriptEditorHost PRIVATE
     BuilderEngine::Editor BuilderEngineEditorplugin
     Playground::UIQml Playground::UI

@@ -78,7 +78,6 @@ ScriptEditorModel::ScriptEditorModel(QObject* parent)
         (QDir::tempPath() + QStringLiteral("/builder-engine-script-")
          + QUuid::createUuid().toString(QUuid::WithoutBraces))
             .toStdString();
-    workspace_.create(builder::script::document::defaultTemplate());
 }
 
 ScriptEditorModel::~ScriptEditorModel() {
@@ -88,6 +87,29 @@ ScriptEditorModel::~ScriptEditorModel() {
     if (bridge_) {
         bridge_->detachDocument();
     }
+}
+
+void ScriptEditorModel::setHostProfile(builder::script::HostProfile profile) {
+    hostProfile_ = std::move(profile);
+    hostProfileSet_ = true;
+    if (bridge_) {
+        bridge_->setHostProfile(hostProfile_);
+    }
+}
+
+void ScriptEditorModel::ensureInitialDocument() const {
+    if (initialDocumentCreated_ || creatingInitialDocument_) {
+        return;
+    }
+    creatingInitialDocument_ = true;
+    workspace_.create(builder::script::document::defaultTemplate(hostProfile_));
+    creatingInitialDocument_ = false;
+    initialDocumentCreated_ = true;
+}
+
+builder::script::ScriptWorkspace& ScriptEditorModel::workspace() {
+    ensureInitialDocument();
+    return workspace_;
 }
 
 void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
@@ -101,14 +123,19 @@ void ScriptEditorModel::setBridge(CodeDocumentBridge* bridge) {
     }
     bridge_ = bridge;
     if (bridge_) {
+        if (hostProfileSet_) {
+            bridge_->setHostProfile(hostProfile_);
+        }
         bridgeEditedConnection_ =
             connect(bridge_, &CodeDocumentBridge::coreEdited, this, &ScriptEditorModel::onBridgeEdited);
+        ensureInitialDocument();
         attachCurrent();
     }
     emit bridgeChanged();
 }
 
 void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvironment> environment) {
+    ensureInitialDocument();
     const bool configurationChanged =
         !(buildConfiguration(buildClient_->environment()) == buildConfiguration(environment));
     if (configurationChanged) ++environmentGeneration_;
@@ -123,6 +150,7 @@ void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvi
 void ScriptEditorModel::setScratchRoot(std::string root) { scratchRoot_ = std::move(root); }
 
 QVariantList ScriptEditorModel::documents() const {
+    ensureInitialDocument();
     const std::vector<builder::script::DocumentState> states = workspace_.documents();
     QVariantList result;
     result.reserve(static_cast<qsizetype>(states.size()));
@@ -136,11 +164,18 @@ QVariantList ScriptEditorModel::documents() const {
     return result;
 }
 
-int ScriptEditorModel::currentIndex() const { return workspace_.currentIndex(); }
+int ScriptEditorModel::currentIndex() const {
+    ensureInitialDocument();
+    return workspace_.currentIndex();
+}
 
-bool ScriptEditorModel::canRemove() const { return workspace_.documents().size() > 1; }
+bool ScriptEditorModel::canRemove() const {
+    ensureInitialDocument();
+    return workspace_.documents().size() > 1;
+}
 
 QString ScriptEditorModel::saveStatus() const {
+    ensureInitialDocument();
     const std::string current = workspace_.currentId();
     if (current.empty()) {
         return QString();
@@ -161,6 +196,7 @@ QString ScriptEditorModel::saveStatus() const {
 bool ScriptEditorModel::building() const { return buildClient_->building(); }
 
 bool ScriptEditorModel::canBuild() const {
+    ensureInitialDocument();
     if (completingBuild_ || building() || !environmentAvailable()) {
         return false;
     }
@@ -195,10 +231,12 @@ QVariantList ScriptEditorModel::consoleLines() const {
 }
 
 void ScriptEditorModel::newScript() {
-    workspace_.create(builder::script::document::newScriptTemplate());
+    ensureInitialDocument();
+    workspace_.create(builder::script::document::newScriptTemplate(hostProfile_));
 }
 
 void ScriptEditorModel::select(int index) {
+    ensureInitialDocument();
     const std::vector<builder::script::DocumentState> states = workspace_.documents();
     if (index < 0 || index >= static_cast<int>(states.size())) {
         return;
@@ -207,6 +245,7 @@ void ScriptEditorModel::select(int index) {
 }
 
 void ScriptEditorModel::removeCurrent() {
+    ensureInitialDocument();
     if (!canRemove()) {
         return;
     }
@@ -214,6 +253,7 @@ void ScriptEditorModel::removeCurrent() {
 }
 
 QVariantMap ScriptEditorModel::openFile(const QString& path) {
+    ensureInitialDocument();
     // Interactive Open reselects a live editor buffer, not a new import.
     // Use the canonical name only to match an existing file; keep the
     // workspace's original path and its normal read errors for new files.
@@ -238,6 +278,7 @@ QVariantMap ScriptEditorModel::openFile(const QString& path) {
 }
 
 QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
+    ensureInitialDocument();
     const std::string current = workspace_.currentId();
     if (current.empty()) {
         return QVariantMap{{QStringLiteral("ok"), false},
@@ -284,6 +325,7 @@ QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
 }
 
 void ScriptEditorModel::build() {
+    ensureInitialDocument();
     if (!canBuild() || admitting_) {
         return;
     }
@@ -391,6 +433,7 @@ void ScriptEditorModel::setBuildAdmission(BuildAdmission admission) { buildAdmis
 void ScriptEditorModel::cancelBuild() { buildClient_->cancel(); }
 
 bool ScriptEditorModel::revealConsoleLine(int index) {
+    ensureInitialDocument();
     const ScriptConsoleModel::Line* line = console_->at(index);
     if (!line || line->line <= 0 || line->documentId.empty()) {
         return false;
@@ -460,6 +503,7 @@ void ScriptEditorModel::setParameters(const std::vector<builder::script::Paramet
 }
 
 void ScriptEditorModel::attachCurrent() {
+    ensureInitialDocument();
     const std::string current = workspace_.currentId();
     const bool changed = current != attachedId_;
     attachedId_ = current;
@@ -480,6 +524,10 @@ void ScriptEditorModel::attachCurrent() {
 }
 
 void ScriptEditorModel::onWorkspaceChanged() {
+    if (creatingInitialDocument_) {
+        return;
+    }
+    ensureInitialDocument();
     const std::string current = workspace_.currentId();
     if (current != attachedId_) {
         attachCurrent();

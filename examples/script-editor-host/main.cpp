@@ -18,6 +18,7 @@
 #include "DesignSystem.h"
 #include "LanguageClient.h"
 #include "ScriptEditorModel.h"
+#include "script_host.hpp"
 
 #include "builder/engine/language.hpp"
 #include "builder/engine/toolchain.hpp"
@@ -49,6 +50,24 @@ Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
 Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
 
 namespace {
+
+builder::script::HostProfile scriptHostProfile() {
+    const std::string dir = BUILDER_ENGINE_SCRIPT_HOST_DIR;
+    builder::script::HostProfile profile;
+    profile.interfaceId = script_host::interfaceId;
+    profile.includeDirs = {dir};
+    profile.prelude = "#include \"script_host.hpp\"\n";
+    profile.sources = {dir + "/script_host.cpp"};
+    profile.invocationType = "script_host::Input";
+    profile.inputDeclaration = "const script_host::Input& in";
+    profile.hiddenNamePrefixes = {"script_host", "hostInternal"};
+    profile.emphasizedCalls = {"publish", "inspect", "value"};
+    profile.scriptTemplate = "// Script Editor Host template\n\n@init\n@endinit\n\nint value = 1; // @interactive\n(void)value;\n\n@release\n@endrelease\n";
+    profile.completions = {{"publish()", "→ void", "Method"},
+                           {"value()", "→ double", "Method"}};
+    profile.reference = "The host provides in.value(index) and in.publish(value).";
+    return profile;
+}
 
 // QQuickWidget consumes Tab/Backtab for QWidget focus traversal; while the
 // embedded code surface is the active focus item, forward the key to the
@@ -104,7 +123,8 @@ public:
     void run() {
         builder::engine::LibraryRegistry registry;
         builder::script::ScriptEnvironment environment = builder::script::detectScriptEnvironment(
-            builder::engine::ToolPaths{}, builder::engine::ToolchainDefaults{}, registry);
+            builder::engine::ToolPaths{}, builder::engine::ToolchainDefaults{}, registry,
+            scriptHostProfile());
         const bool valid = environment.build.validationError().empty();
         const bool clangdFound =
             !builder::engine::findLanguageServer(builder::engine::ToolPaths{}).empty();
@@ -256,6 +276,7 @@ private:
         }
         // Host-owned model: the view presents it and binds its bridge.
         auto* model = new ScriptEditorModel(session->qw);
+        model->setHostProfile(scriptHostProfile());
         root->setProperty("model", QVariant::fromValue(model));
         session->model = model;
 
@@ -361,8 +382,8 @@ private:
         options.environment = environment_.build;
         options.scratchDir = session->scratch->path().toStdString();
         options.documentBuilder =
-            builder::script::analysisDocumentBuilder();
-        options.completionFilter = builder::script::analysisCompletionFilter();
+            builder::script::analysisDocumentBuilder(scriptHostProfile());
+        options.completionFilter = builder::script::analysisCompletionFilter(scriptHostProfile());
         auto* client = new LanguageClient(session->model->bridge(), options, session);
         session->model->bridge()->setLanguageClient(client);
         session->client = client;

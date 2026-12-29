@@ -187,18 +187,19 @@ private slots:
         QVERIFY(l >= 170);
     }
 
-    // The local catalog carries no built-in library helper families: the
-    // removed OpenCV/PCL entries stay absent.
-    void catalogHasNoLibraryHelpers() {
+    // The default catalog carries only BuilderEngine's own script names.
+    void catalogHasOnlyEngineEntries() {
         LocalView local;
         QVERIFY2(local.load(), "Builder.Editor view failed to load");
+        bool sawCheckpoint = false;
         for (const QVariant& row : local.bridge->localCatalog()) {
             const QString insertText = row.toMap().value(QStringLiteral("insertText")).toString();
-            QVERIFY2(!insertText.contains(QStringLiteral("cv::")), "catalog contains a removed helper");
-            QVERIFY2(!insertText.contains(QStringLiteral("imageFromMat")), "catalog contains a removed helper");
-            QVERIFY2(!insertText.contains(QStringLiteral("toPcl")), "catalog contains a removed helper");
+            if (insertText == QStringLiteral("checkpoint()")) sawCheckpoint = true;
+            QVERIFY2(insertText != QStringLiteral("get()"), "catalog contains a host name");
+            QVERIFY2(insertText != QStringLiteral("show()"), "catalog contains a host name");
         }
-        QVERIFY(local.bridge->builtinHelp(QStringLiteral("imageFromMat"), QString()).isEmpty());
+        QVERIFY(sawCheckpoint);
+        QVERIFY(local.bridge->builtinHelp(QStringLiteral("notAToken"), QString()).isEmpty());
     }
 
     // No language client: '@' shows the local catalog, navigation and Escape
@@ -327,16 +328,16 @@ private slots:
         QCoreApplication::processEvents();
         local.setCursor(0);
 
-        local.type(QStringLiteral("get"));
+        local.type(QStringLiteral("checkpoint"));
         QCoreApplication::processEvents();
         QVERIFY(!local.popupVisible());
         local.key(Qt::Key_Space, Qt::ControlModifier);
         QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible(), 5000);
-        QCOMPARE(local.popupCurrentText(), QStringLiteral("get()"));
+        QCOMPARE(local.popupCurrentText(), QStringLiteral("checkpoint()"));
 
         (void)local.view->grabWindow(); // force ListView delegate polish
-        QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("get()")) != nullptr, 5000);
-        QObject* symbol = findSymbolText(local.popup, QStringLiteral("get()"));
+        QTRY_VERIFY_WITH_TIMEOUT(findSymbolText(local.popup, QStringLiteral("checkpoint()")) != nullptr, 5000);
+        QObject* symbol = findSymbolText(local.popup, QStringLiteral("checkpoint()"));
         QVERIFY(symbol != nullptr);
         QVERIFY(symbol->property("font").value<QFont>().bold());
         QCOMPARE(symbol->property("color").value<QColor>(), local.palette->emphasizedCall());
@@ -347,8 +348,8 @@ private slots:
             QPointF(symbolItem->property("width").toReal() / 2.0, symbolItem->property("height").toReal() / 2.0)).toPoint();
         QTest::mouseClick(local.view, Qt::LeftButton, Qt::NoModifier, clickPoint);
         QCoreApplication::processEvents();
-        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("get()"), 5000);
-        QCOMPARE(local.edit->property("cursorPosition").toInt(), 5);
+        QTRY_COMPARE_WITH_TIMEOUT(local.bridge->coreText(), QStringLiteral("checkpoint()"), 5000);
+        QCOMPARE(local.edit->property("cursorPosition").toInt(), 12);
     }
 
     // Committing with a fuzzy (non-prefix) typed filter deletes the typed
@@ -559,15 +560,15 @@ private slots:
         client->start();
         QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
 
-        const QString source = QStringLiteral("double r = std::clamp(1.0, 0.0, 2.0);\nshow(1);\n");
+        const QString source = QStringLiteral("double r = std::clamp(1.0, 0.0, 2.0);\nint total = 1;\n");
         local.bridge->loadText(source);
         QCoreApplication::processEvents();
 
         // Capture the current service revision through a real request.
         const std::string sourceUtf8 = source.toStdString();
-        const size_t showByte = sourceUtf8.find("show(") + 5;
+        const size_t requestByte = sourceUtf8.find("clamp(") + 6;
         QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
-        client->requestSignatureHelp(showByte);
+        client->requestSignatureHelp(requestByte);
         QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, kClangdTimeoutMs);
         const qulonglong revision = signatureSpy.first().first().toMap()
             .value(QStringLiteral("revision")).toULongLong();
@@ -591,7 +592,7 @@ private slots:
         };
 
         // Mismatched label: signatureMatches rejects it, nothing is shown.
-        deliver(QStringLiteral("void show(int value)"), {QStringLiteral("int value")});
+        deliver(QStringLiteral("int total(int value)"), {QStringLiteral("int value")});
         QVERIFY(!local.signatureVisible());
 
         // Matching label: shown, first parameter active/bold.
@@ -614,9 +615,9 @@ private slots:
         // Real request path: typing '(' asks clangd and shows its label;
         // typing ')' hides and clears it. A signature answered from an
         // unparsed snapshot is empty, so re-ask until the overlay shows.
-        local.bridge->loadText(QStringLiteral("show"));
+        local.bridge->loadText(QStringLiteral("checkpoint"));
         QCoreApplication::processEvents();
-        local.setCursor(4);
+        local.setCursor(10);
         local.type(QStringLiteral("("));
         for (int attempt = 0; attempt < 10 && !local.signatureVisible(); ++attempt) {
             client->requestSignatureHelp(
@@ -624,7 +625,7 @@ private slots:
             QTest::qWait(700);
         }
         QTRY_VERIFY_WITH_TIMEOUT(local.signatureVisible()
-                                     && local.root->property("signatureLabelText").toString().contains(QStringLiteral("show")),
+                                     && local.root->property("signatureLabelText").toString().contains(QStringLiteral("checkpoint")),
                                  kClangdTimeoutMs);
         local.type(QStringLiteral(")"));
         QTRY_VERIFY_WITH_TIMEOUT(!local.signatureVisible(), 5000);
@@ -681,19 +682,19 @@ private slots:
         QVERIFY(!local.tooltipVisible());
 
         // Built-in help for a catalog call.
-        const QString getter = QStringLiteral("auto f = get();\n");
+        const QString getter = QStringLiteral("checkpoint();\n");
         local.bridge->loadText(getter);
         QCoreApplication::processEvents();
-        local.setCursor(getter.indexOf(QStringLiteral("get")) + 1);
+        local.setCursor(getter.indexOf(QStringLiteral("checkpoint")) + 1);
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
-        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Frame get()")));
+        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("void checkpoint")));
 
         // Built-in help for an '@' keyword token.
         local.bridge->loadText(QStringLiteral("@init\n"));
         QCoreApplication::processEvents();
         local.setCursor(3);
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
-        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Worker lifecycle")));
+        QVERIFY(local.tooltipPlainText().contains(QStringLiteral("Script lifecycle")));
 
         // Clangd hover for an ordinary identifier. A hover answered from an
         // unparsed snapshot is empty and the one-shot cursor-hover timer
@@ -744,10 +745,10 @@ private slots:
             Playground::UI::DesignSystemTheme::instance().metric("CONTROL_RADIUS");
 
         // Hover tooltip through the built-in help path.
-        const QString getter = QStringLiteral("auto f = get();\n");
-        local.bridge->loadText(getter);
+        const QString helper = QStringLiteral("checkpoint();\n");
+        local.bridge->loadText(helper);
         QCoreApplication::processEvents();
-        local.setCursor(getter.indexOf(QStringLiteral("get")) + 1);
+        local.setCursor(helper.indexOf(QStringLiteral("checkpoint")) + 1);
         QTRY_VERIFY_WITH_TIMEOUT(local.tooltipVisible(), 8000);
         QCOMPARE(local.tooltip->property("color").value<QColor>(), local.palette->surface());
         QCOMPARE(local.tooltip->property("radius").toDouble(), controlRadius);

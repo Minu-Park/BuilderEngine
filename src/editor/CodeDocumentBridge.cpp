@@ -73,6 +73,24 @@ CodeDocumentBridge::CodeDocumentBridge(QObject* parent)
 
 CodeDocumentBridge::~CodeDocumentBridge() = default;
 
+void CodeDocumentBridge::setHostProfile(builder::script::HostProfile profile) {
+    hostProfile_ = std::move(profile);
+    dialect_ = std::make_shared<const builder::engine::EditingDialect>(
+        builder::script::dialect(hostProfile_).editing);
+    localCatalogCache_.reset();
+    if (attached_) {
+        attached_->setDialect(dialect_);
+    }
+    if (!attached_ && !slots_.empty()) {
+        if (builder::engine::Document* document = workspace_.findDocument(slots_[current_].id)) {
+            document->setDialect(dialect_);
+        }
+    }
+    if (highlighter_) {
+        highlighter_->setDialect(dialect_);
+    }
+}
+
 const Document& CodeDocumentBridge::coreDocument() const { return doc(); }
 
 LanguageClient* CodeDocumentBridge::languageClient() const { return languageClient_.data(); }
@@ -1261,7 +1279,7 @@ bool CodeDocumentBridge::languageReady() const {
 QVariantList CodeDocumentBridge::localCatalog() const {
     if (!localCatalogCache_) {
         localCatalogCache_ = mergeCompletions(cppKeywordCompletions(),
-                                              builder::script::completions());
+                                              builder::script::completions(hostProfile_));
     }
     QVariantList result;
     result.reserve(static_cast<qsizetype>(localCatalogCache_->size()));
@@ -1378,7 +1396,8 @@ void CodeDocumentBridge::clearPendingExpansion() {
 }
 
 QString CodeDocumentBridge::builtinHelp(const QString& token, const QString& lineText) const {
-    return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString()));
+    return utf8ToQString(builder::script::helpHtml(token.toStdString(), lineText.toStdString(),
+                                                  hostProfile_));
 }
 
 QString CodeDocumentBridge::completionSymbolRole(const QString& symbol) const {
