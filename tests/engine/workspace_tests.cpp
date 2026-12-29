@@ -776,8 +776,10 @@ void dialectAssignment() {
     CHECK(dialect.blockMarkers[0].close == "@endinit");
     CHECK(dialect.commentDirectives.size() == 1);
     CHECK(dialect.commentDirectives[0].token == "@interactive");
-    CHECK(std::find(dialect.emphasizedCalls.begin(), dialect.emphasizedCalls.end(), "show")
+    CHECK(std::find(dialect.emphasizedCalls.begin(), dialect.emphasizedCalls.end(), "checkpoint")
           != dialect.emphasizedCalls.end());
+    CHECK(std::find(dialect.emphasizedCalls.begin(), dialect.emphasizedCalls.end(), "show")
+          == dialect.emphasizedCalls.end());
 
     // An explicit dialect replaces the default on every document.
     auto empty = std::make_shared<builder::engine::EditingDialect>();

@@ -593,7 +593,7 @@ bool tryBuildParameter(std::string_view line, int lineIndex, Parameter& outParam
         if (typeStr == "int") {
             p.decimals = 0;
         } else {
-            // Range endpoints use plain decimal notation. The default uses
+            // Bounds use plain decimal notation. The default uses
             // the places in the expanded C++ literal (2e-4 is 0.0002).
             const auto rangePlaces = [](std::string_view value) {
                 const auto dot = value.find('.');

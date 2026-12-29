@@ -18,6 +18,8 @@ else()
     endif()
     add_executable(builder_engine_consumer main.cpp)
     target_link_libraries(builder_engine_consumer PRIVATE BuilderEngine::Engine)
+    target_compile_definitions(builder_engine_consumer PRIVATE
+        BUILDER_ENGINE_CONSUMER_HOST_DIR="${CMAKE_CURRENT_SOURCE_DIR}/host")
     # The consumer compile must see no Qt include directory.
     get_target_property(_inc BuilderEngine::Engine INTERFACE_INCLUDE_DIRECTORIES)
     if(_inc MATCHES "[Qq]t6")

@@ -1,7 +1,7 @@
 #include "script/script_internal.hpp"
 
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
-#include "builder/script/output_destination.hpp"
 
 #include <cstdio>
 #include <filesystem>
@@ -45,31 +45,31 @@ std::string fileFilter() {
     return "Playground Script (*.pgscript)";
 }
 
-std::string defaultTemplate() {
-    return "// Native Image Script Template\n"
-           "// Input: get().image()\n"
-           "// Output: show(Image)\n\n"
+std::string defaultTemplate(const HostProfile& profile) {
+    if (!profile.scriptTemplate.empty()) {
+        return profile.scriptTemplate;
+    }
+    return "// Script Template\n\n"
            "@init\n"
-           "    // Optional one-time setup after the script DLL is loaded.\n"
+           "    // Optional one-time setup after the script library is loaded.\n"
            "@endinit\n\n"
-           "auto img = get().image();\n\n"
-           "show(img);\n\n"
+           "// Per-invocation code runs here.\n\n"
            "@release\n"
-           "    // Optional cleanup before the script DLL is unloaded.\n"
+           "    // Optional cleanup before the script library is unloaded.\n"
            "@endrelease\n";
 }
 
-std::string newScriptTemplate() {
-    return "// Native Image Script\n"
-           "// Input: get().image()\n"
-           "// Output: show(Image)\n\n"
+std::string newScriptTemplate(const HostProfile& profile) {
+    if (!profile.scriptTemplate.empty()) {
+        return profile.scriptTemplate;
+    }
+    return "// Script\n\n"
            "@init\n"
-           "    // Optional one-time setup after the script DLL is loaded.\n"
+           "    // Optional one-time setup after the script library is loaded.\n"
            "@endinit\n\n"
-           "auto img = get().image();\n\n"
-           "show(img);\n\n"
+           "// Per-invocation code runs here.\n\n"
            "@release\n"
-           "    // Optional cleanup before the script DLL is unloaded.\n"
+           "    // Optional cleanup before the script library is unloaded.\n"
            "@endrelease\n";
 }
 

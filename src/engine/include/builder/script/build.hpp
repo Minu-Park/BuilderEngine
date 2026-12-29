@@ -13,6 +13,7 @@
 #include "builder/engine/language.hpp"
 #include "builder/engine/toolchain.hpp"
 #include "builder/script/abi.hpp"
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
 #include "builder/version.hpp"
 
@@ -29,46 +30,59 @@ namespace builder::script {
 inline constexpr const char* kUnifiedSourceFileName = "dynamic_filter.cpp";
 
 struct ScriptEnvironment {
-    engine::BuildEnvironment build;  // includes host extra include dirs
+    engine::BuildEnvironment build;  // includes host include dirs
+    HostProfile host;
+    std::string hostContentId;  // hash of host headers, sources and text
 };
 
 // detectBuildEnvironment over the registry's available libraries;
-// `extraIncludeDirs` are appended to build.extraIncludeDirs.
+// host.includeDirs are appended to build.extraIncludeDirs. hostContentId
+// hashes the contents of every file below host.includeDirs, the names and
+// contents of host.sources, and the remaining build-affecting profile text.
+// An unreadable directory or source becomes a toolchain validation error.
 // Blocking; worker thread.
 ScriptEnvironment detectScriptEnvironment(const engine::ToolPaths& tools,
                                           const engine::ToolchainDefaults& defaults,
                                           const engine::LibraryRegistry& registry,
-                                          const std::vector<std::string>& extraIncludeDirs = {});
+                                          HostProfile host = {});
 
-// Build cache key: environmentFingerprint salted with the build identity.
-// Equal ids mean an equal script produces an equal library.
+// Build cache key: environmentFingerprint salted with the build identity and
+// the host content id. Equal ids mean an equal script produces an equal library.
 contracts::EnvironmentId configurationId(const ScriptEnvironment& environment);
 
-// The whole translation unit: hoisted user #includes, fixed prelude,
-// helpers, parameter setters and the entry points around the user script.
-// `sourceMap` is indexed by script line.
+// The whole translation unit: standard headers, host prelude, hoisted user
+// #includes, helpers, parameter handling, lifecycle and the entry points
+// around the user script. `sourceMap` is indexed by script line.
 struct GeneratedSource {
     std::string text;               // LF line endings
     int userScriptStartLine = -1;   // generated line that precedes script line 0
+    int hostPreludeFirstLine = -1;  // 1-based physical lines of host.prelude
+    int hostPreludeLastLine = -1;
     std::vector<engine::SourceMapEntry> sourceMap;
 };
 
 GeneratedSource generateUnifiedSource(std::string_view scriptCode,
-                                      const std::vector<Parameter>& parameters);
+                                      const std::vector<Parameter>& parameters,
+                                      const HostProfile& host = {});
 
 struct ScriptBuildPlan {
     engine::CompilePlan compile;
     int userScriptStartLine = -1;
+    int hostPreludeFirstLine = -1;
+    int hostPreludeLastLine = -1;
     std::vector<engine::SourceMapEntry> sourceMap;
     contracts::EnvironmentId configuration;
 };
 
 // Parses parameters, writes kUnifiedSourceFileName into `scratchDir` and
-// plans the compile. Blocking (writes a file); worker thread.
+// plans the compile, linking `objectFiles` when given. Blocking (writes a
+// file); worker thread.
 std::optional<ScriptBuildPlan> prepareScriptBuild(const ScriptEnvironment& environment,
                                                   std::string_view scriptCode,
                                                   const std::string& scratchDir,
-                                                  std::string* error = nullptr);
+                                                  std::string* error = nullptr,
+                                                  const std::vector<std::string>& objectFiles = {});
+
 
 // --- Compiler log mapping -------------------------------------------------------
 
@@ -109,6 +123,7 @@ struct ScriptBuildRequest {
     contracts::DocumentVersion document;  // the revision `source` belongs to
     std::string source;                   // script text of that revision
     std::string scratchDir;               // per build; created if missing
+    std::string reuseDir;                 // UTF-8; host objects live under reuseDir/<config hex>/; empty = scratchDir
     std::chrono::milliseconds timeout{0}; // 0 = none
     std::size_t maxLogBytes = 1u << 20;
 };
@@ -131,9 +146,9 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
 // --- clangd analysis -------------------------------------------------------------
 
 // DocumentBuilder for engine::LanguageService: parses parameters and
-// generates the unified source with its source map.
-engine::DocumentBuilder analysisDocumentBuilder();
-// CompletionFilter rejecting isGeneratedSymbol names.
-engine::CompletionFilter analysisCompletionFilter();
+// generates the unified source with its source map and host profile.
+engine::DocumentBuilder analysisDocumentBuilder(const HostProfile& profile = {});
+// CompletionFilter rejecting isGeneratedSymbol names for the profile.
+engine::CompletionFilter analysisCompletionFilter(const HostProfile& profile = {});
 
 } // namespace builder::script

@@ -2,10 +2,12 @@
 // tests/script/golden (see the golden README), plus real-toolchain compiles of the generated source. This TU is
 // std-only and links BuilderEngine::Engine, like toolchain_tests.
 #include "builder/script/build.hpp"
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
 #include "test_support.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <clocale>
 #include <cstdio>
 #include <cstdlib>
@@ -160,23 +162,11 @@ std::string formatDouble17(double value) {
     return buffer;
 }
 
-// The built-in OpenCV/PCL helper families were removed (Playground#1053
-// pre-integration cleanup): there is a single generated-source variant,
-// recorded in the "none" goldens for continuity with the original port.
+// There is a single generated-source variant, recorded in the "none"
+// goldens for continuity with the original port.
 const std::vector<const char*>& comboNames() {
     static const std::vector<const char*> list = {"none"};
     return list;
-}
-
-// The generated wrapper must never emit the removed library helpers.
-void checkNoLibraryHelpers(const std::string& text, const std::string& tag) {
-    for (const char* forbidden : {"cv::", "opencv", "pcl", "imageFromMat", "rangeFromMat", "toPcl"}) {
-        if (text.find(forbidden) != std::string::npos) {
-            std::fprintf(stderr, "FAIL %s: generated text contains removed helper text '%s'\n",
-                         tag.c_str(), forbidden);
-            ++g_failures;
-        }
-    }
 }
 
 const std::vector<const char*>& fixtureNames() {
@@ -383,7 +373,6 @@ void generatedSourceGoldens() {
         const std::vector<Parameter> parameters = parseParameters(text);
         for (const char* comboName : comboNames()) {
             const GeneratedSource generated = generateUnifiedSource(text, parameters);
-            checkNoLibraryHelpers(generated.text, std::string(name) + "." + comboName);
             GeneratedSource comparable = withoutParameterLineDirectives(generated, parameters);
             comparable.text = normalizedBuildExports(comparable.text);
             checkBytesEqual(std::string(name) + "." + comboName + ".gen",
@@ -418,7 +407,6 @@ void catalogGoldens() {
         checkBytesEqual(std::string("reference.") + comboName,
                         golden(std::string("reference.") + comboName + ".txt"),
                         referenceText());
-        checkNoLibraryHelpers(referenceText(), std::string("reference.") + comboName);
 
         // help.<combo>.txt: <escaped token>\t<escaped help> per line; the
         // token universe is owned by the generator.
@@ -507,29 +495,19 @@ void catalogGoldens() {
 void generatedSymbolGoldens() {
     const engine::CompletionFilter filter = analysisCompletionFilter();
     CHECK(static_cast<bool>(filter));
-    // The host's view structs are embedded in the wrapper but are not script API.
-    CHECK(isGeneratedSymbol("DynamicFilterAbi"));
-    CHECK(isGeneratedSymbol("DynamicFilterAbi::RuntimeRangeView"));
-    CHECK(isGeneratedSymbol("RuntimeFrameView"));
-    CHECK(isGeneratedSymbol("RuntimeOriginalInputViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeOriginalAttributeViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeFrameMetadataInputViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeRangeGeometryResourceViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeRasterCoverageInputViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeRasterCoverageResourceViewV1"));
-    CHECK(isGeneratedSymbol("RuntimeRasterCoverageRegionViewV1"));
-    CHECK(isGeneratedSymbol("process_frame_with_sources_v1"));
-    CHECK(isGeneratedSymbol("process_frame_with_metadata_v1"));
-    CHECK(isGeneratedSymbol("set_script_frame_metadata_output_callback_v1"));
-    CHECK(!isGeneratedSymbol("getOriginalComponents"));
-    CHECK(!isGeneratedSymbol("OriginalComponent"));
-    CHECK(!isGeneratedSymbol("OriginalAttribute"));
-    CHECK(!isGeneratedSymbol("Range"));
-    CHECK(!isGeneratedSymbol("RasterCoverage"));
-    CHECK(!isGeneratedSymbol("RasterCoverageRegion"));
-    CHECK(!isGeneratedSymbol("RasterCoverageState"));
-    CHECK(!isGeneratedSymbol("rasterCoverage"));
-    CHECK(!isGeneratedSymbol("setRasterCoverage"));
+    CHECK(isGeneratedSymbol("_dynamicFilterScriptTask"));
+    CHECK(isGeneratedSymbol("_dynamicFilterInvocationStart"));
+    CHECK(isGeneratedSymbol("DynamicFilterLogStream"));
+    CHECK(isGeneratedSymbol("process_script"));
+    CHECK(isGeneratedSymbol("set_script_host"));
+    CHECK(isGeneratedSymbol("set_script_log_callback"));
+    CHECK(isGeneratedSymbol("builder_script_interface"));
+    CHECK(isGeneratedSymbol("builder_engine_version"));
+    CHECK(isGeneratedSymbol("builder_engine_build_identity"));
+    CHECK(isGeneratedSymbol("runDynamicFilterScript"));
+    CHECK(!isGeneratedSymbol("checkpoint"));
+    CHECK(!isGeneratedSymbol("get"));
+    CHECK(!isGeneratedSymbol("show"));
     for (const std::string& line : splitLines(golden("generated-symbols.txt"))) {
         const std::vector<std::string> parts = splitTabs(line);
         CHECK(parts.size() == 2);
@@ -644,6 +622,8 @@ void documentGoldens() {
     }
 }
 
+HostProfile testHostProfile();
+
 void analysisBuilderMatchesGenerator() {
     for (const char* name : fixtureNames()) {
         const std::string text = fixture(name);
@@ -669,6 +649,51 @@ void analysisBuilderMatchesGenerator() {
             }
         }
     }
+    const HostProfile host = testHostProfile();
+    const std::string hostScript = "in.publish(in.value(0));\n";
+    const auto hostDocument = analysisDocumentBuilder(host)(hostScript);
+    const GeneratedSource hostGenerated = generateUnifiedSource(hostScript, parseParameters(hostScript), host);
+    CHECK(hostDocument.has_value());
+    if (hostDocument) {
+        CHECK(hostDocument->text == hostGenerated.text);
+        CHECK(hostDocument->sourceMap.size() == hostGenerated.sourceMap.size());
+    }
+    CHECK(hostGenerated.text.find("script_host::Input") != std::string::npos);
+    CHECK(analysisCompletionFilter(host)("hostInternalThing") == false);
+    CHECK(isGeneratedSymbol("hostInternalThing", host));
+    CHECK(!isGeneratedSymbol("hostInternalThing"));
+}
+
+HostProfile testHostProfileForDir(const std::string& dir) {
+    HostProfile profile;
+    profile.interfaceId = "builder-engine-test-host-v1";
+    profile.includeDirs = {dir};
+    profile.prelude = "#include \"script_host.hpp\"\n";
+    profile.sources = {dir + "/script_host.cpp"};
+    profile.invocationType = "script_host::Input";
+    profile.inputDeclaration = "const script_host::Input& in";
+    profile.hiddenNamePrefixes = {"script_host", "hostInternal"};
+    profile.emphasizedCalls = {"publish", "inspect", "value"};
+    profile.scriptTemplate = "// Test host template\nint hostValue = 1; // @interactive\n(void)hostValue;\n";
+    profile.completions = {{"publish()", "→ void", "Method"},
+                           {"value()", "→ double", "Method"}};
+    profile.reference = "Host reference: in.value(index) reads input numbers.";
+    return profile;
+}
+
+HostProfile testHostProfile() {
+    return testHostProfileForDir(testDir() + "/host");
+}
+
+void copyTestHost(const fs::path& destination) {
+    fs::create_directories(destination);
+    std::error_code ec;
+    fs::copy_file(pathFromUtf8(testDir() + "/host/script_host.hpp"),
+                  destination / "script_host.hpp", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
+    fs::copy_file(pathFromUtf8(testDir() + "/host/script_host.cpp"),
+                  destination / "script_host.cpp", fs::copy_options::overwrite_existing, ec);
+    CHECK(!ec);
 }
 
 void scriptEnvironmentDetection() {
@@ -688,10 +713,15 @@ void scriptEnvironmentDetection() {
     registry.setLibraries({demo});
     CHECK(registry.isAvailable("Demo"));
 
+    HostProfile host;
+    host.includeDirs = {utf8Path(includeDir)};
+    host.interfaceId = "script-env-host";
     const ScriptEnvironment env = detectScriptEnvironment(
-        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, {"/opt/host-extra"});
+        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, host);
     CHECK(env.build.libraries.size() == 1 && env.build.libraries[0].id == "Demo");
-    CHECK(!env.build.extraIncludeDirs.empty() && env.build.extraIncludeDirs.back() == "/opt/host-extra");
+    CHECK(!env.build.extraIncludeDirs.empty() && env.build.extraIncludeDirs.back() == utf8Path(includeDir));
+    CHECK(!env.hostContentId.empty());
+    CHECK(configurationId(env) == configurationId(env));
     fs::remove_all(root);
 }
 
@@ -708,55 +738,138 @@ void configurationIds() {
     ScriptEnvironment otherCompiler = env;
     otherCompiler.build.compilerPath = "/usr/bin/g++";
     CHECK(configurationId(otherCompiler).value != id.value);
+
+    // Host content and build-affecting profile text each enter the id;
+    // an unchanged profile gives the same id again.
+    const fs::path root = makeTempDir("config-host");
+    const fs::path hostDir = root / "host";
+    copyTestHost(hostDir);
+    HostProfile profile = testHostProfileForDir(utf8Path(hostDir));
+    engine::LibraryRegistry registry;
+    const auto withProfile = [&](const HostProfile& p) {
+        return configurationId(detectScriptEnvironment(
+            engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, p));
+    };
+    const auto baseId = withProfile(profile);
+    CHECK(baseId == withProfile(profile));
+
+    HostProfile changed = profile;
+    changed.interfaceId += "-other";
+    CHECK(withProfile(changed).value != baseId.value);
+
+    changed = profile;
+    changed.prelude += "// changed prelude\n";
+    CHECK(withProfile(changed).value != baseId.value);
+
+    changed = profile;
+    changed.invocationType += "Other";
+    CHECK(withProfile(changed).value != baseId.value);
+
+    changed = profile;
+    changed.inputDeclaration = "const script_host::Input& input";
+    CHECK(withProfile(changed).value != baseId.value);
+
+    // Include file content and a new file below the include directory.
+    writeFile(hostDir / "extra_host.hpp", "#pragma once\n// first\n");
+    const auto headerId = withProfile(profile);
+    CHECK(headerId.value != baseId.value);
+    writeFile(hostDir / "extra_host.hpp", "#pragma once\n// second\n");
+    CHECK(withProfile(profile).value != headerId.value);
+    fs::remove(hostDir / "extra_host.hpp");
+    CHECK(withProfile(profile).value == baseId.value);
+
+    // Source content and source name.
+    const auto sourceId = withProfile(profile);
+    writeFile(hostDir / "script_host.cpp", readFile(utf8Path(hostDir / "script_host.cpp")) + "// changed\n");
+    CHECK(withProfile(profile).value != sourceId.value);
+    HostProfile renamed = profile;
+    renamed.sources = {utf8Path(hostDir / "renamed_host.cpp")};
+    fs::copy_file(hostDir / "script_host.cpp", hostDir / "renamed_host.cpp",
+                  fs::copy_options::overwrite_existing);
+    CHECK(withProfile(renamed).value != withProfile(profile).value);
+
+    // Unreadable include directory and source become validation errors.
+    HostProfile missingDir = profile;
+    missingDir.includeDirs = {utf8Path(root / "missing-include")};
+    const ScriptEnvironment missingDirEnv = detectScriptEnvironment(
+        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, missingDir);
+    CHECK(missingDirEnv.build.validationError().find("missing-include") != std::string::npos);
+
+    HostProfile missingSource = profile;
+    missingSource.sources = {utf8Path(root / "missing_source.cpp")};
+    const ScriptEnvironment missingSourceEnv = detectScriptEnvironment(
+        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, missingSource);
+    CHECK(missingSourceEnv.build.validationError().find("missing_source.cpp") != std::string::npos);
+    fs::remove_all(root);
 }
 
 void compileAndLoad(const std::string& tag,
                     const std::vector<engine::Library>& libraries,
-                    const std::string& scriptText) {
+                    const std::string& scriptText,
+                    const HostProfile& host = {}) {
     const fs::path dir = unicodeTempDir(tag.c_str());
     engine::LibraryRegistry registry;
-    engine::BuildEnvironment build = engine::detectBuildEnvironment(
-        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry);
-    const std::string validation = build.validationError();
+    ScriptEnvironment env = detectScriptEnvironment(
+        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, host);
+    const std::string validation = env.build.validationError();
     if (!validation.empty()) {
         std::fprintf(stderr, "skip compile %s: %s\n", tag.c_str(), validation.c_str());
         CHECK(removeTempDir(dir));
         return;
     }
-    build.libraries = libraries;
-    ScriptEnvironment env;
-    env.build = build;
+    env.build.libraries = libraries;
 
-    std::string error;
     const std::string scratch = utf8Path(dir);
-    const auto plan = prepareScriptBuild(env, scriptText, scratch, &error);
-    CHECK(plan.has_value());
-    if (!plan) {
-        std::fprintf(stderr, "prepareScriptBuild(%s) failed: %s\n", tag.c_str(), error.c_str());
-        CHECK(removeTempDir(dir));
-        return;
+    const GeneratedSource generated = generateUnifiedSource(scriptText, parseParameters(scriptText), host);
+    std::string artifact;
+    if (!host.sources.empty()) {
+        ScriptBuildRequest request;
+        request.id = contracts::BuildId{1};
+        request.document = contracts::DocumentVersion{contracts::DocumentId{1}, 1};
+        request.source = scriptText;
+        request.scratchDir = scratch;
+        request.reuseDir = scratch + "/reuse";
+        request.timeout = std::chrono::milliseconds(300000);
+        const contracts::BuildResult result = buildScript(env, request);
+        if (result.status != contracts::BuildStatus::Succeeded) {
+            std::fprintf(stderr, "buildScript(%s) failed status=%d log:\n%s\n",
+                         tag.c_str(), static_cast<int>(result.status), result.logUtf8.c_str());
+        }
+        CHECK(result.status == contracts::BuildStatus::Succeeded);
+        if (result.status != contracts::BuildStatus::Succeeded) {
+            CHECK(removeTempDir(dir));
+            return;
+        }
+        artifact = result.artifactPathUtf8;
+    } else {
+        std::string error;
+        const auto plan = prepareScriptBuild(env, scriptText, scratch, &error);
+        CHECK(plan.has_value());
+        if (!plan) {
+            std::fprintf(stderr, "prepareScriptBuild(%s) failed: %s\n", tag.c_str(), error.c_str());
+            CHECK(removeTempDir(dir));
+            return;
+        }
+        CHECK(plan->configuration == configurationId(env));
+        const engine::CompileOutcome outcome = engine::compile(
+            plan->compile, engine::CancelToken(), std::chrono::milliseconds(300000));
+        if (!outcome.succeeded()) {
+            std::fprintf(stderr, "compile(%s) failed status=%d exit=%d error=%s\nlog:\n%s\n",
+                         tag.c_str(), static_cast<int>(outcome.status), outcome.exitCode,
+                         outcome.error.c_str(), outcome.log.c_str());
+        }
+        CHECK(outcome.succeeded());
+        if (!outcome.succeeded()) {
+            CHECK(removeTempDir(dir));
+            return;
+        }
+        artifact = outcome.libraryPath;
     }
-    CHECK(plan->configuration == configurationId(env));
     // prepareScriptBuild wrote the unified source the generator produces.
-    const GeneratedSource generated = generateUnifiedSource(scriptText, parseParameters(scriptText));
-    checkNoLibraryHelpers(generated.text, tag);
     checkBytesEqual(tag + " written source", generated.text,
                     readFile(scratch + "/" + kUnifiedSourceFileName));
-
-    const engine::CompileOutcome outcome = engine::compile(
-        plan->compile, engine::CancelToken(), std::chrono::milliseconds(300000));
-    if (!outcome.succeeded()) {
-        std::fprintf(stderr, "compile(%s) failed status=%d exit=%d error=%s\nlog:\n%s\n",
-                     tag.c_str(), static_cast<int>(outcome.status), outcome.exitCode,
-                     outcome.error.c_str(), outcome.log.c_str());
-    }
-    CHECK(outcome.succeeded());
-    if (!outcome.succeeded()) {
-        CHECK(removeTempDir(dir));
-        return;
-    }
-    std::fprintf(stderr, "compiled %s -> %s\n", tag.c_str(), outcome.libraryPath.c_str());
-    LibraryHandle library = loadLibrary(outcome.libraryPath);
+    std::fprintf(stderr, "compiled %s -> %s\n", tag.c_str(), artifact.c_str());
+    LibraryHandle library = loadLibrary(artifact);
     CHECK(library.handle != nullptr);
     if (library.handle) {
         using StringFn = const char* (*)();
@@ -770,9 +883,16 @@ void compileAndLoad(const std::string& tag,
         if (identity) {
             CHECK(std::string(identity()) == builder::kBuildIdentity);
         }
-        // The integer ABI export is gone.
+        // Only the documented exports are present.
+        const auto interfaceId = reinterpret_cast<StringFn>(lookupSymbol(library, kInterfaceSymbolName));
+        CHECK(interfaceId != nullptr);
+        if (interfaceId) {
+            CHECK(std::string(interfaceId()) == host.interfaceId);
+        }
         CHECK(lookupSymbol(library, "playground_script_abi_version") == nullptr);
         CHECK(lookupSymbol(library, kProcessSymbolName) != nullptr);
+        CHECK(lookupSymbol(library, "set_script_host") != nullptr);
+        CHECK(lookupSymbol(library, "set_script_log_callback") != nullptr);
         CHECK(lookupSymbol(library, "initialize_script") != nullptr);
         CHECK(lookupSymbol(library, "release_script") != nullptr);
     }
@@ -784,13 +904,17 @@ void compileAndLoad(const std::string& tag,
 void realCompiles() {
     const std::string script =
         "int gain = 5; // @interactive-range(0, 10)\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     compileAndLoad("script-none", {}, script);
     // The lifecycle template exercises the coroutine path on the host toolchain.
     compileAndLoad("script-lifecycle", {}, document::defaultTemplate());
+
+    HostProfile host = testHostProfile();
+    const std::string hostScript =
+        "const double value = in.value(0);\n"
+        "in.publish(value + 1.0);\n";
+    compileAndLoad("script-host", {}, hostScript, host);
 }
 
 
@@ -872,10 +996,8 @@ void buildScriptSucceeded() {
     request.document = contracts::DocumentVersion{contracts::DocumentId{7}, 3};
     request.source =
         "int gain = 5; // @interactive-range(0, 10)\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(300000);
 
@@ -953,8 +1075,8 @@ void buildScriptPreservesLeadingConditionalIncludes(bool successOnly = false) {
 #include <be_other_platform_missing.hpp>
 #endif
 static_assert(fromPlatform + fromUnconditional == 33);
-auto img = get().image();
-if (img.isValid()) show(img);
+int scriptValue = 33;
+(void)scriptValue;
 )SCRIPT";
     const auto built = buildScript(environment, request);
     if (built.status != contracts::BuildStatus::Succeeded) {
@@ -1010,10 +1132,8 @@ void buildScriptFailedMapping() {
         "int gain = 1; // @interactive\n"
         "const char* koreanLabel = \"\xed\x95\x9c\xea\xb5\xad\xec\x96\xb4 \xf0\x9f\x98\x80\"; auto koreanValue = undefinedAfterKorean;\n"
         "double gain = 2.5; // @interactive\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n"
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n"
         "(void)koreanLabel; (void)koreanValue; (void)gain;\n";
     request.source = source;
     request.scratchDir = utf8Path(scratch);
@@ -1051,12 +1171,10 @@ void buildScriptWarningOnly() {
     // The unused variable warns on clang; #warning guarantees a warning on
     // clang-cl and MSVC alike, so the diagnostic must appear either way.
     request.source =
-        "auto img = get().image();\n"
+        "int scriptValue = 1;\n"
         "int unusedProbeValue = 5;\n"
         "#warning \"script warning probe\"\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(300000);
 
@@ -1090,7 +1208,7 @@ void buildScriptCancelledBeforePreparingScratch() {
     ScriptBuildRequest request;
     request.id = contracts::BuildId{48};
     request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 5};
-    request.source = "show(get());";
+    request.source = "int scriptValue = 1; (void)scriptValue;";
     request.scratchDir = utf8Path(scratch);
 
     engine::CancelToken token;
@@ -1122,10 +1240,8 @@ void buildScriptCancelled() {
         "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
         "auto firstHeavy = std::get<0>(packedHeavy);\n"
         "(void)firstHeavy;\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(120000);
 
@@ -1171,10 +1287,8 @@ void buildScriptTimedOut() {
     request.id = contracts::BuildId{46};
     request.document = contracts::DocumentVersion{contracts::DocumentId{11}, 1};
     request.source =
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(1);
 
@@ -1201,10 +1315,8 @@ void buildScriptToolchainUnavailable() {
     request.id = contracts::BuildId{47};
     request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 4};
     request.source =
-        "auto img = get().image();\n"
-        "if (img.isValid()) {\n"
-        "    show(img);\n"
-        "}\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(300000);
 
@@ -1238,7 +1350,7 @@ void buildScriptCompilerFailureReason() {
         ScriptBuildRequest request;
         request.id = contracts::BuildId{49};
         request.document = contracts::DocumentVersion{contracts::DocumentId{12}, 6};
-        request.source = "show(get());";
+        request.source = "int scriptValue = 1; (void)scriptValue;";
         request.scratchDir = utf8Path(dir / "build scratch");
         const contracts::BuildResult result = buildScript(environment, request);
         CHECK(result.status == contracts::BuildStatus::Failed);
@@ -1293,14 +1405,14 @@ std::size_t countOccurrences(const std::string& text, const std::string& needle)
 }
 
 // The default text emitted for a manually supplied parameter (sourceLine -1,
-// so the non-lifecycle declaration in process_frame is used). The caller
+// so the non-lifecycle declaration in process_script is used). The caller
 // parses it back independently with strtod as the oracle.
 std::string emittedDefaultFor(double value, bool intDeclaration) {
     Parameter probe;
     probe.varName = "probe";
     probe.decimals = intDeclaration ? 0 : 2;
     probe.defaultValue = value;
-    const std::string script = "auto img = get().image();\nif (img.isValid()) show(img);\n";
+    const std::string script = "int scriptValue = 1;\n(void)scriptValue;\n";
     const std::string text = generateUnifiedSource(script, {probe}).text;
     const std::string marker = "params[0] : ";
     const std::size_t begin = text.find(marker);
@@ -1365,8 +1477,8 @@ void generatedDefaultsRoundTrip() {
         "@init\n"
         "    (void)big; (void)frac;\n"
         "@endinit\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = static_cast<int>(big + frac);\n"
+        "(void)scriptValue;\n";
     const std::string text = generateUnifiedSource(script, parseParameters(script)).text;
     CHECK(text.find("double big = 1234567;") != std::string::npos);
     CHECK(text.find("double frac = 0.123456789;") != std::string::npos);
@@ -1564,8 +1676,8 @@ void nonParameterLinesStayLive() {
         "int other = 2;\n"
         "int expr = other + 1; // @interactive\n"
         "int mask = 0xFF; // @interactive\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     const std::vector<Parameter> params = parseParameters(script);
     CHECK(params.size() == 1);
     if (params.size() == 1) {
@@ -1594,8 +1706,8 @@ void nonParameterLinesStayLive() {
         "/*\n"
         "int blocked = 3; // @interactive\n"
         "*/\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     const std::vector<Parameter> blockedParams = parseParameters(blockedScript);
     CHECK(blockedParams.empty());
     const std::string blockedText = generateUnifiedSource(blockedScript, blockedParams).text;
@@ -1608,7 +1720,7 @@ void nonParameterLinesStayLive() {
     external.varName = "external";
     external.decimals = 2;
     external.defaultValue = 1.5;
-    const std::string externalScript = "auto img = get().image();\nif (img.isValid()) show(img);\n";
+    const std::string externalScript = "int scriptValue = 1;\n(void)scriptValue;\n";
     const std::string externalText = generateUnifiedSource(externalScript, {external}).text;
     CHECK(countOccurrences(externalText, "double external =") == 1);
     CHECK(externalText.find("[interactive parameter]") == std::string::npos);
@@ -1618,8 +1730,8 @@ void nonParameterLinesStayLive() {
     const std::string overflowScript =
         "int overflow = 0xFFFFFFFF; // @interactive\n"
         "int overflowDec = 2147483648; // @interactive\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     CHECK(parseParameters(overflowScript).empty());
     const std::string overflowText =
         generateUnifiedSource(overflowScript, parseParameters(overflowScript)).text;
@@ -1637,8 +1749,8 @@ void preambleParameterOrderAndMapping() {
         "@init\n"
         "    int initLocal = doubled;\n"
         "@endinit\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     const GeneratedSource generated = generateUnifiedSource(script, parseParameters(script));
     const std::size_t declarationPos = generated.text.find("int shared = static_cast<int>(10);");
     const std::size_t preambleUsePos = generated.text.find("int doubled = shared * 2;");
@@ -1660,7 +1772,7 @@ void preambleParameterOrderAndMapping() {
     CHECK(mappedLineContains(0, "int shared = static_cast<int>(10);"));
     CHECK(mappedLineContains(1, "int doubled = shared * 2;"));
     CHECK(mappedLineContains(3, "int initLocal = doubled;"));
-    CHECK(mappedLineContains(5, "auto img = get().image();"));
+    CHECK(mappedLineContains(5, "int scriptValue = 1;"));
 
     // Compiler errors in preamble, @init and process code beside a
     // parameter still map back to their script lines.
@@ -1680,8 +1792,7 @@ void preambleParameterOrderAndMapping() {
         "    int initBad = undefinedInInit;\n"
         "@endinit\n"
         "int processBad = undefinedInProcess;\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "(void)processBad;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(300000);
     const contracts::BuildResult result = buildScript(environment, request);
@@ -1781,8 +1892,8 @@ void commentedLifecycleMarkers() {
         "@release\n"
         "@endrelease\n"
         "*/\n"
-        "auto img = get().image();\n"
-        "if (img.isValid()) show(img);\n";
+        "int scriptValue = 1;\n"
+        "(void)scriptValue;\n";
     CHECK(parseParameters(commented).empty());
     const auto generated = generateUnifiedSource(commented, parseParameters(commented));
     CHECK(generated.text.find("#error") == std::string::npos);
@@ -1822,16 +1933,12 @@ void compilesForInteractiveFixes() {
     compileAndLoad("script-const-interactive", {},
                    "const int gain = 3; // @interactive\n"
                    "int mirror = gain;\n"
-                   "(void)mirror; (void)gain;\n"
-                   "auto img = get().image();\n"
-                   "if (img.isValid()) show(img);\n");
+                   "(void)mirror; (void)gain;\n");
     // An expression default stays live code with the written meaning.
     compileAndLoad("script-expr-interactive", {},
                    "int base = 2;\n"
                    "int expr = base + 1; // @interactive\n"
-                   "(void)expr;\n"
-                   "auto img = get().image();\n"
-                   "if (img.isValid()) show(img);\n");
+                   "(void)expr;\n");
     // Code before @init can use a parameter.
     compileAndLoad("script-preamble-param", {},
                    "int shared = 10; // @interactive\n"
@@ -1840,8 +1947,7 @@ void compilesForInteractiveFixes() {
                    "    int initLocal = doubled + shared;\n"
                    "    (void)initLocal;\n"
                    "@endinit\n"
-                   "auto img = get().image();\n"
-                   "if (img.isValid()) show(img);\n");
+                   "int scriptValue = 1; (void)scriptValue;\n");
 }
 
 void parameterIssues() {
@@ -2003,10 +2109,9 @@ void buildScriptParameterIssuesWarn() {
         request.document = contracts::DocumentVersion{contracts::DocumentId{20}, 1};
         request.source =
             "int gain = 5; // @interactive\n"
-            "auto img = get().image();\n"
+            "int scriptValue = 1;\n"
             "const int frozen = 3; // @interactive\n"
-            "(void)frozen; (void)gain;\n"
-            "if (img.isValid()) show(img);\n";
+            "(void)frozen; (void)gain; (void)scriptValue;\n";
         request.scratchDir = utf8Path(dir / "build scratch");
         request.timeout = std::chrono::milliseconds(300000);
         const contracts::BuildResult result = buildScript(environment, request);
@@ -2040,8 +2145,8 @@ void buildScriptParameterIssuesWarn() {
         request.source =
             "auto probe = 5; // @interactive\n"
             "auto bad = undefinedSymbolForIssues;\n"
-            "auto img = get().image();\n"
-            "if (img.isValid()) show(img);\n"
+            "int scriptValue = 1;\n"
+            "(void)scriptValue;\n"
             "(void)probe; (void)bad;\n";
         request.scratchDir = utf8Path(dir / "build scratch");
         request.timeout = std::chrono::milliseconds(300000);
@@ -2075,8 +2180,7 @@ void buildScriptParameterIssuesWarn() {
         request.document = contracts::DocumentVersion{contracts::DocumentId{22}, 1};
         request.source =
             "auto probe = 5; // @interactive\n"
-            "auto img = get().image();\n"
-            "if (img.isValid()) show(img);\n";
+            "int scriptValue = 1; (void)scriptValue;\n";
         request.scratchDir = utf8Path(dir / "build scratch");
         request.timeout = std::chrono::milliseconds(300000);
         request.maxLogBytes = 16;
@@ -2087,6 +2191,297 @@ void buildScriptParameterIssuesWarn() {
         CHECK(scriptDiagnostics(result).size() == 1U);
         CHECK(removeTempDir(dir));
     }
+}
+
+void hostProfileMergesEditorData() {
+    HostProfile profile;
+    profile.completions = {{"publish()", "→ void", "Method"},
+                           {"read()", "→ double", "Method"},
+                           {"hostInternalThing()", "→ void", "Method"}};
+    profile.reference = "HOST REFERENCE TEXT\n";
+    profile.hiddenNamePrefixes = {"hostInternal"};
+    profile.emphasizedCalls = {"publish", "inspect", "checkpoint"};
+    profile.scriptTemplate = "// Host script template\n";
+
+    const std::vector<CatalogEntry> entries = completions(profile);
+    bool sawPublish = false;
+    bool sawRead = false;
+    bool sawCheckpoint = false;
+    for (const CatalogEntry& entry : entries) {
+        sawPublish = sawPublish || entry.insertText == "publish()";
+        sawRead = sawRead || entry.insertText == "read()";
+        sawCheckpoint = sawCheckpoint || entry.insertText == "checkpoint()";
+    }
+    CHECK(sawPublish && sawRead && sawCheckpoint);
+    CHECK(completions().size() + 2U == entries.size());
+    CHECK(helpHtml("publish", "", profile).find("void") != std::string::npos);
+    CHECK(helpHtml("publish", "").empty());
+    CHECK(helpHtml("checkpoint", "", profile).find("total") != std::string::npos);
+    CHECK(referenceText(profile).find("HOST REFERENCE TEXT") != std::string::npos);
+    CHECK(referenceText().find("HOST REFERENCE TEXT") == std::string::npos);
+    CHECK(isGeneratedSymbol("hostInternalThing", profile));
+    CHECK(!isGeneratedSymbol("hostInternalThing"));
+    const Dialect actual = dialect(profile);
+    const auto hasCall = [&](const char* name) {
+        return std::find(actual.editing.emphasizedCalls.begin(),
+                         actual.editing.emphasizedCalls.end(), name) != actual.editing.emphasizedCalls.end();
+    };
+    CHECK(hasCall("checkpoint"));
+    CHECK(hasCall("publish"));
+    CHECK(hasCall("inspect"));
+    const Dialect neutral = dialect();
+    const auto neutralHasCall = [&](const char* name) {
+        return std::find(neutral.editing.emphasizedCalls.begin(),
+                         neutral.editing.emphasizedCalls.end(), name) != neutral.editing.emphasizedCalls.end();
+    };
+    CHECK(neutralHasCall("checkpoint"));
+    CHECK(!neutralHasCall("publish"));
+    CHECK(!neutralHasCall("inspect"));
+    CHECK(document::defaultTemplate(profile) == profile.scriptTemplate);
+    CHECK(document::newScriptTemplate(profile) == profile.scriptTemplate);
+    CHECK(document::defaultTemplate().find("get()") == std::string::npos);
+    CHECK(document::newScriptTemplate().find("get()") == std::string::npos);
+}
+
+bool buildRequest(const ScriptEnvironment& environment, const fs::path& scratch,
+                  const std::string& source, const fs::path& reuse,
+                  contracts::BuildResult* result, const engine::CancelToken& cancel = engine::CancelToken()) {
+    ScriptBuildRequest request;
+    request.id = contracts::BuildId{77};
+    request.document = contracts::DocumentVersion{contracts::DocumentId{30}, 2};
+    request.source = source;
+    request.scratchDir = utf8Path(scratch);
+    request.reuseDir = reuse.empty() ? std::string() : utf8Path(reuse);
+    request.timeout = std::chrono::milliseconds(300000);
+    *result = buildScript(environment, request, cancel);
+    return true;
+}
+
+bool hasDiagnosticCovering(const contracts::BuildResult& result, const std::string& source,
+                           std::size_t needlePos, std::size_t needleLength,
+                           contracts::Severity severity = contracts::Severity::Error) {
+    for (const contracts::Diagnostic& diagnostic : result.diagnostics) {
+        if (diagnostic.severity == severity && diagnostic.source == "compiler"
+            && diagnostic.range.start <= needlePos
+            && diagnostic.range.end >= needlePos + needleLength) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void hostSourceFailuresAndVisibility() {
+    const fs::path root = unicodeTempDir("host-profile-build");
+    const fs::path hostDir = root / "host";
+    copyTestHost(hostDir);
+    HostProfile profile = testHostProfileForDir(utf8Path(hostDir));
+    engine::LibraryRegistry registry;
+    const auto envFor = [&](const HostProfile& p, const char* tag) {
+        ScriptEnvironment env = detectScriptEnvironment(
+            engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, p);
+        if (!env.build.validationError().empty()) {
+            std::fprintf(stderr, "skip host-profile %s: %s\n", tag, env.build.validationError().c_str());
+            return std::optional<ScriptEnvironment>{};
+        }
+        return std::optional<ScriptEnvironment>(std::move(env));
+    };
+
+    if (const auto goodEnv = envFor(profile, "good")) {
+        const std::string hostScript =
+            "const double first = in.value(0);\n"
+            "if (in.fail()) {\n"
+            "    throw std::runtime_error(\"host requested failure\");\n"
+            "}\n"
+            "in.publish(first + 1.5);\n";
+        contracts::BuildResult result;
+        const fs::path reuse = root / "reuse-good";
+        buildRequest(*goodEnv, root / "scratch-good", hostScript, reuse, &result);
+        if (result.status != contracts::BuildStatus::Succeeded) {
+            dumpBuildResult("host profile compile", result, hostScript);
+        }
+        CHECK(result.status == contracts::BuildStatus::Succeeded);
+        CHECK(result.diagnostics.empty());
+        CHECK(!result.artifactPathUtf8.empty());
+        CHECK(fs::is_regular_file(pathFromUtf8(result.artifactPathUtf8)));
+
+        // The compiled host source lives under reuseDir/<configuration id in hex>/.
+        char hex[32];
+        std::snprintf(hex, sizeof(hex), "%llx",
+                      static_cast<unsigned long long>(configurationId(*goodEnv).value));
+        const fs::path objectDir = reuse / hex;
+        std::error_code ec;
+        CHECK(fs::is_directory(objectDir, ec));
+        bool sawObject = false;
+        for (const auto& entry : fs::directory_iterator(objectDir, ec)) {
+            const std::string name = entry.path().filename().string();
+            if (name.size() >= 2 && (name.compare(name.size() - 2, 2, ".o") == 0
+                                     || name.compare(name.size() - 4, 4, ".obj") == 0)) {
+                sawObject = true;
+            }
+        }
+        CHECK(sawObject);
+
+        // The second script of the same configuration reuses the object even
+        // though the host source file is no longer present.
+        const fs::path movedSource = hostDir / "script_host.cpp.moved";
+        std::error_code moveEc;
+        fs::rename(hostDir / "script_host.cpp", movedSource, moveEc);
+        CHECK(!moveEc);
+        contracts::BuildResult second;
+        buildRequest(*goodEnv, root / "scratch-good-second",
+                     "in.publish(in.value(0) * 2.0);\n", reuse, &second);
+        if (second.status != contracts::BuildStatus::Succeeded) {
+            dumpBuildResult("host source reuse", second, "in.publish(in.value(0) * 2.0);\n");
+        }
+        CHECK(second.status == contracts::BuildStatus::Succeeded);
+        std::error_code restoreEc;
+        fs::rename(movedSource, hostDir / "script_host.cpp", restoreEc);
+        CHECK(!restoreEc);
+
+        // A script error still keeps its script byte range.
+        const std::string badScript = "int broken = undefinedHostProfileSymbol;\n(void)broken;\n";
+        contracts::BuildResult bad;
+        buildRequest(*goodEnv, root / "scratch-script-error", badScript, root / "reuse-bad-script", &bad);
+        const bool exact = hasExactDiagnostic(bad, badScript, "undefinedHostProfileSymbol",
+                                              contracts::Severity::Error,
+                                              contracts::DocumentVersion{contracts::DocumentId{30}, 2});
+        if (bad.status != contracts::BuildStatus::Failed || !exact) {
+            dumpBuildResult("script error with host profile", bad, badScript);
+        }
+        CHECK(bad.status == contracts::BuildStatus::Failed);
+        CHECK(exact);
+        CHECK(bad.logUtf8.find("host's part") == std::string::npos);
+
+        // The declared host input is only visible inside the invocation body.
+        const char* bodies[] = {
+            "const double bad = in.value(0);\n@init\n    int setup = 0; (void)setup;\n@endinit\nint body = 0; (void)body;\n",
+            "@init\n    const double bad = in.value(0);\n@endinit\nint body = 0; (void)body;\n",
+            "@init\n    int setup = 0; (void)setup;\n@endinit\nint body = 0; (void)body;\n@release\n    const double bad = in.value(0);\n@endrelease\n",
+        };
+        for (std::size_t i = 0; i < std::size(bodies); ++i) {
+            const std::string source = bodies[i];
+            contracts::BuildResult resultForBody;
+            buildRequest(*goodEnv, root / ("scratch-invisible-" + std::to_string(i)),
+                         source, root / ("reuse-invisible-" + std::to_string(i)), &resultForBody);
+            const std::size_t usePos = source.find("in.value");
+            const bool covered = usePos != std::string::npos
+                && hasDiagnosticCovering(resultForBody, source, usePos, 2);
+            if (resultForBody.status != contracts::BuildStatus::Failed || !covered) {
+                dumpBuildResult("host input visibility", resultForBody, source);
+            }
+            CHECK(resultForBody.status == contracts::BuildStatus::Failed);
+            CHECK(covered);
+        }
+    }
+
+    // A host source that does not compile reports the host's part without a
+    // script diagnostic.
+    if (const auto badSourceEnv = envFor(profile, "bad source")) {
+        const fs::path badHostDir = root / "bad-source-host";
+        copyTestHost(badHostDir);
+        writeFile(badHostDir / "script_host.cpp",
+                  readFile(utf8Path(badHostDir / "script_host.cpp")) + "\nthis is not C++;\n");
+        HostProfile badProfile = testHostProfileForDir(utf8Path(badHostDir));
+        const auto badEnv = envFor(badProfile, "bad source env");
+        CHECK(badEnv.has_value());
+        if (badEnv) {
+            contracts::BuildResult result;
+            buildRequest(*badEnv, root / "scratch-bad-source",
+                         "int value = 1; (void)value;\n", root / "reuse-bad-source", &result);
+            if (result.status != contracts::BuildStatus::Failed
+                || result.logUtf8.find("host's part of the script library did not compile") == std::string::npos) {
+                dumpBuildResult("host source failure", result, "int value = 1; (void)value;\n");
+            }
+            CHECK(result.status == contracts::BuildStatus::Failed);
+            CHECK(result.logUtf8.find("host's part of the script library did not compile") != std::string::npos);
+            CHECK(result.logUtf8.find("script_host") != std::string::npos);
+            CHECK(result.diagnostics.empty());
+            CHECK(result.artifactPathUtf8.empty());
+        }
+    }
+
+    // A prelude error is the host's part too.
+    if (const auto preludeBase = envFor(profile, "prelude base")) {
+        HostProfile badPrelude = profile;
+        badPrelude.prelude = "#error \"host prelude error\"\n";
+        if (const auto badEnv = envFor(badPrelude, "bad prelude")) {
+            contracts::BuildResult result;
+            buildRequest(*badEnv, root / "scratch-bad-prelude",
+                         "int value = 1; (void)value;\n", root / "reuse-bad-prelude", &result);
+            if (result.status != contracts::BuildStatus::Failed
+                || result.logUtf8.find("host's part of the script library did not compile") == std::string::npos) {
+                dumpBuildResult("host prelude failure", result, "int value = 1; (void)value;\n");
+            }
+            CHECK(result.status == contracts::BuildStatus::Failed);
+            CHECK(result.logUtf8.find("host's part of the script library did not compile") != std::string::npos);
+            CHECK(result.logUtf8.find("host prelude error") != std::string::npos);
+            CHECK(result.diagnostics.empty());
+        }
+    }
+
+    // An error inside a host header is the host's part too.
+    if (const auto headerBase = envFor(profile, "header base")) {
+        const fs::path badHeaderDir = root / "bad-header-host";
+        copyTestHost(badHeaderDir);
+        writeFile(badHeaderDir / "script_host.hpp",
+                  readFile(utf8Path(badHeaderDir / "script_host.hpp")) + "\n#error \"host header error\"\n");
+        HostProfile badHeader = testHostProfileForDir(utf8Path(badHeaderDir));
+        if (const auto badEnv = envFor(badHeader, "bad header")) {
+            contracts::BuildResult result;
+            buildRequest(*badEnv, root / "scratch-bad-header",
+                         "int value = 1; (void)value;\n", root / "reuse-bad-header", &result);
+            if (result.status != contracts::BuildStatus::Failed
+                || result.logUtf8.find("host's part of the script library did not compile") == std::string::npos) {
+                dumpBuildResult("host header failure", result, "int value = 1; (void)value;\n");
+            }
+            CHECK(result.status == contracts::BuildStatus::Failed);
+            CHECK(result.logUtf8.find("host's part of the script library did not compile") != std::string::npos);
+            CHECK(result.logUtf8.find("host header error") != std::string::npos);
+            CHECK(result.diagnostics.empty());
+        }
+    }
+    fs::remove_all(root);
+}
+
+void hostSourceCompilesConcurrently() {
+    const fs::path root = unicodeTempDir("host-concurrent");
+    const fs::path hostDir = root / "host";
+    copyTestHost(hostDir);
+    HostProfile profile = testHostProfileForDir(utf8Path(hostDir));
+    engine::LibraryRegistry registry;
+    const ScriptEnvironment env = detectScriptEnvironment(
+        engine::ToolPaths{}, engine::ToolchainDefaults{}, registry, profile);
+    if (!env.build.validationError().empty()) {
+        std::fprintf(stderr, "skip host concurrency: %s\n", env.build.validationError().c_str());
+        fs::remove_all(root);
+        return;
+    }
+    const fs::path reuse = root / "reuse";
+    std::atomic<bool> start{false};
+    contracts::BuildResult first;
+    contracts::BuildResult second;
+    auto worker = [&](const char* tag, contracts::BuildResult* result) {
+        while (!start.load()) {
+            std::this_thread::yield();
+        }
+        buildRequest(env, root / tag, "int value = 1; (void)value;\n", reuse, result);
+    };
+    std::thread firstThread(worker, "scratch-first", &first);
+    std::thread secondThread(worker, "scratch-second", &second);
+    start.store(true);
+    firstThread.join();
+    secondThread.join();
+    if (first.status != contracts::BuildStatus::Succeeded) {
+        dumpBuildResult("concurrent first", first, "int value = 1; (void)value;\n");
+    }
+    if (second.status != contracts::BuildStatus::Succeeded) {
+        dumpBuildResult("concurrent second", second, "int value = 1; (void)value;\n");
+    }
+    CHECK(first.status == contracts::BuildStatus::Succeeded);
+    CHECK(second.status == contracts::BuildStatus::Succeeded);
+    CHECK(fs::is_regular_file(pathFromUtf8(first.artifactPathUtf8)));
+    CHECK(fs::is_regular_file(pathFromUtf8(second.artifactPathUtf8)));
+    fs::remove_all(root);
 }
 
 int main(int argc, char** argv) {
@@ -2118,6 +2513,9 @@ int main(int argc, char** argv) {
         analysisBuilderMatchesGenerator();
         scriptEnvironmentDetection();
         configurationIds();
+        hostProfileMergesEditorData();
+        hostSourceFailuresAndVisibility();
+        hostSourceCompilesConcurrently();
         generatedDefaultsRoundTrip();
         interactiveLiteralDefaults();
         parameterIssues();

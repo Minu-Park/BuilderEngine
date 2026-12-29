@@ -1,10 +1,10 @@
 using DynamicFilterClock = std::chrono::steady_clock;
-static thread_local DynamicFilterClock::time_point _dynamicFilterFrameStart;
+static thread_local DynamicFilterClock::time_point _dynamicFilterInvocationStart;
 static thread_local DynamicFilterClock::time_point _dynamicFilterLastCheckpoint;
 
 void checkpoint(const char* label = nullptr) {
     const auto now = DynamicFilterClock::now();
-    const double totalMs = std::chrono::duration<double, std::milli>(now - _dynamicFilterFrameStart).count();
+    const double totalMs = std::chrono::duration<double, std::milli>(now - _dynamicFilterInvocationStart).count();
     const double deltaMs = std::chrono::duration<double, std::milli>(now - _dynamicFilterLastCheckpoint).count();
     _dynamicFilterLastCheckpoint = now;
     const auto current = _dynamicFilterCurrentLogCallback();

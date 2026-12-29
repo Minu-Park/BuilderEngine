@@ -593,9 +593,34 @@ void compilePlanUsesCompilerSpecificStandardFlag(const char* argv0) {
     if (gnuPlan) {
         CHECK(containsArg(gnuPlan->arguments, "-std=c++20"));
         CHECK(!containsArg(gnuPlan->arguments, "-std:c++20"));
+        CHECK(containsArg(gnuPlan->arguments, "-fvisibility=hidden"));
+        CHECK(containsArg(gnuPlan->arguments, "-fvisibility-inlines-hidden"));
         CHECK(countArg(gnuPlan->arguments, "-I" + utf8Path(scratch)) == 1);
         CHECK(startsWith(gnuPlan->outputFileName, "libunit_"));
         CHECK(endsWith(gnuPlan->outputFileName, ".dylib"));
+    }
+
+    CompileRequest objectRequest = request;
+    objectRequest.outputKind = CompileOutputKind::Object;
+    const auto gnuObject = prepareCompile(gnuLike, objectRequest, &error);
+    CHECK(gnuObject.has_value());
+    if (gnuObject) {
+        CHECK(endsWith(gnuObject->outputFileName, ".o"));
+        CHECK(containsArg(gnuObject->arguments, "-c"));
+        CHECK(!containsArg(gnuObject->arguments, "-shared"));
+        CHECK(containsArg(gnuObject->arguments, "-std=c++20"));
+        CHECK(containsArg(gnuObject->arguments, "-fvisibility=hidden"));
+        CHECK(containsArg(gnuObject->arguments, "-fvisibility-inlines-hidden"));
+        CHECK(countArg(gnuObject->arguments, "-I" + utf8Path(scratch)) == 1);
+    }
+
+    CompileRequest linkedRequest = request;
+    linkedRequest.objectFiles = {"first.o", "second.o"};
+    const auto gnuLinked = prepareCompile(gnuLike, linkedRequest, &error);
+    CHECK(gnuLinked.has_value());
+    if (gnuLinked) {
+        CHECK(containsArg(gnuLinked->arguments, "first.o"));
+        CHECK(containsArg(gnuLinked->arguments, "second.o"));
     }
 
     // MSVC-like plan (cl.exe through the vcvars batch when one is found; the
@@ -616,6 +641,35 @@ void compilePlanUsesCompilerSpecificStandardFlag(const char* argv0) {
         }
         CHECK(startsWith(msvcPlan->outputFileName, "unit_"));
         CHECK(endsWith(msvcPlan->outputFileName, ".dll"));
+    }
+    const auto msvcObject = prepareCompile(msvcLike, objectRequest, &error);
+    CHECK(msvcObject.has_value());
+    if (msvcObject) {
+        CHECK(endsWith(msvcObject->outputFileName, ".obj"));
+        CHECK(!containsArg(msvcObject->arguments, "/LD"));
+        if (msvcObject->compilerPath == "cmd.exe") {
+            const std::string batch = readFile(pathFromUtf8(msvcObject->arguments.back()));
+            CHECK(contains(batch, "/c"));
+            CHECK(contains(batch, "/Fo"));
+        } else {
+            CHECK(containsArg(msvcObject->arguments, "/c"));
+            bool sawFo = false;
+            for (const std::string& argument : msvcObject->arguments)
+                sawFo = sawFo || startsWith(argument, "/Fo");
+            CHECK(sawFo);
+        }
+    }
+    const auto msvcLinked = prepareCompile(msvcLike, linkedRequest, &error);
+    CHECK(msvcLinked.has_value());
+    if (msvcLinked) {
+        if (msvcLinked->compilerPath == "cmd.exe") {
+            const std::string batch = readFile(pathFromUtf8(msvcLinked->arguments.back()));
+            CHECK(contains(batch, "first.o"));
+            CHECK(contains(batch, "second.o"));
+        } else {
+            CHECK(containsArg(msvcLinked->arguments, "first.o"));
+            CHECK(containsArg(msvcLinked->arguments, "second.o"));
+        }
     }
 
     // clang-cl takes the MSVC argument dialect plus the Windows SDK wiring.
@@ -1158,7 +1212,7 @@ void realCompileLinksConfiguredStaticLibrary() {
     const fs::path dir = makeTempDir("link-archive");
     writeFile(dir / "unit.cpp",
               "extern \"C\" int builderEngineArchiveFixture();\n"
-              "extern \"C\" int probe() { return builderEngineArchiveFixture(); }\n");
+              "extern \"C\" __attribute__((visibility(\"default\"))) int probe() { return builderEngineArchiveFixture(); }\n");
 
     Library library = makeLibrary(dir);
     library.libraryDir = BUILDER_ENGINE_TOOLCHAIN_ARCHIVE_DIR;

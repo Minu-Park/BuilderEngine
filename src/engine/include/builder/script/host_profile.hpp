@@ -4,12 +4,14 @@
 // scripts; it does not know what a host passes to them. The host's part of a script library exchanges a block of
 // bytes and a table of C functions with the host, whose meaning only the two of them know.
 
-#include "builder/script/language.hpp"
+#include "builder/engine/completion.hpp"
 
 #include <string>
 #include <vector>
 
 namespace builder::script {
+
+using CatalogEntry = engine::CompletionCandidate;
 
 /// The host's part of every script. An empty profile builds scripts that have only the language itself.
 struct HostProfile {
@@ -31,8 +33,9 @@ struct HostProfile {
     /// Name of a class that the prelude declares, or empty. BuilderEngine uses it as follows:
     ///
     ///     static void attach(const void* functions, void* context) noexcept;
-    ///         Once after loading, before `@init`, with the values of HostInterface. Both stay valid until the library
-    ///         is unloaded, so destructors of static objects can still use them.
+    ///         After loading, before `@init`, with the values of HostInterface, and again with two null pointers after
+    ///         `@release`, before the library is closed. Destructors of static objects run after that, perhaps only
+    ///         when the process ends, so they must not use the host.
     ///     Invocation(const void* input, std::uint64_t inputBytes);
     ///         For each call of the script, with the bytes that the host passed to `Runtime::process`. An exception
     ///         fails the call.
@@ -48,6 +51,9 @@ struct HostProfile {
 
     /// Beginnings of names that completion does not offer, in addition to those of BuilderEngine.
     std::vector<std::string> hiddenNamePrefixes;
+
+    /// Call names that the editor dialect emphasizes, in addition to BuilderEngine's own.
+    std::vector<std::string> emphasizedCalls;
 
     /// Text of a new document. Empty selects a template without host names.
     std::string scriptTemplate;

@@ -10,6 +10,7 @@
 #include "builder/engine/completion.hpp"
 #include "builder/engine/document.hpp"
 #include "builder/engine/toolchain.hpp"
+#include "builder/script/host_profile.hpp"
 
 #include <string>
 #include <string_view>
@@ -23,8 +24,9 @@ namespace document {
 std::string_view extension();        // "pgscript"
 std::string_view dottedExtension();  // ".pgscript"
 std::string fileFilter();            // file-dialog filter text
-std::string defaultTemplate();       // first untitled script
-std::string newScriptTemplate();     // additional script tabs
+// Text of a new document; uses profile.scriptTemplate when non-empty.
+std::string defaultTemplate(const HostProfile& profile = {});   // first untitled script
+std::string newScriptTemplate(const HostProfile& profile = {}); // additional script tabs
 std::string ensureDefaultExtension(std::string_view path);
 std::string displayBaseName(std::string_view path);  // drops the default extension
 // Reads UTF-8 text (BOM stripped). False with `error` on failure.
@@ -65,21 +67,22 @@ std::vector<ParameterIssue> findParameterIssues(std::string_view source);
 
 // --- Catalog -------------------------------------------------------------------
 
-// insertText e.g. "get()", "ImagePixelFormat::Mono8"; annotation e.g.
-// "→ Frame"; kind "Keyword", "Function", "Method", "Class", ...
-using CatalogEntry = engine::CompletionCandidate;
+// Completion display rows are `insert\tannotation\tkind`, exactly as the PG
+// catalog builds them; the profile's entries are merged with BuilderEngine's
+// own and deduplicated.
 
 // Deduplicated and semantically sorted (kind priority, then insert text
 // case-insensitively, as engine::sortCompletionsSemantically), with ties
 // broken bytewise so the order is the same on every standard library. The
 // editor merges these with engine::cppKeywordCompletions().
-std::vector<CatalogEntry> completions();
+std::vector<CatalogEntry> completions(const HostProfile& profile = {});
 // Calls inserted without placing the caret between the parentheses.
 std::vector<std::string> noParameterCompletions();
 // Built-in help markup for `token` on `lineText`; empty when none.
-std::string helpHtml(std::string_view token, std::string_view lineText);
-// Processing reference (API `processing.reference`).
-std::string referenceText();
+std::string helpHtml(std::string_view token, std::string_view lineText,
+                     const HostProfile& profile = {});
+// Processing reference (API `processing.reference`); appends profile.reference.
+std::string referenceText(const HostProfile& profile = {});
 
 // Editor dialect. Colors are not engine data: each `role` names a theme
 // token the editor resolves (legacy colors, for the P4 theme mapping: init
@@ -96,10 +99,10 @@ struct Dialect {
     engine::EditingDialect editing;
 };
 
-Dialect dialect();
+Dialect dialect(const HostProfile& profile = {});
 
 // True for wrapper-internal names that must not surface as completions
-// (generated helpers, ABI entry points).
-bool isGeneratedSymbol(std::string_view completionInsertText);
+// (generated helpers, ABI entry points) and profile.hiddenNamePrefixes.
+bool isGeneratedSymbol(std::string_view completionInsertText, const HostProfile& profile = {});
 
 } // namespace builder::script

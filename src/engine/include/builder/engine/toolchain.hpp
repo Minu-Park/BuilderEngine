@@ -179,11 +179,19 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
 contracts::EnvironmentId environmentFingerprint(const BuildEnvironment& environment,
                                                 const std::string& salt = {});
 
-// One compile of an already written translation unit into a shared library.
+enum class CompileOutputKind : std::uint8_t {
+    SharedLibrary,
+    Object,
+};
+
+// One compile of an already written translation unit into a shared library
+// or an object file.
 struct CompileRequest {
     std::string scratchDir;
-    std::string sourceFileName;
+    std::string sourceFileName;  // relative to scratchDir, or an absolute path
     std::vector<std::string> extraIncludeDirs;
+    CompileOutputKind outputKind = CompileOutputKind::SharedLibrary;
+    std::vector<std::string> objectFiles;  // extra objects linked into a shared library
 };
 
 // Concrete compiler invocation produced from a request.

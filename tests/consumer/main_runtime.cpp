@@ -13,12 +13,11 @@ int main() {
     if (runtime.getParameter(-1) != 0.0) return 4;
 
     std::string error;
-    if (runtime.loadLibrary("", {}, builder::script::kProcessSymbolName, {}, &error)) return 5;
+    builder::script::HostInterface host;
+    if (runtime.loadLibrary("", {}, {}, host, &error)) return 5;
     if (error != "Shared-library path is empty.") return 6;
-    if (runtime.process(builder::script::RuntimeInput{}, builder::script::RuntimeProcessCallbacks{})) return 7;
+    if (runtime.process(nullptr, 0) != builder::script::ProcessStatus::Failed) return 7;
 
-    const auto named = builder::script::OutputDestination::namedTab("  Result  ");
-    if (!named.has_value() || named->name != "Result" || named->displayLabel() != "Result") return 8;
     std::printf("runtime consumer ok\n");
     return 0;
 }

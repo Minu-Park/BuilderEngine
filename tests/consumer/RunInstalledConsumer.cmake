@@ -23,6 +23,7 @@ foreach(f IN LISTS installed)
     endif()
 endforeach()
 file(COPY "${CONSUMER}/CMakeLists.txt" "${CONSUMER}/main.cpp" "${CONSUMER}/main_runtime.cpp" DESTINATION "${WORK}/consumer-src")
+file(COPY "${SOURCE}/tests/script/host" DESTINATION "${WORK}/consumer-src")
 set(consumer_configure ${CMAKE_COMMAND} -S "${WORK}/consumer-src" -B "${WORK}/consumer-build"
         "-DCMAKE_PREFIX_PATH=${moved}" -DQt6_DIR=${QT_DIR})
 be_child_generator_args(_generator_args)

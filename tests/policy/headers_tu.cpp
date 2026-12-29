@@ -13,8 +13,8 @@
 #include "builder/engine/language.hpp"
 #include "builder/script/abi.hpp"
 #include "builder/script/build.hpp"
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
-#include "builder/script/output_destination.hpp"
 #include "builder/script/runtime.hpp"
 #include "builder/version.hpp"
 int main() { return 0; }

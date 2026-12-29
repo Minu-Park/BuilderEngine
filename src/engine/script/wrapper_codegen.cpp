@@ -89,7 +89,7 @@ std::string parseScriptLifecycleSections(
             continue;
         }
         if (codeStart && (trimmed == "@process" || trimmed == "@endprocess")) {
-            return errorAt(lineNumber, "@process is implicit; keep per-frame code outside lifecycle blocks.");
+            return errorAt(lineNumber, "@process is implicit; keep per-invocation code outside lifecycle blocks.");
         }
 
         switch (sections.phase) {
@@ -305,7 +305,8 @@ namespace builder::script {
 
 GeneratedSource generateUnifiedSource(
     std::string_view scriptCode,
-    const std::vector<Parameter>& parameters) {
+    const std::vector<Parameter>& parameters,
+    const HostProfile& host) {
     using namespace detail;
     namespace wrapper = codegen::wrapper;
     GeneratedSource result;
@@ -397,6 +398,16 @@ GeneratedSource generateUnifiedSource(
         source += "#include <coroutine>\n\n";
     }
 
+    if (!host.prelude.empty()) {
+        result.hostPreludeFirstLine = countNewlines(source) + 1;
+        source += host.prelude;
+        if (source.empty() || source.back() != '\n') {
+            source += '\n';
+        }
+        result.hostPreludeLastLine = countNewlines(source);
+        source += "\n";
+    }
+
     // `#line` for the next line's own physical (1-based) number.
     const auto restorePhysicalLines = [](std::string& out) {
         out += "#line ";
@@ -430,24 +441,11 @@ GeneratedSource generateUnifiedSource(
     }
 
     appendHeader(source, wrapper::log_callback);
-    // The host's own view definitions, under a name no script or include uses.
-    source += "namespace DynamicFilterAbi {\n";
-    source += wrapper::runtime_views;
-    source += wrapper::range_geometry;
-    source += wrapper::range_geometry_abi;
-    source += wrapper::raster_coverage_abi;
-    source += wrapper::frame_metadata;
-    source += '\n';
-    source += "} // namespace DynamicFilterAbi\n\n";
-    appendHeader(source, wrapper::frame_views);
     appendHeader(source, wrapper::checkpoint);
     appendHeader(source, wrapper::log_stream);
-    appendHeader(source, wrapper::borrow);
-
-    appendHeader(source, wrapper::image);
-    appendHeader(source, wrapper::geometry);
-    appendHeader(source, wrapper::raster_coverage);
-    appendHeader(source, wrapper::frame);
+    source += "#define cout _dynamicFilterCout\n";
+    source += "#define cerr _dynamicFilterCerr\n";
+    source += "#define endl DynamicFilterLogEndl{}\n\n";
 
     const int userScriptBaseLine = countNewlines(source);
     result.userScriptStartLine = userScriptBaseLine;
@@ -579,9 +577,17 @@ GeneratedSource generateUnifiedSource(
         }
     };
 
+    const bool hasInvocation = !host.invocationType.empty();
+    const bool hasInputParameter = hasInvocation && !host.inputDeclaration.empty();
+
     if (hasLifecycle) {
         source += "\n";
         appendHeader(source, wrapper::lifecycle_task);
+        if (hasInvocation) {
+            source += "static ";
+            source += host.invocationType;
+            source += "* _dynamicFilterCurrentInvocation = nullptr;\n\n";
+        }
         source += "DynamicFilterScriptTask runDynamicFilterScript() {\n";
         // Declarations first, so preamble code (everything before @init)
         // can already use the parameters it names.
@@ -592,12 +598,22 @@ GeneratedSource generateUnifiedSource(
         source += "        co_await std::suspend_always{};\n";
         source += "        if (_dynamicFilterScriptReleaseRequested) break;\n";
         emitParameterUpdates("        ");
-        // A per-frame exception fails only that invocation. The lifecycle keeps
+        // A per-invocation exception fails only that invocation. The lifecycle keeps
         // running so later frames are processed and `@release` still executes.
         source += "        try {\n";
-        source += "        [&]() {\n";
+        if (hasInputParameter) {
+            source += "        [&](";
+            source += host.inputDeclaration;
+            source += ") {\n";
+        } else {
+            source += "        [&]() {\n";
+        }
         emitUserLines(sections.process, "            ");
-        source += "        }();\n";
+        if (hasInputParameter) {
+            source += "        }(_dynamicFilterCurrentInvocation->input());\n";
+        } else {
+            source += "        }();\n";
+        }
         source += "        } catch (const std::exception& exception) {\n";
         source += "            _dynamicFilterScriptInvocationFailed = true;\n";
         source += "            _dynamicFilterReportException(\"Script\", exception.what());\n";
@@ -613,6 +629,25 @@ GeneratedSource generateUnifiedSource(
 
     source += "extern \"C\" {\n";
     appendHeader(source, wrapper::exports);
+    if (hasInvocation) {
+        source += "DYNAMIC_FILTER_EXPORT void set_script_host(const void* functions, void* context) noexcept {\n";
+        source += "    try {\n";
+        source += "        ";
+        source += host.invocationType;
+        source += "::attach(functions, context);\n";
+        source += "    } catch (...) {\n";
+        source += "        _dynamicFilterReportException(\"Host\", \"attach failed\");\n";
+        source += "    }\n";
+        source += "}\n\n";
+    } else {
+        source += "DYNAMIC_FILTER_EXPORT void set_script_host(const void* functions, void* context) noexcept {\n";
+        source += "    (void)functions;\n";
+        source += "    (void)context;\n";
+        source += "}\n\n";
+    }
+    source += "DYNAMIC_FILTER_EXPORT const char* builder_script_interface() noexcept { return \"";
+    source += escapedCppStringLiteral(host.interfaceId);
+    source += "\"; }\n\n";
     source += "DYNAMIC_FILTER_EXPORT const char* builder_engine_version() { return \"";
     source += escapedCppStringLiteral(builder::kVersion);
     source += "\"; }\n\n";
@@ -627,17 +662,10 @@ GeneratedSource generateUnifiedSource(
         source += "DYNAMIC_FILTER_EXPORT std::int32_t release_script() noexcept { return _dynamicFilterStatusOk; }\n\n";
     }
 
-    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(\n";
-    source += "    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,\n";
-    source += "    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,\n";
-    source += "    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,\n";
-    source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
-    source += "    const double* params, std::int32_t paramCount, const DynamicFilterFrameMetadataInputView* metadata) noexcept {\n\n";
-    source += "    const DynamicFilterRangeGeometryResourceView* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;\n";
-    source += "    const DynamicFilterRasterCoverageInputView* rasterCoverage = metadata ? metadata->rasterCoverage : nullptr;\n";
-    source += "    DynamicFilterInvocationScope _dynamicFilterInvocation(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, metadata ? metadata->originals : nullptr, rangeGeometry, rasterCoverage);\n\n";
-    source += "    _dynamicFilterFrameStart = DynamicFilterClock::now();\n";
-    source += "    _dynamicFilterLastCheckpoint = _dynamicFilterFrameStart;\n\n";
+    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_script(\n";
+    source += "    const void* input, std::uint64_t inputBytes, const double* params, std::int32_t paramCount) noexcept {\n";
+    source += "    _dynamicFilterInvocationStart = DynamicFilterClock::now();\n";
+    source += "    _dynamicFilterLastCheckpoint = _dynamicFilterInvocationStart;\n\n";
 
     if (hasLifecycle) {
         source += "    if (!_dynamicFilterScriptInitialized || !_dynamicFilterScriptTask.valid() || _dynamicFilterScriptTask.done()) return _dynamicFilterStatusFailed;\n";
@@ -645,15 +673,40 @@ GeneratedSource generateUnifiedSource(
         source += "    _dynamicFilterScriptParamCount = paramCount;\n";
         source += "    _dynamicFilterScriptInvocationFailed = false;\n";
         source += "    std::int32_t status = _dynamicFilterStatusOk;\n";
-        source += "    try {\n";
-        source += "        _dynamicFilterScriptTask.resume();\n";
-        source += "    } catch (const std::exception& exception) {\n";
-        source += "        _dynamicFilterReportException(\"Script\", exception.what());\n";
-        source += "        status = _dynamicFilterStatusFailed;\n";
-        source += "    } catch (...) {\n";
-        source += "        _dynamicFilterReportException(\"Script\", \"unknown exception type\");\n";
-        source += "        status = _dynamicFilterStatusFailed;\n";
-        source += "    }\n";
+        if (hasInvocation) {
+            source += "    try {\n";
+            source += "        ";
+            source += host.invocationType;
+            source += " invocation(input, inputBytes);\n";
+            source += "        _dynamicFilterCurrentInvocation = &invocation;\n";
+            source += "        try {\n";
+            source += "            _dynamicFilterScriptTask.resume();\n";
+            source += "        } catch (const std::exception& exception) {\n";
+            source += "            _dynamicFilterReportException(\"Script\", exception.what());\n";
+            source += "            status = _dynamicFilterStatusFailed;\n";
+            source += "        } catch (...) {\n";
+            source += "            _dynamicFilterReportException(\"Script\", \"unknown exception type\");\n";
+            source += "            status = _dynamicFilterStatusFailed;\n";
+            source += "        }\n";
+            source += "        _dynamicFilterCurrentInvocation = nullptr;\n";
+            source += "    } catch (const std::exception& exception) {\n";
+            source += "        _dynamicFilterReportException(\"Script\", exception.what());\n";
+            source += "        status = _dynamicFilterStatusFailed;\n";
+            source += "    } catch (...) {\n";
+            source += "        _dynamicFilterReportException(\"Script\", \"unknown exception type\");\n";
+            source += "        status = _dynamicFilterStatusFailed;\n";
+            source += "    }\n";
+        } else {
+            source += "    try {\n";
+            source += "        _dynamicFilterScriptTask.resume();\n";
+            source += "    } catch (const std::exception& exception) {\n";
+            source += "        _dynamicFilterReportException(\"Script\", exception.what());\n";
+            source += "        status = _dynamicFilterStatusFailed;\n";
+            source += "    } catch (...) {\n";
+            source += "        _dynamicFilterReportException(\"Script\", \"unknown exception type\");\n";
+            source += "        status = _dynamicFilterStatusFailed;\n";
+            source += "    }\n";
+        }
         source += "    if (_dynamicFilterScriptInvocationFailed) status = _dynamicFilterStatusFailed;\n";
         source += "    _dynamicFilterScriptParams = nullptr;\n";
         source += "    _dynamicFilterScriptParamCount = 0;\n";
@@ -661,45 +714,39 @@ GeneratedSource generateUnifiedSource(
         source += "    return status;\n";
     } else {
         emitParameterDeclarations("    ", false);
-        // The user body runs inside a lambda so an early `return;` keeps its
-        // meaning while the entry point still reports a status.
+        source += "    std::int32_t status = _dynamicFilterStatusOk;\n";
         source += "    try {\n";
-        source += "    [&]() {\n";
+        if (hasInvocation) {
+            source += "        ";
+            source += host.invocationType;
+            source += " invocation(input, inputBytes);\n";
+        }
+        if (hasInputParameter) {
+            source += "        [&](";
+            source += host.inputDeclaration;
+            source += ") {\n";
+        } else {
+            source += "        [&]() {\n";
+        }
         source += "    // USER SCRIPT START\n";
         emitUserLines(sections.process, "    ");
         source += "    // USER SCRIPT END\n";
-        source += "    }();\n";
+        if (hasInputParameter) {
+            source += "        }(invocation.input());\n";
+        } else {
+            source += "        }();\n";
+        }
         source += "    } catch (const std::exception& exception) {\n";
         source += "        _dynamicFilterReportException(\"Script\", exception.what());\n";
-        source += "        _dynamicFilterFlushLogs();\n";
-        source += "        return _dynamicFilterStatusFailed;\n";
+        source += "        status = _dynamicFilterStatusFailed;\n";
         source += "    } catch (...) {\n";
         source += "        _dynamicFilterReportException(\"Script\", \"unknown exception type\");\n";
-        source += "        _dynamicFilterFlushLogs();\n";
-        source += "        return _dynamicFilterStatusFailed;\n";
+        source += "        status = _dynamicFilterStatusFailed;\n";
         source += "    }\n";
         source += "    _dynamicFilterFlushLogs();\n";
-        source += "    return _dynamicFilterStatusOk;\n";
+        source += "    return status;\n";
     }
 
-    source += "}\n";
-    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_sources_v1(\n";
-    source += "    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,\n";
-    source += "    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,\n";
-    source += "    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,\n";
-    source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
-    source += "    const double* params, std::int32_t paramCount, const DynamicFilterOriginalInputView* originals) noexcept {\n";
-    source += "    const DynamicFilterFrameMetadataInputView metadata{originals, nullptr, nullptr};\n";
-    source += "    return process_frame_with_metadata_v1(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, params, paramCount, &metadata);\n";
-    source += "}\n";
-    // Preserve the exact legacy entry point for old runtimes and previously compiled clients.
-    source += "DYNAMIC_FILTER_EXPORT std::int32_t process_frame(\n";
-    source += "    const unsigned char* imgData, std::int32_t width, std::int32_t height, std::int32_t channels, std::int32_t step,\n";
-    source += "    std::int32_t pixelFormat, std::int32_t bitsPerPixel, std::int32_t sourceFormat,\n";
-    source += "    const DynamicFilterRangeView* rangeView, const DynamicFilterPointCloudView* pointCloudView,\n";
-    source += "    const DynamicFilterImageResourceView* images, std::int32_t imageCount,\n";
-    source += "    const double* params, std::int32_t paramCount) noexcept {\n";
-    source += "    return process_frame_with_sources_v1(imgData, width, height, channels, step, pixelFormat, bitsPerPixel, sourceFormat, rangeView, pointCloudView, images, imageCount, params, paramCount, nullptr);\n";
     source += "}\n";
     source += "}\n";
     return result;
