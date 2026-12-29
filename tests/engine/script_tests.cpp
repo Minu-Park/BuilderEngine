@@ -395,6 +395,24 @@ void generatedSourceGoldens() {
     }
 }
 
+// A script with CRLF line ends generates the source of the same script with LF.
+void generatedSourceIgnoresLineEnds() {
+    for (const char* name : fixtureNames()) {
+        std::string lf;
+        for (const char ch : fixture(name)) {
+            if (ch != '\r') lf += ch;
+        }
+        std::string crlf;
+        for (const char ch : lf) {
+            if (ch == '\n') crlf += '\r';
+            crlf += ch;
+        }
+        checkBytesEqual(std::string(name) + " with CRLF",
+                        serializeGenerated(generateUnifiedSource(lf, parseParameters(lf))),
+                        serializeGenerated(generateUnifiedSource(crlf, parseParameters(crlf))));
+    }
+}
+
 void catalogGoldens() {
     for (const char* comboName : comboNames()) {
         const std::vector<CatalogEntry> entries = completions();
@@ -2513,6 +2531,7 @@ int main(int argc, char** argv) {
     }
     if (argc == 2 && std::string_view(argv[1]) == "--goldens-only") {
         generatedSourceGoldens();
+        generatedSourceIgnoresLineEnds();
         catalogGoldens();
         generatedSymbolGoldens();
         buildLogGoldens();
@@ -2522,6 +2541,7 @@ int main(int argc, char** argv) {
     try {
         numbersIgnoreCLocale();
         generatedSourceGoldens();
+        generatedSourceIgnoresLineEnds();
         catalogGoldens();
         generatedSymbolGoldens();
         buildLogGoldens();
