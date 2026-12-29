@@ -64,6 +64,7 @@ endl	Flush script log	Constant
 ImagePixelFormat	Native pixel format	Enum
 ImagePixelFormat::BGR24	Native pixel format	EnumConstant
 ImagePixelFormat::BGRA32	Native pixel format	EnumConstant
+ImagePixelFormat::BGRX32	Native pixel format	EnumConstant
 ImagePixelFormat::Mono16	Native pixel format	EnumConstant
 ImagePixelFormat::Mono32	Native pixel format	EnumConstant
 ImagePixelFormat::Mono32Float	Native pixel format	EnumConstant

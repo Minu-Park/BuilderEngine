@@ -1,11 +1,11 @@
-userScriptStartLine=2636
+userScriptStartLine=2639
 sourceMap=6
 27	0	0	-1
-2680	4	4	4
-2681	4	7	6
-2689	4	0	-1
-2690	4	0	-1
-2691	4	0	-1
+2683	4	4	4
+2684	4	7	6
+2692	4	0	-1
+2693	4	0	-1
+2694	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -769,7 +769,8 @@ enum class ImagePixelFormat {
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    BGRX32 = 71  // B, G, R, unused X byte; X is not alpha.
 };
 
 // How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
@@ -804,6 +805,7 @@ inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
     case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::RGBX14:
@@ -864,6 +866,7 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGBA32:
     case ImagePixelFormat::BGRA32:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
         return 32;
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
@@ -2692,7 +2695,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2637 "dynamic_filter.cpp"
+#line 2640 "dynamic_filter.cpp"
     // [hoisted] #include <cmath>
     // [interactive parameter] int gain = 5; // @interactive-range(0, 10)
     // [interactive parameter] double thresh = 2.5; // @interactive

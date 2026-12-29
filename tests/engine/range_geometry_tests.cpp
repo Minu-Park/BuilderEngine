@@ -167,6 +167,7 @@ static_assert(!CanViewRuntimeRangeGeometry<RuntimeRange&&>::value);
 static_assert(!CanViewRuntimeRangeGeometry<const RuntimeRange&&>::value);
 
 int rangeGeometryWrapperValueTests();
+int imageFormatValueTests();
 int rasterCoverageValueTests();
 int rasterCoverageWrapperTests();
 
@@ -458,5 +459,7 @@ int main()
     const int coverageResult = rasterCoverageValueTests();
     if (coverageResult != 0) return 41 + coverageResult;
     const int coverageWrapperResult = rasterCoverageWrapperTests();
-    return coverageWrapperResult == 0 ? 0 : 80 + coverageWrapperResult;
+    if (coverageWrapperResult != 0) return 80 + coverageWrapperResult;
+    const int imageResult = imageFormatValueTests();
+    return imageResult == 0 ? 0 : 120 + imageResult;
 }

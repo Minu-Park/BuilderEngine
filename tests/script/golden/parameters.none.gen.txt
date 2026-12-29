@@ -1,26 +1,26 @@
-userScriptStartLine=2633
+userScriptStartLine=2636
 sourceMap=21
-2677	4	4	8
-2678	4	7	11
-2679	4	6	8
-2680	4	5	8
-2681	4	5	7
-2682	4	5	9
-2683	0	8	6
-2684	4	4	9
-2685	4	7	10
-2686	4	7	7
-2687	4	7	12
-2688	4	7	12
-2689	4	7	8
-2690	4	4	13
-2691	4	7	6
-2692	3	5	6
-2715	4	0	-1
-2716	4	0	-1
-2693	4	7	8
-2694	4	4	8
+2680	4	4	8
+2681	4	7	11
+2682	4	6	8
+2683	4	5	8
+2684	4	5	7
+2685	4	5	9
+2686	0	8	6
+2687	4	4	9
+2688	4	7	10
+2689	4	7	7
+2690	4	7	12
+2691	4	7	12
+2692	4	7	8
+2693	4	4	13
+2694	4	7	6
+2695	3	5	6
+2718	4	0	-1
 2719	4	0	-1
+2696	4	7	8
+2697	4	4	8
+2722	4	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -781,7 +781,8 @@ enum class ImagePixelFormat {
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    BGRX32 = 71  // B, G, R, unused X byte; X is not alpha.
 };
 
 // How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
@@ -816,6 +817,7 @@ inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
     case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::RGBX14:
@@ -876,6 +878,7 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGBA32:
     case ImagePixelFormat::BGRA32:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
         return 32;
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
@@ -2720,7 +2723,7 @@ DYNAMIC_FILTER_EXPORT std::int32_t process_frame_with_metadata_v1(
     try {
     [&]() {
     // USER SCRIPT START
-#line 2634 "dynamic_filter.cpp"
+#line 2637 "dynamic_filter.cpp"
     // [interactive parameter] int plainInt = 42; // @interactive
     // [interactive parameter] double plainDouble = 3.14; // @interactive
     // [interactive parameter] float floatVal = 2.5f; // @interactive

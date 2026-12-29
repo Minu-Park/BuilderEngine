@@ -1,16 +1,16 @@
-userScriptStartLine=2638
+userScriptStartLine=2641
 sourceMap=13
-2704	4	0	-1
-2702	4	4	6
+2707	4	0	-1
+2705	4	4	6
 29	0	0	-1
 -1	-1	0	-1
-2708	4	0	-1
+2711	4	0	-1
 -1	-1	0	-1
-2716	12	0	-1
-2717	12	0	-1
-2718	12	0	-1
+2719	12	0	-1
+2720	12	0	-1
+2721	12	0	-1
 -1	-1	0	-1
-2729	4	0	-1
+2732	4	0	-1
 -1	-1	0	-1
 -1	-1	0	-1
 ---TEXT---
@@ -778,7 +778,8 @@ enum class ImagePixelFormat {
     Raw,
     Jpeg,
     Mono32Signed,
-    Mono32Float
+    Mono32Float,
+    BGRX32 = 71  // B, G, R, unused X byte; X is not alpha.
 };
 
 // How samples of 10, 12 and 14 bits lie in memory; every other depth is Packed.
@@ -813,6 +814,7 @@ inline int defaultChannelsForPixelFormat(ImagePixelFormat format) {
     case ImagePixelFormat::BGRA14:
     case ImagePixelFormat::BGRA64:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
     case ImagePixelFormat::RGBX10:
     case ImagePixelFormat::RGBX12:
     case ImagePixelFormat::RGBX14:
@@ -873,6 +875,7 @@ static int _dynamicFilterDefaultBitsPerPixel(ImagePixelFormat format) {
     case ImagePixelFormat::RGBA32:
     case ImagePixelFormat::BGRA32:
     case ImagePixelFormat::RGBX32:
+    case ImagePixelFormat::BGRX32:
         return 32;
     case ImagePixelFormat::RGB48:
     case ImagePixelFormat::BGR48:
@@ -2717,11 +2720,11 @@ static int _dynamicFilterScriptParamCount = 0;
 
 DynamicFilterScriptTask runDynamicFilterScript() {
     int shared = static_cast<int>(10);
-#line 2639 "dynamic_filter.cpp"
+#line 2642 "dynamic_filter.cpp"
     // preamble declaration
     // [interactive parameter] int shared = 10; // @interactive
     // [hoisted] #include <array>
-#line 2643 "dynamic_filter.cpp"
+#line 2646 "dynamic_filter.cpp"
         int initLocal = shared;
     while (true) {
         co_await std::suspend_always{};
@@ -2729,7 +2732,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         shared = static_cast<int>((_dynamicFilterScriptParamCount > 0) ? _dynamicFilterScriptParams[0] : 10);
         try {
         [&]() {
-#line 2645 "dynamic_filter.cpp"
+#line 2648 "dynamic_filter.cpp"
             auto img = get().image();
             ++shared;
             show(img);
@@ -2742,7 +2745,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
             _dynamicFilterReportException("Script", "unknown exception type");
         }
     }
-#line 2649 "dynamic_filter.cpp"
+#line 2652 "dynamic_filter.cpp"
         // cleanup comment
     co_return;
 }
