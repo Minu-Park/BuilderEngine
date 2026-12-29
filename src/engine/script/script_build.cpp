@@ -162,6 +162,9 @@ std::string hashHostProfile(const HostProfile& host, std::string* error) {
             break;
         }
     }
+    if (!host.inputDeclaration.empty() && host.invocationType.empty()) {
+        fail("Host input declaration requires an invocation type.");
+    }
 
     hasher.u64(host.includeDirs.size());
     for (const std::string& dir : host.includeDirs) {
