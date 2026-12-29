@@ -168,6 +168,7 @@ static_assert(!CanViewRuntimeRangeGeometry<const RuntimeRange&&>::value);
 
 int rangeGeometryWrapperValueTests();
 int rasterCoverageValueTests();
+int rasterCoverageWrapperTests();
 
 // Ordinary owned values only: no Runtime instance, callback, or script execution.
 int ownedRangeGeometryValueTests()
@@ -455,5 +456,7 @@ int main()
     const int usabilityResult = sharedGeometryUsabilityRuleTests();
     if (usabilityResult != 0) return 31 + usabilityResult;
     const int coverageResult = rasterCoverageValueTests();
-    return coverageResult == 0 ? 0 : 41 + coverageResult;
+    if (coverageResult != 0) return 41 + coverageResult;
+    const int coverageWrapperResult = rasterCoverageWrapperTests();
+    return coverageWrapperResult == 0 ? 0 : 80 + coverageWrapperResult;
 }

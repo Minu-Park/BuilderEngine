@@ -16,7 +16,7 @@ Qt is pinned to 6.12.0 Core (`qtbase`) on every OS via [`.github/scripts/bootstr
 [`.github/scripts/check-headless.py`](../../.github/scripts/check-headless.py) configures the per-OS `be-headless-*` preset, asserts the headless cache settings, builds, and runs the full ctest suite in parallel (`--parallel`, capped to the host CPU count; override with `BE_CTEST_PARALLEL_LEVEL`). It then fails the lane unless all of the following hold:
 
 - No harness skip marker (`skip compile …`, `skip buildScript …`, `skip generated …`, `skip <tag>: …`, `skip unicodePathAndDependency: …`) appears in the captured ctest output. Several tests print such a line and exit 0 when no compiler or clangd is found, so a green exit code alone is not evidence of toolchain coverage.
-- The JUnit report contains exactly the expected 16-test roster, with no skipped, failed or error case. Adding, removing or renaming a test updates `EXPECTED_TESTS` in the same change.
+- The JUnit report contains exactly the tests listed in `EXPECTED_TESTS`, with no skipped, failed or error case. Adding, removing or renaming a test updates `EXPECTED_TESTS` in the same change.
 
 Test logs (`ctest.log`, `ctest-junit.xml`, `LastTest.log`) are uploaded as a workflow artifact on failure. Recognized Markdown-only changes skip the platform lanes after the offline documentation policy passes; the `BE Validation` verdict job still binds the exact PR, head and base.
 
@@ -35,7 +35,7 @@ A local run without a detectable compiler or clangd produces the same skip marke
 - macOS: hosted `BE Validation` runs on Windows and Linux only. macOS coverage stays local/manual via the `be-headless-macos` preset and `check-headless.py`; a green hosted run does not establish macOS coverage.
 - The editor configuration (`BUILDER_ENGINE_BUILD_EDITOR=ON`): it needs the PlaygroundUI SDK (Playground `DesignSystem`, component `PluginSDK`), which does not exist as a standalone artifact. Playground CI and manual runs cover it; hosted BE CI never configures it.
 - The script-editor host example (OFF by default).
-- Consumer acceptance beyond the in-tree installed-consumer and parent-project tests, which are part of the 16-test headless roster.
+- Consumer acceptance beyond the in-tree installed-consumer and parent-project tests in the headless roster.
 
 ## Focused regression coverage
 

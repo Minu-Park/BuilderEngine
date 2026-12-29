@@ -23,7 +23,8 @@ inline constexpr const char* kSetFrameMetadataOutputCallbackV1SymbolName = "set_
  * @brief Same positional input as process_frame_with_sources_v1 with a composed metadata view.
  * @note The selected Range keeps its own native mode, unit, Z calibration and
  *       samples; the optional rangeGeometry companion supplies the matching
- *       XY geometry. Raster coverage is currently passed as null.
+ *       XY geometry. The optional rasterCoverage companion carries validated
+ *       reports for selected input image IDs.
  */
 using RuntimeProcessFrameWithMetadataV1 = std::int32_t (*)(
     const unsigned char* imgData, std::int32_t width, std::int32_t height,
@@ -38,9 +39,9 @@ using RuntimeProcessFrameWithMetadataV1 = std::int32_t (*)(
  * @brief One metadata companion per existing frame output event.
  * @note The callback is called instead of the legacy frame output callback
  *       when installed, never in addition. The companion is null when the
- *       output has no Range geometry. Pointers are borrowed for the
- *       synchronous callback only; the geometry is a value record. Raster
- *       coverage is currently null.
+ *       output has neither Range geometry nor raster coverage. Pointers are
+ *       borrowed for the synchronous callback only; the geometry is a value
+ *       record and raster coverage carries validated selected-image reports.
  */
 using RuntimeFrameMetadataOutputCallbackV1 = void (*)(
     const RuntimeOutputDestinationView* destination, const RuntimeFrameView* frame,

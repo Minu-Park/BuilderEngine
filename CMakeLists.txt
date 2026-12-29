@@ -93,6 +93,7 @@ set(BUILDER_ENGINE_WRAPPER_HEADERS
     src/engine/include/builder/script/runtime_views.inc
     src/engine/include/builder/script/range_geometry.inc
     src/engine/include/builder/script/range_geometry_abi.inc
+    src/engine/include/builder/script/raster_coverage_abi.inc
     src/engine/include/builder/script/frame_metadata.inc
     src/engine/script/wrapper/frame_views.hpp
     src/engine/script/wrapper/checkpoint.hpp
@@ -100,6 +101,7 @@ set(BUILDER_ENGINE_WRAPPER_HEADERS
     src/engine/script/wrapper/borrow.hpp
     src/engine/script/wrapper/image.hpp
     src/engine/script/wrapper/geometry.hpp
+    src/engine/script/wrapper/raster_coverage.hpp
     src/engine/script/wrapper/frame.hpp
     src/engine/script/wrapper/lifecycle_task.hpp
     src/engine/script/wrapper/exports.hpp

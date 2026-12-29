@@ -126,6 +126,13 @@ std::vector<CatalogEntry> completions() {
     words.push_back("preciseNativeXY()\t→ std::optional<std::array<double, 2>>\tMethod");
     words.push_back("nativeXYDisplacement()\t→ std::optional<std::array<double, 2>>\tMethod");
     for (const char* unit : {"Mm", "Um", "Nm", "Unspecified"}) words.push_back(std::string("LengthUnit::") + unit + "\tRange length unit\tEnumConstant");
+    words.push_back("rasterCoverage()\t→ const RasterCoverage*\tMethod");
+    words.push_back("setRasterCoverage()\t→ Frame&\tMethod");
+    words.push_back("RasterCoverage\tDeclared raster coverage report\tClass");
+    words.push_back("RasterCoverageRegion\tRaster coverage region\tClass");
+    words.push_back("RasterCoverageState\tRaster coverage state\tEnum");
+    for (const char* state : {"Unknown", "Measured", "Unavailable"})
+        words.push_back(std::string("RasterCoverageState::") + state + "\tRaster coverage state\tEnumConstant");
     // QStringList::removeDuplicates keeps the first occurrence.
     std::vector<std::string> deduped;
     for (const std::string& word : words) {
@@ -152,7 +159,7 @@ std::vector<CatalogEntry> completions() {
 std::vector<std::string> noParameterCompletions() {
     // The PG catalog returns a QSet (unordered); the contract returns the
     // same entries sorted so the result is deterministic.
-    std::vector<std::string> completions = {"imageCount()", "imageId()", "imageName()", "imageGroupId()", "addImage()", "sampleAt()", "setSample()", "get()", "getOriginalComponents()", "layoutData()", "layoutBytes()", "partCount()", "partData()", "partBytes()", "attributeCount()", "attribute()", "image()", "range()", "pointCloud()", "setImage()", "setRange()", "setPointCloud()", "width()", "height()", "channels()", "data()", "at()", "isValid()", "z()", "x()", "y()", "intensity()", "confidence()", "sampleIsValid()", "dx()", "dy()", "nativeUnit()", "zScale()", "zOffset()", "geometry()", "toPointCloud()", "clone()", "mutableData()", "mutableAt()", "mutableRgb()", "mutableRange()", "mutablePointCloud()"};
+    std::vector<std::string> completions = {"imageCount()", "imageId()", "imageName()", "imageGroupId()", "addImage()", "sampleAt()", "setSample()", "get()", "getOriginalComponents()", "layoutData()", "layoutBytes()", "partCount()", "partData()", "partBytes()", "attributeCount()", "attribute()", "image()", "range()", "pointCloud()", "setImage()", "setRange()", "setPointCloud()", "width()", "height()", "channels()", "data()", "at()", "isValid()", "z()", "x()", "y()", "intensity()", "confidence()", "sampleIsValid()", "dx()", "dy()", "nativeUnit()", "zScale()", "zOffset()", "geometry()", "toPointCloud()", "clone()", "mutableData()", "mutableAt()", "mutableRgb()", "mutableRange()", "mutablePointCloud()", "rasterCoverage()", "setRasterCoverage()"};
     std::sort(completions.begin(), completions.end());
     return completions;
 }
@@ -193,6 +200,17 @@ std::string helpHtml(std::string_view token, std::string_view /*lineText*/) {
     }
     if (token == "geometry" || token == "geometry()") {
         return "<b>std::optional geometry() const</b><p>Returns the native geometry companion attached to this selected Range, if any: coordinate mode, native unit, origin and two signed basis vectors in binary64 without sample copies. Empty for legacy inputs without a companion; a companion is never synthesized.</p>";
+    }
+    if (token == "rasterCoverage" || token == "rasterCoverage()") {
+        return "<b>const RasterCoverage* rasterCoverage(int index=0) const</b><p>Returns the declared coverage report for the image at index, or nullptr when absent. Input reports are invocation metadata only; copying or publishing an input frame never turns them into output declarations. A report carries imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and logical-pixel regions (column, row, width, height, state).</p>";
+    }
+    if (token == "setRasterCoverage" || token == "setRasterCoverage()") {
+        return "<b>Frame&amp; setRasterCoverage(int index, const RasterCoverage&amp; report)</b><p>Attaches an explicit coverage declaration to the existing output image at index and throws for an invalid index. The stored imageResourceId and authorityResourceId come from that output image and sourcePartIndex is cleared; complete selects Complete with no regions, otherwise regions are reported logical-pixel areas with RasterCoverageState values. Replacing a report clears stale content, and replacing images clears all attached output coverage.</p>";
+    }
+    if (token == "RasterCoverage" || token == "RasterCoverageRegion" || token == "RasterCoverageState"
+        || token == "RasterCoverageState::Unknown" || token == "RasterCoverageState::Measured"
+        || token == "RasterCoverageState::Unavailable") {
+        return "<b>RasterCoverage / RasterCoverageRegion / RasterCoverageState</b><p>RasterCoverage holds imageResourceId, authorityResourceId, optional sourcePartIndex, complete, and regions. Each region has column, row, width, height, and state; RasterCoverageState is Unknown, Measured, or Unavailable. Measured does not assert numerical validity.</p>";
     }
     if (token == "preciseNativeXY" || token == "preciseNativeXY()") {
         return "<b>std::optional&lt;std::array&lt;double, 2&gt;&gt; preciseNativeXY(int column, int row) const</b><p>Evaluates the attached native geometry grid at one sample in its declared native unit without Float32 narrowing. Empty when no companion exists or the sample is out of bounds.</p>";
@@ -297,6 +315,7 @@ std::string referenceText() {
 )REF";
     prompt += R"REF(- X/Y geometry is explicit paired planes, uniform metadata, or an attached native geometry companion (including affine grids). `Range::geometry()` returns the optional geometry record in its native unit; `preciseNativeXY(x,y)` and `nativeXYDisplacement(dx,dy)` expose binary64 coordinates and relative displacements without Float32 narrowing. `Range::dx()`/`dy()` return `std::optional<double>` pitch: the native column/row vector lengths when a companion is present, otherwise the uniform scale; they are empty for a pixel grid and when explicit X/Y values exist.
 - Range Z samples are stored natively: `z * zScale() + zOffset()` is expressed in `nativeUnit()` (`LengthUnit::Mm`, `LengthUnit::Um`, `LengthUnit::Nm`, or `LengthUnit::Unspecified` for bare native coordinates; Unspecified is never treated as millimeters).
+- Raster coverage is explicit per-image metadata for existing image resources. `Frame::rasterCoverage(index=0)` returns the report for that image or `nullptr`; a `RasterCoverage` has `imageResourceId`, `authorityResourceId`, optional `sourcePartIndex`, `complete`, and `regions` (`column`, `row`, `width`, `height`, `state` with `RasterCoverageState::Unknown`, `Measured`, or `Unavailable`). `Frame::setRasterCoverage(index, report)` attaches an explicit output declaration to the existing output image at `index`, always takes the image and authority IDs from that image, clears `sourcePartIndex`, and rejects an invalid index. Input reports and frame copies never become output coverage automatically; replacing a report or replacing images clears stale coverage.
 )REF";
 
     prompt += R"REF(- Output ownership: `show(Image)` preserves native metadata. Every shown image resource is snapshotted safely before callback return; raw values, IDs, groups, and bit alignment are retained. Rendering remains on the GUI thread. Inputless worker submission uses a synchronous ordered FIFO with backpressure and no frame dropping.
@@ -340,7 +359,7 @@ Dialect dialect() {
     result.editing.blockMarkers = {
         {"@init", "@endinit", "script.lifecycle.init"},
         {"@release", "@endrelease", "script.lifecycle.release"}};
-    result.editing.emphasizedCalls = {"get", "getOriginalComponents", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "clone", "toPointCloud", "geometry", "preciseNativeXY", "nativeXYDisplacement", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
+    result.editing.emphasizedCalls = {"get", "getOriginalComponents", "checkpoint", "show", "showWindow", "imageCount", "addImage", "sampleAt", "setSample", "clone", "toPointCloud", "geometry", "preciseNativeXY", "nativeXYDisplacement", "rasterCoverage", "setRasterCoverage", "mutableData", "mutableAt", "mutableRgb", "mutableRange", "mutablePointCloud"};
     result.editing.emphasizedCallRole = "script.call.emphasized";
 
     CommentDirective interactive;

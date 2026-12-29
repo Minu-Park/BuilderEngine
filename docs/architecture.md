@@ -443,9 +443,8 @@ companion retains `RuntimeOriginalInputViewV1` and an optional
 resource ID bytes identify exactly that Range, excluding a terminator. The
 companion is not another event or storage allocation, and does not add
 original-source output. The borrowed identity and views last only for the
-invocation or output callback; the geometry is a value record. Raster
-coverage is data-only on this route: the Runtime passes and accepts null for
-`rasterCoverage`, and the wrapper ignores it.
+invocation or output callback. Geometry and image coverage are independent.
+A frame can carry either, both, or neither.
 
 The geometry-aware route retains the selected `RuntimeRangeView`'s exact
 native `xyCoordinateMode` and `lengthUnit`, including code 3 for AffinePhysical
@@ -525,8 +524,8 @@ No report means no coverage assertion. An explicit Complete report and
 an explicit empty ReportedRegions description (all Unknown) are distinct.
 Complete requires an empty region list (borrowed regionCount zero and an
 empty owned regions vector); a Complete report containing region entries
-is not a valid V1 contract value. A future consumer must not silently
-interpret that combination as a different coverage kind.
+is invalid. A region list contains at most 256 nonempty, disjoint rectangles
+within the selected image. Cells outside all reported regions are Unknown.
 Each region uses logical pixel coordinates and the explicit Unknown,
 Measured or Unavailable state; Measured does not assert numerical validity.
 The selected image's existing grid, sample storage and calibration remain
@@ -538,10 +537,21 @@ are respectively 40, 48 and 16 bytes on the supported 64-bit ABI. They
 borrow existing IDs and report values only; no extra sample array or
 output event. An owning C++ `RuntimeRasterCoverageValue` retains the
 IDs, optional part and report values by copy. Borrowed views must not
-outlive their owner. Coverage remains data-only: no export, script wrapper,
-dispatcher or runtime consumer delivers it, and the frame metadata route
-passes and accepts null for `rasterCoverage`. The existing image/range/frame
-views and the affine companion are not widened.
+outlive their owner. `RuntimeInput::rasterCoverage` supplies the input reports.
+The wrapper exposes each report through `Frame::rasterCoverage(index)`.
+Keep the frame alive and its image collection unchanged while using the returned pointer. A missing report
+returns null. A report with `complete == false` and no regions explicitly
+describes an all-Unknown grid.
+
+Use `Frame::setRasterCoverage(index, report)` to declare coverage for an
+existing output image. The output image itself is authoritative and has
+no source part association. Showing an input frame does not implicitly
+declare output coverage. Assigning another image through `frame.image(index)`
+invalidates the previous report for that slot even if the dimensions match.
+Reading the image or editing its pixels in place keeps the report. Declare
+coverage again after replacing an image. The Runtime validates report identities and
+geometry before delivery. An owned `RuntimeFrame::rasterCoverage` snapshot
+retains the reports after the callback returns.
 
 The separate `builder/script/frame_metadata.hpp` composes the existing
 three metadata authorities for ordinary selected input frame data: original
@@ -550,10 +560,9 @@ Each pointer is independently optional; the existing owned geometry and
 coverage values keep their identities and ownership. It defines the
 implemented optional exports `process_frame_with_metadata_v1` and
 `set_script_frame_metadata_output_callback_v1`: the input view carries
-originals and the selected Range geometry (raster coverage is passed as
-null), and the output view carries only the output's selected Range geometry
-(raster coverage is null). There is no original-source output, no coverage
-delivery, and no automatic propagation of coverage to a derived image. These
+originals, selected Range geometry and image coverage. The output view
+carries selected Range geometry and explicitly declared output image
+coverage. Original sources remain input-only. These
 additive borrowed data shapes are 24 and 16 bytes respectively on the
 supported 64-bit ABI, without widening any previously declared fixed view.
 `FrameViewSink` receives the optional `RuntimeFrameMetadataOutputViewV1*`

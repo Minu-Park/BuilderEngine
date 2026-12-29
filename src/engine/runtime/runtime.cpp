@@ -105,6 +105,53 @@ constexpr std::int32_t kMaxFrameImages = 1024;
     return bits >= 0 && bits <= 32;
 }
 
+constexpr std::uint32_t kMaxRasterCoverageRegions = 256U;
+
+[[nodiscard]] constexpr bool validRasterCoverageStateValue(const std::uint32_t value) noexcept
+{
+    return value <= static_cast<std::uint32_t>(RuntimeRasterCoverageStateV1::Unavailable);
+}
+
+[[nodiscard]] constexpr bool validRasterCoverageKindValue(const std::uint32_t value) noexcept
+{
+    return value <= static_cast<std::uint32_t>(RuntimeRasterCoverageKindV1::Complete);
+}
+
+[[nodiscard]] bool rasterCoverageRegionsOverlap(
+    const RuntimeRasterCoverageRegionViewV1& left,
+    const RuntimeRasterCoverageRegionViewV1& right) noexcept
+{
+    const auto overlaps = [](const std::uint64_t startA, const std::uint64_t lengthA,
+                             const std::uint64_t startB, const std::uint64_t lengthB) {
+        return startA <= startB ? startB - startA < lengthA : startA - startB < lengthB;
+    };
+    return overlaps(left.column, left.width, right.column, right.width)
+        && overlaps(left.row, left.height, right.row, right.height);
+}
+
+[[nodiscard]] bool validRasterCoverageRegions(
+    const RuntimeRasterCoverageRegionViewV1* regions, const std::uint32_t regionCount,
+    const std::uint64_t gridWidth, const std::uint64_t gridHeight) noexcept
+{
+    if (regionCount > kMaxRasterCoverageRegions) return false;
+    if (regionCount != 0U && !regions) return false;
+    for (std::uint32_t index = 0U; index < regionCount; ++index) {
+        const auto& region = regions[index];
+        if (region.reserved != 0U
+            || !validRasterCoverageStateValue(static_cast<std::uint32_t>(region.state))
+            || region.width == 0U || region.height == 0U
+            || region.column > gridWidth || region.row > gridHeight
+            || region.width > gridWidth - region.column
+            || region.height > gridHeight - region.row) {
+            return false;
+        }
+        for (std::uint32_t previous = 0U; previous < index; ++previous) {
+            if (rasterCoverageRegionsOverlap(region, regions[previous])) return false;
+        }
+    }
+    return true;
+}
+
 [[nodiscard]] bool validOriginalInputView(const RuntimeOriginalInputViewV1& originals) noexcept
 {
     if (originals.componentCount != 0U && !originals.components) return false;
@@ -161,6 +208,60 @@ constexpr std::int32_t kMaxFrameImages = 1024;
     }
     if (input.pointCloud.rgb
         && input.pointCloud.rgbByteCount != input.pointCloud.pointCount * 3) return false;
+    return true;
+}
+
+[[nodiscard]] bool validInputRasterCoverage(const RuntimeInput& input) noexcept
+{
+    const auto& reports = input.rasterCoverage;
+    if (reports.empty()) return true;
+    if (reports.size() > static_cast<std::size_t>(kMaxFrameImages)) return false;
+    const bool implicitImage = input.images.empty() && input.imageData != nullptr
+        && input.width > 0 && input.height > 0;
+    const std::size_t selectedCount = input.images.size() + (implicitImage ? 1U : 0U);
+    if (reports.size() > selectedCount) return false;
+    for (std::size_t index = 0U; index < reports.size(); ++index) {
+        const auto& report = reports[index];
+        if (report.imageResourceId.empty() || report.authorityResourceId.empty()
+            || report.imageResourceId.size() > (std::numeric_limits<std::uint32_t>::max)()
+            || report.authorityResourceId.size() > (std::numeric_limits<std::uint32_t>::max)()) {
+            return false;
+        }
+        const auto kind = static_cast<std::uint32_t>(report.kind);
+        if (!validRasterCoverageKindValue(kind)) return false;
+        if (kind == static_cast<std::uint32_t>(RuntimeRasterCoverageKindV1::Complete)
+            && !report.regions.empty()) {
+            return false;
+        }
+        if (report.regions.size() > kMaxRasterCoverageRegions) return false;
+        for (std::size_t previous = 0U; previous < index; ++previous) {
+            if (reports[previous].imageResourceId == report.imageResourceId) return false;
+        }
+        std::uint64_t gridWidth = 0U;
+        std::uint64_t gridHeight = 0U;
+        bool found = false;
+        for (const auto& image : input.images) {
+            if (!image.id) continue;
+            const std::size_t imageIdBytes = std::strlen(image.id);
+            if (imageIdBytes == report.imageResourceId.size()
+                && std::memcmp(image.id, report.imageResourceId.data(), imageIdBytes) == 0) {
+                gridWidth = static_cast<std::uint64_t>(image.width);
+                gridHeight = static_cast<std::uint64_t>(image.height);
+                found = true;
+                break;
+            }
+        }
+        if (!found && implicitImage && report.imageResourceId == "image") {
+            gridWidth = static_cast<std::uint64_t>(input.width);
+            gridHeight = static_cast<std::uint64_t>(input.height);
+            found = true;
+        }
+        if (!found
+            || !validRasterCoverageRegions(report.regions.data(),
+                static_cast<std::uint32_t>(report.regions.size()), gridWidth, gridHeight)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -576,6 +677,103 @@ private:
     return true;
 }
 
+[[nodiscard]] bool findOutputRasterCoverageImage(
+    const RuntimeFrameView& view, const char* id, const std::uint32_t idBytes,
+    std::uint64_t* gridWidth, std::uint64_t* gridHeight) noexcept
+{
+    if (!id || idBytes == 0U || (view.presentMask & 1U) == 0U) return false;
+    if (view.imageCount > 0) {
+        for (std::int32_t index = 0; index < view.imageCount; ++index) {
+            const auto& image = view.images[index];
+            if (!image.id) continue;
+            const std::size_t imageIdBytes = std::strlen(image.id);
+            if (imageIdBytes == idBytes && std::memcmp(image.id, id, idBytes) == 0) {
+                *gridWidth = static_cast<std::uint64_t>(image.width);
+                *gridHeight = static_cast<std::uint64_t>(image.height);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (idBytes != 5U || std::memcmp(id, "image", 5U) != 0) return false;
+    *gridWidth = static_cast<std::uint64_t>(view.image.width);
+    *gridHeight = static_cast<std::uint64_t>(view.image.height);
+    return true;
+}
+
+/**
+ * Output reports describe only the output image's own explicit coverage:
+ * authority must equal the selected image ID and no source part is allowed.
+ */
+[[nodiscard]] bool validOutputRasterCoverage(
+    const RuntimeFrameView& view, const RuntimeRasterCoverageInputViewV1* coverage) noexcept
+{
+    if (!coverage) return true;
+    if (coverage->reserved != 0U) return false;
+    if (coverage->reportCount > static_cast<std::uint32_t>(kMaxFrameImages)) return false;
+    std::size_t selectedCount = 0U;
+    if ((view.presentMask & 1U) != 0U)
+        selectedCount = view.imageCount > 0 ? static_cast<std::size_t>(view.imageCount) : 1U;
+    if (static_cast<std::size_t>(coverage->reportCount) > selectedCount) return false;
+    if (coverage->reportCount != 0U && !coverage->reports) return false;
+    for (std::uint32_t index = 0U; index < coverage->reportCount; ++index) {
+        const auto& report = coverage->reports[index];
+        const auto kind = static_cast<std::uint32_t>(report.kind);
+        if (!validRasterCoverageKindValue(kind)) return false;
+        if (report.regionCount > kMaxRasterCoverageRegions) return false;
+        if (report.regionCount != 0U && !report.regions) return false;
+        if (kind == static_cast<std::uint32_t>(RuntimeRasterCoverageKindV1::Complete)
+            && report.regionCount != 0U) {
+            return false;
+        }
+        if (!report.imageResourceId || report.imageResourceIdBytes == 0U
+            || !report.authorityResourceId || report.authorityResourceIdBytes == 0U) {
+            return false;
+        }
+        if (report.hasSourcePartIndex != 0U) return false;
+        std::uint64_t gridWidth = 0U;
+        std::uint64_t gridHeight = 0U;
+        if (!findOutputRasterCoverageImage(view, report.imageResourceId, report.imageResourceIdBytes,
+                &gridWidth, &gridHeight)) return false;
+        if (report.authorityResourceIdBytes != report.imageResourceIdBytes
+            || std::memcmp(report.authorityResourceId, report.imageResourceId,
+                report.imageResourceIdBytes) != 0) {
+            return false;
+        }
+        for (std::uint32_t previous = 0U; previous < index; ++previous) {
+            const auto& earlier = coverage->reports[previous];
+            if (earlier.imageResourceId
+                && earlier.imageResourceIdBytes == report.imageResourceIdBytes
+                && std::memcmp(earlier.imageResourceId, report.imageResourceId,
+                    report.imageResourceIdBytes) == 0) {
+                return false;
+            }
+        }
+        if (!validRasterCoverageRegions(report.regions, report.regionCount, gridWidth, gridHeight)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+[[nodiscard]] RuntimeRasterCoverageValue makeRuntimeRasterCoverage(
+    const RuntimeRasterCoverageResourceViewV1& view)
+{
+    RuntimeRasterCoverageValue coverage;
+    if (view.imageResourceId) {
+        coverage.imageResourceId.assign(view.imageResourceId, view.imageResourceIdBytes);
+    }
+    if (view.authorityResourceId) {
+        coverage.authorityResourceId.assign(view.authorityResourceId, view.authorityResourceIdBytes);
+    }
+    if (view.hasSourcePartIndex != 0U) coverage.sourcePartIndex = view.sourcePartIndex;
+    coverage.kind = view.kind;
+    if (view.regionCount != 0U && view.regions) {
+        coverage.regions.assign(view.regions, view.regions + view.regionCount);
+    }
+    return coverage;
+}
+
 } // namespace
 
 Runtime::Runtime() = default;
@@ -913,6 +1111,13 @@ bool Runtime::processWithSources(
         }
         return false;
     }
+    if (!validInputRasterCoverage(input)) {
+        markFailed();
+        if (logCallback) {
+            logCallback("Invalid script input raster coverage.", true);
+        }
+        return false;
+    }
     if (const char* geometryError = inputRangeGeometryError(
             input.range, input.rangeGeometry, activeFuncWithMetadata != nullptr && hasMetadataOutputRoute)) {
         markFailed();
@@ -936,8 +1141,42 @@ bool Runtime::processWithSources(
         rangeGeometryCompanion = RuntimeRangeGeometryResourceViewV1{
             rangeId, static_cast<std::uint32_t>(rangeIdBytes), 0U, *input.rangeGeometry};
     }
+    std::vector<RuntimeRasterCoverageResourceViewV1> inputCoverageViews;
+    RuntimeRasterCoverageInputViewV1 inputCoverageTable{};
+    const RuntimeRasterCoverageInputViewV1* inputCoverage = nullptr;
+    if (!input.rasterCoverage.empty()) {
+        try {
+            inputCoverageViews.reserve(input.rasterCoverage.size());
+            for (const auto& coverage : input.rasterCoverage) {
+                inputCoverageViews.push_back(RuntimeRasterCoverageResourceViewV1{
+                    coverage.imageResourceId.data(), coverage.authorityResourceId.data(),
+                    coverage.regions.empty() ? nullptr : coverage.regions.data(),
+                    static_cast<std::uint32_t>(coverage.imageResourceId.size()),
+                    static_cast<std::uint32_t>(coverage.authorityResourceId.size()),
+                    static_cast<std::uint32_t>(coverage.regions.size()),
+                    coverage.sourcePartIndex.value_or(0U),
+                    coverage.sourcePartIndex ? 1U : 0U,
+                    coverage.kind});
+            }
+            inputCoverageTable = RuntimeRasterCoverageInputViewV1{
+                inputCoverageViews.data(), static_cast<std::uint32_t>(inputCoverageViews.size()), 0U};
+            inputCoverage = &inputCoverageTable;
+        } catch (const std::exception& exception) {
+            markFailed();
+            if (logCallback) {
+                logCallback(std::string("Could not prepare script input raster coverage: ") + exception.what(), true);
+            }
+            return false;
+        } catch (...) {
+            markFailed();
+            if (logCallback) {
+                logCallback("Could not prepare script input raster coverage.", true);
+            }
+            return false;
+        }
+    }
     RuntimeFrameMetadataInputViewV1 metadataInput{
-        &originals, rangeGeometryCompanion ? &*rangeGeometryCompanion : nullptr, nullptr};
+        &originals, rangeGeometryCompanion ? &*rangeGeometryCompanion : nullptr, inputCoverage};
 
     bool scriptProducedOutput = false;
     bool callingNative = false;
@@ -1154,8 +1393,10 @@ void Runtime::dispatchScriptFrameImpl(
     auto* self = static_cast<Runtime*>(userData);
     if (!self) return;
     const RuntimeRangeGeometryResourceViewV1* rangeGeometry = metadata ? metadata->rangeGeometry : nullptr;
-    RuntimeFrameMetadataOutputViewV1 sinkMetadata{rangeGeometry, nullptr};
-    const RuntimeFrameMetadataOutputViewV1* sinkMetadataPtr = rangeGeometry ? &sinkMetadata : nullptr;
+    const RuntimeRasterCoverageInputViewV1* rasterCoverage = metadata ? metadata->rasterCoverage : nullptr;
+    RuntimeFrameMetadataOutputViewV1 sinkMetadata{rangeGeometry, rasterCoverage};
+    const RuntimeFrameMetadataOutputViewV1* sinkMetadataPtr =
+        (rangeGeometry || rasterCoverage) ? &sinkMetadata : nullptr;
     auto* const invocation = ActiveOutputScope::current(*self);
     // A previous refusal already invalidated this transaction. Do not stage
     // more owned frames or views, but still return any lease to the script.
@@ -1236,10 +1477,11 @@ void Runtime::dispatchScriptFrameImpl(
         knownView.images = knownImages.data();
         view = &knownView;
     }
-    // Every component declared in presentMask must validate. A malformed
-    // component rejects the complete frame before anything is copied; inside a
-    // synchronous invocation it also rejects every other output of it.
-    if (!validOutputView(*view, rangeGeometry)) {
+    // Every component declared in presentMask and every supplied metadata
+    // record must validate. A malformed payload rejects the complete frame
+    // before anything is copied; inside a synchronous invocation it also
+    // rejects every other output of it.
+    if (!validOutputView(*view, rangeGeometry) || !validOutputRasterCoverage(*view, rasterCoverage)) {
         if (leaseId && releaseImage) releaseImage(leaseId);
         rejectPayload();
         return;
@@ -1317,6 +1559,12 @@ void Runtime::dispatchScriptFrameImpl(
                 outputFrame.pointCloud = std::move(cloud);
             } else {
                 refused = true;
+            }
+        }
+        if (rasterCoverage && rasterCoverage->reportCount != 0U) {
+            outputFrame.rasterCoverage.reserve(rasterCoverage->reportCount);
+            for (std::uint32_t index = 0U; index < rasterCoverage->reportCount; ++index) {
+                outputFrame.rasterCoverage.push_back(makeRuntimeRasterCoverage(rasterCoverage->reports[index]));
             }
         }
     } catch (const std::exception& exception) {

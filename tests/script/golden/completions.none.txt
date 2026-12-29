@@ -40,11 +40,13 @@ pixelFormatValue()	→ int	Method
 pointCloud()	→ PointCloud	Method
 preciseNativeXY()	→ std::optional<std::array<double, 2>>	Method
 range()	→ Range	Method
+rasterCoverage()	→ const RasterCoverage*	Method
 sampleAt()	→ double	Method
 sampleIsValid()	→ bool	Method
 setImage()	→ Frame&	Method
 setPointCloud()	→ Frame&	Method
 setRange()	→ Frame&	Method
+setRasterCoverage()	→ Frame&	Method
 setSample()	→ void	Method
 show()	→ void	Function
 showWindow()	→ void	Function
@@ -75,6 +77,10 @@ LengthUnit::Nm	Range length unit	EnumConstant
 LengthUnit::Um	Range length unit	EnumConstant
 LengthUnit::Unspecified	Range length unit	EnumConstant
 OriginalAttributeType	Original capture attribute type	Enum
+RasterCoverageState	Raster coverage state	Enum
+RasterCoverageState::Measured	Raster coverage state	EnumConstant
+RasterCoverageState::Unavailable	Raster coverage state	EnumConstant
+RasterCoverageState::Unknown	Raster coverage state	EnumConstant
 Frame	Composite frame wrapper	Class
 Image	Built-in wrapper	Class
 OriginalAttribute	Read-only original capture attribute	Class
@@ -82,6 +88,8 @@ OriginalComponent	Read-only original source component	Class
 OriginalComponents	Read-only original source list	Class
 PointCloud	Point geometry wrapper	Class
 Range	Organized range wrapper	Class
+RasterCoverage	Declared raster coverage report	Class
+RasterCoverageRegion	Raster coverage region	Class
 cerr	Script error stream	Variable
 cout	Script log stream	Variable
 @endinit	Lifecycle boundary	Keyword

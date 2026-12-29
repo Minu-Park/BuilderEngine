@@ -99,6 +99,15 @@ if(MSVC)
 endif()
 target_sources(BuilderEngineRangeGeometryTests PRIVATE $<TARGET_OBJECTS:BuilderEngineRangeGeometryWrapperTests>)
 
+add_library(BuilderEngineRasterCoverageWrapperTests OBJECT engine/raster_coverage_wrapper_tests.cpp)
+target_include_directories(BuilderEngineRasterCoverageWrapperTests PRIVATE
+    ${PROJECT_SOURCE_DIR}/src/engine/include ${PROJECT_SOURCE_DIR}/src/engine)
+target_compile_features(BuilderEngineRasterCoverageWrapperTests PRIVATE cxx_std_20)
+if(MSVC)
+    target_compile_options(BuilderEngineRasterCoverageWrapperTests PRIVATE /utf-8)
+endif()
+target_sources(BuilderEngineRangeGeometryTests PRIVATE $<TARGET_OBJECTS:BuilderEngineRasterCoverageWrapperTests>)
+
 add_executable(BuilderEngineRuntimeTests engine/runtime_tests.cpp)
 target_link_libraries(BuilderEngineRuntimeTests PRIVATE BuilderEngine::Engine BuilderEngine::Runtime Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_definitions(BuilderEngineRuntimeTests PRIVATE
