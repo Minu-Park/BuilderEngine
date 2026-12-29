@@ -1,6 +1,5 @@
 int crlfParam = 12; // @interactive-range(0, 20)
 int secondParam = 3; // @interactive
-int value = crlfParam + secondParam; (void)value;
 @init
 int initCounter = 0;
 @endinit

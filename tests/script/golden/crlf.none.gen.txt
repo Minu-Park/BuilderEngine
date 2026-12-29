@@ -1,12 +1,11 @@
 userScriptStartLine=180
-sourceMap=7
+sourceMap=6
 244	4	4	9
 245	4	4	11
-249	4	0	-1
 -1	-1	0	-1
-251	4	0	-1
+250	4	0	-1
 -1	-1	0	-1
-260	12	0	-1
+259	12	0	-1
 ---TEXT---
 #include <algorithm>
 #include <array>
@@ -257,8 +256,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
 #line 181 "dynamic_filter.cpp"
     // [interactive parameter] int crlfParam = 12; // @interactive-range(0, 20)
     // [interactive parameter] int secondParam = 3; // @interactive
-    int value = crlfParam + secondParam; (void)value;
-#line 185 "dynamic_filter.cpp"
+#line 184 "dynamic_filter.cpp"
     int initCounter = 0;
     while (true) {
         co_await std::suspend_always{};
@@ -267,7 +265,7 @@ DynamicFilterScriptTask runDynamicFilterScript() {
         secondParam = static_cast<int>((_dynamicFilterScriptParamCount > 1) ? _dynamicFilterScriptParams[1] : 3);
         try {
         [&]() {
-#line 187 "dynamic_filter.cpp"
+#line 186 "dynamic_filter.cpp"
             
         }();
         } catch (const std::exception& exception) {

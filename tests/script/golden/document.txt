@@ -36,7 +36,7 @@ ensureDefaultExtension	dir/script.pgscript	dir/script.pgscript
 ensureDefaultExtension	dir.with.dot/script	dir.with.dot/script.pgscript
 ensureDefaultExtension	script.pgscript.txt	script.pgscript.txt.pgscript
 displayBaseName		
-displayBaseName	   	   
+displayBaseName	  	  
 displayBaseName	script.pgscript	script
 displayBaseName	/a/b/script.PGSCRIPT	script
 displayBaseName	/a/b/script	script
