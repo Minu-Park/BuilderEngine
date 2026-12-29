@@ -103,7 +103,7 @@ bool hashIncludeDirectory(const std::string& dir, HostHasher& hasher, std::strin
         return false;
     }
     std::vector<std::pair<std::string, fs::path>> files;
-    fs::recursive_directory_iterator it(root, fs::directory_options::none, ec);
+    fs::recursive_directory_iterator it(root, fs::directory_options::follow_directory_symlink, ec);
     if (ec) {
         if (error) *error = "Host include directory cannot be read: " + dir;
         return false;
@@ -358,42 +358,47 @@ int generatedLineNumberAt(std::string_view line, std::size_t namePos, std::size_
     return digits ? value : 0;
 }
 
-// True when a failed compiler log contains an error attributed to the host
-// prelude or a host header under includeDirs, rather than to script lines.
-bool logHasHostPartError(std::string_view log, const ScriptBuildPlan& plan, const HostProfile& host) {
-    std::string normalizedLog(log);
-    std::replace(normalizedLog.begin(), normalizedLog.end(), '\\', '/');
+// True when the first error of a failed compile is inside the host prelude or a file below includeDirs, and the script
+// did not lead there. The host's part comes first in the translation unit, so its own errors come first as well. A script
+// that uses a host template wrongly also produces an error inside a host header; the compiler then names the script line
+// next to it (Clang and MSVC after the error, GCC before it).
+bool hostPartFailed(std::string_view log, const ScriptBuildPlan& plan, const HostProfile& host) {
+    const int scriptEnd = plan.userScriptStartLine + static_cast<int>(plan.sourceMap.size());
     std::vector<std::string> includeDirs;
     for (const std::string& dir : host.includeDirs) {
         if (!dir.empty()) includeDirs.push_back(normalizedSlashes(dir));
     }
+    bool hostError = false;
     std::size_t start = 0;
     while (start <= log.size()) {
         const std::size_t newline = log.find('\n', start);
-        const std::string_view line = newline == std::string_view::npos
-            ? log.substr(start) : log.substr(start, newline - start);
-        if (lineHasErrorSeverity(line)) {
-            const std::string normalizedLine = normalizedSlashes(line);
-            const std::string lower = loweredAscii(normalizedLine);
-            const std::size_t filePos = lower.find("dynamic_filter.cpp");
-            if (filePos != std::string::npos) {
-                const int lineNumber = generatedLineNumberAt(normalizedLine, filePos, 18);
-                if (plan.hostPreludeFirstLine > 0 && lineNumber >= plan.hostPreludeFirstLine
-                    && lineNumber <= plan.hostPreludeLastLine) {
-                    return true;
-                }
-            } else {
-                for (const std::string& dir : includeDirs) {
-                    if (normalizedLine.find(dir) != std::string::npos) {
-                        return true;
-                    }
-                }
+        const std::string line = normalizedSlashes(newline == std::string_view::npos
+            ? log.substr(start) : log.substr(start, newline - start));
+        const bool error = lineHasErrorSeverity(line);
+        if (error && hostError) {
+            break;
+        }
+        const std::string_view generated = kUnifiedSourceFileName;
+        const std::size_t position = loweredAscii(line).find(generated);
+        const int number = position == std::string::npos
+            ? 0 : generatedLineNumberAt(line, position, generated.size());
+        if (plan.userScriptStartLine >= 0 && number > plan.userScriptStartLine && number <= scriptEnd) {
+            return false;
+        }
+        if (error) {
+            hostError = position != std::string::npos
+                ? plan.hostPreludeFirstLine > 0 && number >= plan.hostPreludeFirstLine
+                    && number <= plan.hostPreludeLastLine
+                : std::any_of(includeDirs.begin(), includeDirs.end(),
+                              [&](const std::string& dir) { return line.find(dir) != std::string::npos; });
+            if (!hostError) {
+                return false;
             }
         }
         if (newline == std::string_view::npos) break;
         start = newline + 1;
     }
-    return false;
+    return hostError;
 }
 
 std::string sanitizedStem(const std::string& path) {
@@ -642,14 +647,13 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
         const engine::CompileOutcome outcome =
             engine::compile(plan->compile, cancel, request.timeout, request.maxLogBytes);
 
-        if (outcome.status == engine::ProcessStatus::Exited && outcome.exitCode != 0
-            && logHasHostPartError(outcome.log, *plan, environment.host)) {
-            return finishHostFailure(outcome.log, outcome.logTruncated, contracts::BuildStatus::Failed);
-        }
-
         const MappedLog mapped = mapBuildLog(outcome.log, kUnifiedSourceFileName,
                                              plan->userScriptStartLine,
                                              columnOffsets(plan->sourceMap));
+        if (outcome.status == engine::ProcessStatus::Exited && outcome.exitCode != 0
+            && hostPartFailed(outcome.log, *plan, environment.host)) {
+            return finishHostFailure(outcome.log, outcome.logTruncated, contracts::BuildStatus::Failed);
+        }
         const std::vector<ScriptLineSpan> lines = scriptLineSpans(request.source);
         result.diagnostics.reserve(mapped.diagnostics.size());
         for (const LogDiagnostic& diagnostic : mapped.diagnostics) {

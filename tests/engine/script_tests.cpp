@@ -2352,6 +2352,16 @@ void hostSourceFailuresAndVisibility() {
         CHECK(exact);
         CHECK(bad.logUtf8.find("host's part") == std::string::npos);
 
+        // An error inside a host header that the script caused belongs to the script line.
+        const std::string misuse = "int first = 0;\nauto wrong = in.valueAs<char>(0);\n(void)first; (void)wrong;\n";
+        contracts::BuildResult misused;
+        buildRequest(*goodEnv, root / "scratch-misuse", misuse, reuse, &misused);
+        CHECK(misused.status == contracts::BuildStatus::Failed);
+        CHECK(misused.logUtf8.find("valueAs needs a type of eight bytes") != std::string::npos);
+        CHECK(misused.logUtf8.find("host's part") == std::string::npos);
+        CHECK(misused.logUtf8.find("dynamic_filter.cpp:2:") != std::string::npos
+              || misused.logUtf8.find("dynamic_filter.cpp(2") != std::string::npos);
+
         // The declared host input is only visible inside the invocation body.
         const char* bodies[] = {
             "const double bad = in.value(0);\n@init\n    int setup = 0; (void)setup;\n@endinit\nint body = 0; (void)body;\n",
@@ -2407,7 +2417,7 @@ void hostSourceFailuresAndVisibility() {
         if (const auto badEnv = envFor(badPrelude, "bad prelude")) {
             contracts::BuildResult result;
             buildRequest(*badEnv, root / "scratch-bad-prelude",
-                         "int value = 1; (void)value;\n", root / "reuse-bad-prelude", &result);
+                         "in.publish(in.value(0));\n", root / "reuse-bad-prelude", &result);
             if (result.status != contracts::BuildStatus::Failed
                 || result.logUtf8.find("host's part of the script library did not compile") == std::string::npos) {
                 dumpBuildResult("host prelude failure", result, "int value = 1; (void)value;\n");

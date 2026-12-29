@@ -353,8 +353,10 @@ configuration both succeed. Cancellation, timeout and `maxLogBytes` apply to
 host compiles as well. A host source that fails to compile, an error inside
 the host prelude, or an error inside a host header fails the build with the
 compiler log and one clear line that the host's part of the script library
-did not compile, and produces no script diagnostic; script errors keep their
-mapped byte ranges. The visibility flags are part of the environment
+did not compile, and produces no script diagnostic. An error inside a host
+header that a script line caused, for example a template used with a wrong
+type, is a script failure: the compiler names that line, and its message keeps
+the mapped byte range. The visibility flags are part of the environment
 fingerprint and therefore of `configurationId`.
 
 The code was ported from Playground `src/Script/Compile` and

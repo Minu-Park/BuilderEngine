@@ -67,9 +67,7 @@ std::vector<ParameterIssue> findParameterIssues(std::string_view source);
 
 // --- Catalog -------------------------------------------------------------------
 
-// Completion display rows are `insert\tannotation\tkind`, exactly as the PG
-// catalog builds them; the profile's entries are merged with BuilderEngine's
-// own and deduplicated.
+// The profile's entries are merged with BuilderEngine's own.
 
 // Deduplicated and semantically sorted (kind priority, then insert text
 // case-insensitively, as engine::sortCompletionsSemantically), with ties

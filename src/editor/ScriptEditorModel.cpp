@@ -407,6 +407,7 @@ void ScriptEditorModel::build() {
     request.document = pending.version;
     request.source = pending.source;
     request.scratchDir = scratchRoot_ + "/" + std::to_string(pending.id.value);
+    request.reuseDir = scratchRoot_ + "/host";
 
     pending.environmentGeneration = environmentGeneration_;
     pending_ = pending;

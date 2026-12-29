@@ -34,6 +34,11 @@ public:
     std::uint64_t count() const noexcept { return count_; }
     double value(std::uint64_t index) const noexcept;
     void publish(double value) const;
+    template <class T>
+    T valueAs(std::uint64_t index) const {
+        static_assert(sizeof(T) == sizeof(double), "valueAs needs a type of eight bytes");
+        return static_cast<T>(value(index));
+    }
     bool fail() const;
     const void* sourceInlineStaticAddress() const noexcept;
     const void* hostInlineStaticAddress() const;
