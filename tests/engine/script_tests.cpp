@@ -1223,24 +1223,30 @@ void buildScriptCancelledBeforePreparingScratch() {
 }
 
 void buildScriptCancelled() {
-    const ScriptEnvironment environment = detectedBuildEnvironment();
+    ScriptEnvironment environment = detectedBuildEnvironment();
     if (!buildEnvironmentUsable(environment, "cancelled")) {
         return;
     }
     const fs::path dir = unicodeTempDir("script-build-cancel");
     const fs::path scratch = dir / "build scratch";
+    // No compiler finishes these 2^60 evaluations, so the build is still running when it is cancelled.
+    writeFile(dir / "endless.hpp",
+              "constexpr long long spin(long long count) {\n"
+              "    long long sum = 0;\n"
+              "    for (long long i = 0; i < count; ++i) sum += i % 7;\n"
+              "    return sum;\n"
+              "}\n"
+              "template <int Depth, long long Path>\n"
+              "constexpr long long endless = spin(50000 + Path % 100) + endless<Depth - 1, 2 * Path>\n"
+              "    + endless<Depth - 1, 2 * Path + 1>;\n"
+              "template <long long Path> constexpr long long endless<0, Path> = 0;\n");
+    environment.build.extraIncludeDirs.push_back(utf8Path(dir));
     ScriptBuildRequest request;
     request.id = contracts::BuildId{45};
     request.document = contracts::DocumentVersion{contracts::DocumentId{10}, 1};
-    // Heavy tuple instantiation keeps the frontend busy after the driver
-    // and its cc1 child are both observable.
     request.source =
-        "#include <tuple>\n"
-        "#include <utility>\n"
-        "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
-        "auto firstHeavy = std::get<0>(packedHeavy);\n"
-        "(void)firstHeavy;\n"
-        "int scriptValue = 1;\n"
+        "#include \"endless.hpp\"\n"
+        "constexpr long long scriptValue = endless<60, 0>;\n"
         "(void)scriptValue;\n";
     request.scratchDir = utf8Path(scratch);
     request.timeout = std::chrono::milliseconds(120000);
@@ -1257,7 +1263,7 @@ void buildScriptCancelled() {
             }
             observed = static_cast<int>(pids.size());
             return observed >= 2;
-        }, 15000);
+        }, 60000);
         token.cancel();
     });
     const contracts::BuildResult result = buildScript(environment, request, token);
