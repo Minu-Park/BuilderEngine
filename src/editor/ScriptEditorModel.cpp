@@ -149,6 +149,8 @@ void ScriptEditorModel::setEnvironment(std::optional<builder::script::ScriptEnvi
 
 void ScriptEditorModel::setScratchRoot(std::string root) { scratchRoot_ = std::move(root); }
 
+void ScriptEditorModel::setHostObjectDirectory(std::string directory) { hostObjectDirectory_ = std::move(directory); }
+
 QVariantList ScriptEditorModel::documents() const {
     ensureInitialDocument();
     const std::vector<builder::script::DocumentState> states = workspace_.documents();
@@ -407,7 +409,7 @@ void ScriptEditorModel::build() {
     request.document = pending.version;
     request.source = pending.source;
     request.scratchDir = scratchRoot_ + "/" + std::to_string(pending.id.value);
-    request.reuseDir = scratchRoot_ + "/host";
+    request.reuseDir = hostObjectDirectory_.empty() ? scratchRoot_ + "/host" : hostObjectDirectory_;
 
     pending.environmentGeneration = environmentGeneration_;
     pending_ = pending;

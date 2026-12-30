@@ -123,7 +123,11 @@ struct ScriptBuildRequest {
     contracts::DocumentVersion document;  // the revision `source` belongs to
     std::string source;                   // script text of that revision
     std::string scratchDir;               // per build; created if missing
-    std::string reuseDir;                 // UTF-8; host objects live under reuseDir/<config hex>/; empty = scratchDir
+    // UTF-8; host objects live under reuseDir/<config hex>/; empty = scratchDir.
+    // Builds, documents and processes can share it, and it can be kept between
+    // runs of the application: a changed configuration never uses an old
+    // object, and configurations that no build used for 30 days are removed.
+    std::string reuseDir;
     std::chrono::milliseconds timeout{0}; // 0 = none
     std::size_t maxLogBytes = 1u << 20;
 };
