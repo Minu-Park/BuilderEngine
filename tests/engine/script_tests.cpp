@@ -2358,9 +2358,43 @@ void hostSourceFailuresAndVisibility() {
             dumpBuildResult("host source reuse", second, "in.publish(in.value(0) * 2.0);\n");
         }
         CHECK(second.status == contracts::BuildStatus::Succeeded);
+        // The file name ends with .o or .obj; there is one host source.
+        const fs::path object = fs::directory_iterator(objectDir)->path();
+        const auto monthsAgo = fs::file_time_type::clock::now() - std::chrono::hours(24 * 90);
+        fs::last_write_time(object, monthsAgo);
+        contracts::BuildResult third;
+        buildRequest(*goodEnv, root / "scratch-good-third", "in.publish(1.0);\n", reuse, &third);
+        CHECK(third.status == contracts::BuildStatus::Succeeded);
+        CHECK(fs::last_write_time(object) > monthsAgo + std::chrono::hours(24)); // Its use is recorded.
         std::error_code restoreEc;
         fs::rename(movedSource, hostDir / "script_host.cpp", restoreEc);
         CHECK(!restoreEc);
+
+        // An object that a lost computer left empty is compiled again. That build also removes what no build used for
+        // a month, and nothing that is not a host object.
+        writeFile(object, "");
+        const auto addObject = [&](const char* directory, const char* name, const bool old) {
+            fs::create_directories(reuse / directory);
+            writeFile(reuse / directory / name, "object");
+            if (old) fs::last_write_time(reuse / directory / name, monthsAgo);
+        };
+        addObject("abc1", "host_0_old.o", true);
+        addObject("abc2", "host_0_old.o", true);
+        addObject("abc2", "host_1_recent.o", false);
+        addObject("abc3", "host_0_old.o", true);
+        addObject("abc3", "notes.txt", true);
+        addObject("documents", "host_0_old.o", true);
+        contracts::BuildResult repaired;
+        buildRequest(*goodEnv, root / "scratch-repaired", "in.publish(1.0);\n", reuse, &repaired);
+        if (repaired.status != contracts::BuildStatus::Succeeded) {
+            dumpBuildResult("empty host object", repaired, "in.publish(1.0);\n");
+        }
+        CHECK(repaired.status == contracts::BuildStatus::Succeeded);
+        CHECK(fs::file_size(object) > 0);
+        CHECK(!fs::exists(reuse / "abc1"));
+        CHECK(fs::exists(reuse / "abc2" / "host_0_old.o") && fs::exists(reuse / "abc2" / "host_1_recent.o"));
+        CHECK(fs::exists(reuse / "abc3" / "host_0_old.o") && fs::exists(reuse / "abc3" / "notes.txt"));
+        CHECK(fs::exists(reuse / "documents" / "host_0_old.o"));
 
         // A script error still keeps its script byte range.
         const std::string badScript = "int broken = undefinedHostProfileSymbol;\n(void)broken;\n";

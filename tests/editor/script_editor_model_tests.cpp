@@ -874,6 +874,43 @@ private slots:
                 || QDir(dir.path() + QStringLiteral("/scratch")).isEmpty());
     }
 
+    void hostObjectsGoToTheirDirectory() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QFile source(dir.filePath(QStringLiteral("part.cpp")));
+        QVERIFY(source.open(QIODevice::WriteOnly) && source.write("int hostPart() { return 1; }\n") > 0);
+        source.close();
+        builder::script::HostProfile profile;
+        profile.sources = {source.fileName().toStdString()};
+        builder::engine::LibraryRegistry registry;
+        const auto environment = builder::script::detectScriptEnvironment(
+            builder::engine::ToolPaths{}, builder::engine::ToolchainDefaults{}, registry, profile);
+        if (!environment.build.validationError().empty()) {
+            QSKIP("no usable compiler toolchain detected");
+        }
+        // Without a directory of its own the model keeps the objects beside its builds.
+        for (const bool given : {false, true}) {
+            const QString scratch = dir.filePath(given ? QStringLiteral("scratch-given") : QStringLiteral("scratch"));
+            const QString shared = dir.filePath(QStringLiteral("shared"));
+            ScriptEditorModel model;
+            model.setHostProfile(profile);
+            model.setEnvironment(environment);
+            model.setScratchRoot(scratch.toStdString());
+            if (given) model.setHostObjectDirectory(shared.toStdString());
+            const std::string script = "int value = 1;\n(void)value;\n";
+            if (model.workspace().documents().empty()) model.workspace().create(script);
+            else QVERIFY(model.workspace().replaceText(model.workspace().currentId(), script).isOk());
+            QCoreApplication::processEvents();
+            BuildWatcher watcher;
+            watcher.watch(&model);
+            model.build();
+            QVERIFY2(watcher.wait(), "build did not finish");
+            QCOMPARE(watcher.result.status, builder::contracts::BuildStatus::Succeeded);
+            QCOMPARE(QDir(scratch).exists(QStringLiteral("host")), !given);
+            QCOMPARE(QDir(shared).exists(), given);
+        }
+    }
+
     void setParameterValueClamping() {
         auto environment = detectEnvironment();
         if (!environment) {

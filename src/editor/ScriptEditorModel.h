@@ -100,9 +100,13 @@ public:
     // Build environment (nullopt: none detected).
     void setEnvironment(std::optional<builder::script::ScriptEnvironment> environment);
     // Root of per-build scratch directories (<root>/<build id>); defaults
-    // to a directory under the system temporary directory. <root>/host keeps
-    // the compiled host sources for later builds.
+    // to a directory under the system temporary directory.
     void setScratchRoot(std::string root);
+    // Where the compiled host sources are kept for later builds
+    // (ScriptBuildRequest::reuseDir). Defaults to <scratch root>/host, which
+    // only the builds of this model use. A host that opens several models, or
+    // that wants a fast first build after a restart, gives a lasting directory.
+    void setHostObjectDirectory(std::string directory);
     // Host admission for editor builds, consulted by build() after its
     // canBuild check and before any build state is read or any side effect
     // (no BuildClient start, no scratch directory, no build id). It returns
@@ -235,6 +239,7 @@ private:
     std::optional<PendingBuild> pending_;
     std::uint64_t environmentGeneration_ = 0;
     std::string scratchRoot_;
+    std::string hostObjectDirectory_;
     BuildAdmission buildAdmission_;
     bool admitting_ = false;
     bool completingBuild_ = false;

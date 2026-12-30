@@ -349,7 +349,11 @@ statics in the host's headers stay private to the library (Windows exports
 only the marked functions). Object output uses a unique temporary name in
 the same directory and is renamed into place; an existing final object is
 reused without compiling again, and concurrent builds of the same
-configuration both succeed. Cancellation, timeout and `maxLogBytes` apply to
+configuration both succeed. A reuse directory can therefore be shared by
+documents and processes and kept between runs; `ScriptEditorModel` uses the
+one from `setHostObjectDirectory()`. A build that had to compile a host source
+also removes the objects of other configurations that no build used for 30
+days. Cancellation, timeout and `maxLogBytes` apply to
 host compiles as well. A host source that fails to compile, an error inside
 the host prelude, or an error inside a host header fails the build with the
 compiler log and one clear line that the host's part of the script library

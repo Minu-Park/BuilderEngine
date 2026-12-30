@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -53,6 +54,61 @@ std::string hexConfigDirectory(const std::uint64_t value) {
     char buffer[17];
     std::snprintf(buffer, sizeof(buffer), "%llx", static_cast<unsigned long long>(value));
     return buffer;
+}
+
+constexpr std::string_view kHostObjectPrefix = "host_";
+constexpr auto kUnusedHostObjectAge = std::chrono::hours(24 * 30);
+
+// Whether a stored host object can be linked. Marks it as used, which keeps
+// removeUnusedHostObjects() away from it. An empty file is what a computer
+// that lost power can leave behind.
+bool useHostObject(const fs::path& object) {
+    std::error_code ec;
+    if (!fs::is_regular_file(object, ec) || ec) return false;
+    const std::uintmax_t size = fs::file_size(object, ec);
+    if (ec || size == 0) return false;
+    fs::last_write_time(object, fs::file_time_type::clock::now(), ec);
+    return true;
+}
+
+// Removes the host objects of configurations that no build used for a month,
+// for example of an earlier version of the host. Touches only directories
+// with the name of a configuration that hold nothing but host objects, and
+// leaves whatever another process still holds.
+void removeUnusedHostObjects(const fs::path& reuseDir, const std::string& currentConfiguration) {
+    const auto oldest = fs::file_time_type::clock::now() - kUnusedHostObjectAge;
+    std::error_code ec;
+    std::vector<fs::path> unused;
+    for (fs::directory_iterator it(reuseDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().u8string();
+        std::error_code entryEc;
+        if (name == currentConfiguration || name.size() > 16
+            || name.find_first_not_of("0123456789abcdef") != std::string::npos
+            || !fs::is_directory(it->symlink_status(entryEc))) {
+            continue;
+        }
+        bool isUnused = true;
+        std::vector<fs::path> objects;
+        std::error_code objectEc;
+        for (fs::directory_iterator object(it->path(), objectEc); !objectEc && object != end; object.increment(objectEc)) {
+            const std::string objectName = object->path().filename().u8string();
+            const bool isObject = object->is_regular_file(entryEc) && !entryEc
+                && objectName.compare(0, kHostObjectPrefix.size(), kHostObjectPrefix) == 0;
+            const auto used = isObject ? object->last_write_time(entryEc) : fs::file_time_type::max();
+            if (!isObject || entryEc || used >= oldest) {
+                isUnused = false;
+                break;
+            }
+            objects.push_back(object->path());
+        }
+        if (objectEc || !isUnused || objects.empty()) continue;
+        unused.insert(unused.end(), objects.begin(), objects.end());
+        unused.push_back(it->path());
+    }
+    for (const fs::path& path : unused) {
+        std::error_code removeEc;
+        fs::remove(path, removeEc);
+    }
 }
 
 // Same canonical length-prefixed FNV-1a style as engine::environmentFingerprint.
@@ -556,13 +612,13 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
                 return unavailable("Failed to create host object directory: " + objectDirPath);
             }
             const std::string objectSuffix = environment.build.isMsvc() ? ".obj" : ".o";
+            bool compiledHostSource = false;
             for (std::size_t i = 0; i < environment.host.sources.size(); ++i) {
                 const std::string& source = environment.host.sources[i];
-                const std::string finalName = "host_" + std::to_string(i) + "_"
+                const std::string finalName = std::string(kHostObjectPrefix) + std::to_string(i) + "_"
                     + sanitizedStem(source) + objectSuffix;
                 const std::string finalPath = joinPath(objectDirPath, finalName);
-                std::error_code existsEc;
-                if (std::filesystem::is_regular_file(detail::pathFromUtf8(finalPath), existsEc) && !existsEc) {
+                if (useHostObject(detail::pathFromUtf8(finalPath))) {
                     objectFiles.push_back(finalPath);
                     continue;
                 }
@@ -625,8 +681,7 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
                 if (renameEc) {
                     // Another concurrent build may have installed the same
                     // configuration's object first; keep that one.
-                    std::error_code finalEc;
-                    if (std::filesystem::is_regular_file(detail::pathFromUtf8(finalPath), finalEc) && !finalEc) {
+                    if (useHostObject(detail::pathFromUtf8(finalPath))) {
                         std::error_code cleanupEc;
                         std::filesystem::remove(detail::pathFromUtf8(objectPlan->outputPath), cleanupEc);
                     } else {
@@ -634,6 +689,10 @@ contracts::BuildResult buildScript(const ScriptEnvironment& environment,
                     }
                 }
                 objectFiles.push_back(finalPath);
+                compiledHostSource = true;
+            }
+            if (compiledHostSource && !request.reuseDir.empty()) {
+                removeUnusedHostObjects(detail::pathFromUtf8(request.reuseDir), configDirName);
             }
         }
 
