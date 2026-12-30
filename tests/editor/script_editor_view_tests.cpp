@@ -319,7 +319,7 @@ private slots:
 
         v.model->setEnvironment(*environment);
         v.model->setScratchRoot((scratch.path() + QStringLiteral("/scratch")).toStdString());
-        v.setSource("auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n");
+        v.setSource("int value = 1;\n(void)value;\n");
         QTRY_VERIFY(build->property("enabled").toBool());
 
         BuildWatcher watcher;
@@ -359,7 +359,7 @@ private slots:
         QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 0)));
         QTRY_COMPARE(v.model->currentIndex(), 0);
         QTRY_COMPARE(combo->property("currentIndex").toInt(), 0);
-        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Native Image Script Template\n")));
+        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Script Template\n")));
         QVERIFY(QMetaObject::invokeMethod(combo, "activated", Q_ARG(int, 1)));
         QTRY_COMPARE(v.model->currentIndex(), 1);
         QCOMPARE(v.bridge->coreText(), QStringLiteral("changed\n"));
@@ -1153,8 +1153,8 @@ private slots:
                     "double fine = 0.0002; // @interactive-range(0, 0.0004)\n"
                     "int threshold = 2.9; // @interactive-range(0, 10)\n"
                     "double exponent = 2e-4; // @interactive\n"
-                    "auto img = get().image();\n"
-                    "if (img.isValid()) {\n    show(img);\n}\n");
+                    "int value = 1;\n"
+                    "(void)value;\n");
 
         BuildWatcher watcher;
         watcher.watch(v.model);

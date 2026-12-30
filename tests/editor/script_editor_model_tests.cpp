@@ -158,13 +158,13 @@ private slots:
         QCOMPARE(v.model->currentIndex(), 1);
         QCOMPARE(documentAt(v.model.get(), 1).value(QStringLiteral("title")).toString(),
                  QStringLiteral("Untitled 2"));
-        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Native Image Script\n")));
+        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Script\n")));
         QVERIFY(v.model->canRemove());
 
         v.model->select(0);
         QCoreApplication::processEvents();
         QCOMPARE(v.model->currentIndex(), 0);
-        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Native Image Script Template\n")));
+        QVERIFY(v.bridge->coreText().startsWith(QStringLiteral("// Script Template\n")));
 
         v.model->removeCurrent();
         QCoreApplication::processEvents();
@@ -502,7 +502,7 @@ private slots:
         for (int i = 0; i < ScriptEditorModel::kConsoleLimit + 50; ++i) {
             source += QStringLiteral("#warning \"flood\"\n");
         }
-        source += QStringLiteral("auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n");
+        source += QStringLiteral("int value = 1;\n(void)value;\n");
         QVERIFY(v.model->workspace()
                     .replaceText(v.model->workspace().currentId(), source.toStdString())
                     .isOk());
@@ -640,7 +640,7 @@ private slots:
         v.model->setScratchRoot(scratch.toStdString());
         QVERIFY(v.model->workspace()
                     .replaceText(v.model->workspace().currentId(),
-                                 "auto img = get().image();\nif (img.isValid()) {\n    show(img);\n}\n")
+                                 "int value = 1;\n(void)value;\n")
                     .isOk());
         QCoreApplication::processEvents();
         QVERIFY(v.model->canBuild());
@@ -692,7 +692,7 @@ private slots:
         v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
         auto& workspace = v.model->workspace();
         const std::string first = workspace.currentId();
-        QVERIFY(workspace.replaceText(first, "auto img = get().image();\n").isOk());
+        QVERIFY(workspace.replaceText(first, "int value = 1;\n").isOk());
         QCoreApplication::processEvents();
         QVERIFY(v.model->canBuild());
 
@@ -732,10 +732,10 @@ private slots:
         model.setScratchRoot(dir.path().toStdString());
         auto& workspace = model.workspace();
         const std::string first = workspace.currentId();
-        QVERIFY(workspace.replaceText(first, "auto img = get().image();\n").isOk());
+        QVERIFY(workspace.replaceText(first, "int value = 1;\n").isOk());
         model.newScript();
         const std::string second = workspace.currentId();
-        QVERIFY(workspace.replaceText(second, "auto other = get().image();\n").isOk());
+        QVERIFY(workspace.replaceText(second, "int other = 1;\n").isOk());
         model.select(0);
         const auto firstVersion = workspace.document(first)->version();
 
@@ -779,7 +779,7 @@ private slots:
         auto& workspace = model.workspace();
         model.newScript();
         const auto closing = workspace.currentId();
-        QVERIFY(workspace.replaceText(closing, "auto img = get().image();\n").isOk());
+        QVERIFY(workspace.replaceText(closing, "int value = 1;\n").isOk());
         bool closed = false;
         connect(model.console(), &QAbstractItemModel::rowsInserted, &model, [&] {
             if (!std::exchange(closed, true)) {
@@ -795,7 +795,7 @@ private slots:
         QVERIFY(!model.building());
         QVERIFY(!watcher.done);
 
-        QVERIFY(workspace.replaceText(workspace.currentId(), "auto img = get().image();\n").isOk());
+        QVERIFY(workspace.replaceText(workspace.currentId(), "int value = 1;\n").isOk());
         model.build();
         QVERIFY2(watcher.wait(), "surviving document could not build");
         QCOMPARE(watcher.result.id.value, std::uint64_t{1});
@@ -813,7 +813,7 @@ private slots:
         QVERIFY(dir.isValid());
         v.model->setEnvironment(*environment);
         v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
-        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "int value = 1;\n").isOk());
         QCoreApplication::processEvents();
         QVERIFY(v.model->canBuild());
 
@@ -852,7 +852,7 @@ private slots:
         QVERIFY(dir.isValid());
         v.model->setEnvironment(*environment);
         v.model->setScratchRoot((dir.path() + QStringLiteral("/scratch")).toStdString());
-        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "auto img = get().image();\n").isOk());
+        QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), "int value = 1;\n").isOk());
         QCoreApplication::processEvents();
         QVERIFY(v.model->canBuild());
 
@@ -889,8 +889,8 @@ private slots:
             "int gain = 5; // @interactive-range(0, 10)\n"
             "double ratio = 0.5; // @interactive-range(0.25, 1.5)\n"
             "bool flag = true; // @interactive\n"
-            "auto img = get().image();\n"
-            "if (img.isValid()) {\n    show(img);\n}\n";
+            "int value = 1;\n"
+            "(void)value;\n";
         QVERIFY(v.model->workspace().replaceText(v.model->workspace().currentId(), source).isOk());
         QCoreApplication::processEvents();
         BuildWatcher watcher;
@@ -929,7 +929,41 @@ private slots:
         v.model->setParameterValue(999, 1.0); // out of range: no-op
         QCOMPARE(v.model->parameters().size(), 3);
     }
+
+    void hostProfileConfiguresTemplatesAndBridge() {
+        CodeDocumentBridge bridge;
+        ScriptEditorModel model;
+        builder::script::HostProfile profile;
+        profile.scriptTemplate = "// Host template\nint hostValue = 1;\n";
+        profile.completions = {{"hostCall()", "→ int", "Function"}};
+        profile.reference = "Host reference text";
+        profile.emphasizedCalls = {"hostCall"};
+        profile.hiddenNamePrefixes = {"hostHidden"};
+        model.setHostProfile(profile);
+        QCOMPARE(model.documents().size(), 1);
+        const QString first = QString::fromUtf8(
+            model.workspace().document(model.workspace().currentId())->textView());
+        QCOMPARE(first, QString::fromUtf8(profile.scriptTemplate));
+
+        model.setBridge(&bridge);
+        bool sawHostCall = false;
+        for (const QVariant& row : bridge.localCatalog()) {
+            if (row.toMap().value(QStringLiteral("insertText")).toString() == QStringLiteral("hostCall()")) {
+                sawHostCall = true;
+            }
+        }
+        QVERIFY(sawHostCall);
+        QVERIFY(bridge.builtinHelp(QStringLiteral("hostCall"), QString()).contains(QStringLiteral("int")));
+        QCOMPARE(bridge.completionSymbolRole(QStringLiteral("hostCall")), QStringLiteral("emphasized"));
+
+        model.newScript();
+        QCOMPARE(model.documents().size(), 2);
+        const QString added = QString::fromUtf8(
+            model.workspace().document(model.workspace().currentId())->textView());
+        QCOMPARE(added, QString::fromUtf8(profile.scriptTemplate));
+    }
 };
+
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);

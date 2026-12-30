@@ -8,5 +8,5 @@
 int counter = 0;
 @endinit
 
-auto img = get().image();
-show(img);
+int value = counter;
+(void)value;

@@ -16,7 +16,9 @@
 #include <QRegularExpression>
 #include <QStandardPaths>
 #include <QTextStream>
+#include <QUuid>
 
+#include <atomic>
 #include <utility>
 
 namespace builder::engine {
@@ -233,8 +235,8 @@ std::string platformSharedLibrarySuffix() {
 // then the UTF-8 bytes) and every list is count-prefixed (uint64
 // little-endian element count, then the elements), so field boundaries can
 // never be ambiguous. Field order:
-//   version (uint64le, currently 2)
-//   salt, compilerPath, compilerId, sharedLibrarySuffix
+//   version (uint64le, currently 3)
+//   salt, compilerPath, compilerId, sharedLibrarySuffix, visibilityFlags
 //   extraIncludeDirs (in order)
 //   libraries (in compiler search order); per entry: id,
 //     displayName, includeDir, libraryDir, runtimeDir, libraries (in order),
@@ -357,11 +359,12 @@ BuildEnvironment detectBuildEnvironment(const ToolPaths& tools,
 contracts::EnvironmentId environmentFingerprint(const BuildEnvironment& environment,
                                                 const std::string& salt) {
     FingerprintHasher hasher;
-    hasher.u64(2); // Do not reuse version 1 keys that ignored library search order.
+    hasher.u64(3); // Version 1 ignored library search order; version 2 lacked visibility flags.
     hasher.text(salt);
     hasher.text(environment.compilerPath);
     hasher.text(environment.compilerId);
     hasher.text(environment.sharedLibrarySuffix);
+    hasher.text(environment.isMsvc() ? "" : "-fvisibility=hidden -fvisibility-inlines-hidden");
     hasher.texts(environment.extraIncludeDirs);
 
     hasher.u64(environment.libraries.size());
@@ -410,7 +413,9 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
     const QString sourceFileName = request.sourceFileName.empty()
         ? QStringLiteral("translation_unit.cpp")
         : toQt(request.sourceFileName);
-    const QString sourcePath = QDir(toQt(request.scratchDir)).filePath(sourceFileName);
+    const QString sourcePath = QFileInfo(sourceFileName).isAbsolute()
+        ? sourceFileName
+        : QDir(toQt(request.scratchDir)).filePath(sourceFileName);
     if (!QFileInfo::exists(sourcePath)) {
         return fail(toStd(QStringLiteral("Source file is missing: %1").arg(sourcePath)));
     }
@@ -424,16 +429,28 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
     }
     includeDirs.removeDuplicates();
 
-    // Artifacts follow the source base name, e.g. `unit.cpp` -> `libunit_<ms>.dylib`.
+    // Artifacts follow the source base name, e.g. `unit.cpp` -> `libunit_<token>.dylib`.
     QString artifactBaseName = QFileInfo(sourceFileName).completeBaseName();
     if (artifactBaseName.isEmpty()) {
         artifactBaseName = QStringLiteral("translation_unit");
     }
-    const QString timestamp = QString::number(QDateTime::currentMSecsSinceEpoch());
-    const QString suffix = toQt(environment.sharedLibrarySuffix);
-    const QString outputFileName = environment.isMsvc()
-        ? QStringLiteral("%1_%2%3").arg(artifactBaseName, timestamp, suffix)
-        : QStringLiteral("lib%1_%2%3").arg(artifactBaseName, timestamp, suffix);
+    static std::atomic<unsigned long long> uniqueCounter{0};
+    const QString token = QString::number(QDateTime::currentMSecsSinceEpoch())
+        + QStringLiteral("_") + QString::number(uniqueCounter.fetch_add(1, std::memory_order_relaxed))
+        + QStringLiteral("_")
+        + QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+    const bool objectOutput = request.outputKind == CompileOutputKind::Object;
+    const QString suffix = environment.isMsvc()
+        ? (objectOutput ? QStringLiteral(".obj") : toQt(environment.sharedLibrarySuffix))
+        : (objectOutput ? QStringLiteral(".o") : toQt(environment.sharedLibrarySuffix));
+    QString outputFileName;
+    if (objectOutput) {
+        outputFileName = QStringLiteral("%1_%2%3").arg(artifactBaseName, token, suffix);
+    } else if (environment.isMsvc()) {
+        outputFileName = QStringLiteral("%1_%2%3").arg(artifactBaseName, token, suffix);
+    } else {
+        outputFileName = QStringLiteral("lib%1_%2%3").arg(artifactBaseName, token, suffix);
+    }
     const QString outputPath = QDir(toQt(request.scratchDir)).filePath(outputFileName);
 
     QStringList arguments;
@@ -442,9 +459,11 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
                   << QStringLiteral("/O2")
                   << QStringLiteral("/EHsc")
                   << QStringLiteral("/utf-8")
-                  << QStringLiteral("/std:c++20")
-                  << QStringLiteral("/LD")
-                  << sourceFileName;
+                  << QStringLiteral("/std:c++20");
+        if (!objectOutput) {
+            arguments << QStringLiteral("/LD");
+        }
+        arguments << sourceFileName;
         for (const QString& includeDir : includeDirs) {
             if (!includeDir.trimmed().isEmpty()) {
                 arguments << QStringLiteral("/I") + includeDir.trimmed();
@@ -456,53 +475,74 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
             }
         }
 
-        QStringList linkArgs;
-        for (const Library& library : environment.libraries) {
-            for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
-                const QString trimmedDir = libraryDir.trimmed();
-                if (!trimmedDir.isEmpty()) {
-                    linkArgs << QStringLiteral("/LIBPATH:") + trimmedDir;
+        if (objectOutput) {
+            arguments << QStringLiteral("/c") << QStringLiteral("/Fo") + outputFileName;
+        } else {
+            for (const std::string& object : request.objectFiles) {
+                arguments << toQt(object);
+            }
+            QStringList linkArgs;
+            for (const Library& library : environment.libraries) {
+                for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
+                    const QString trimmedDir = libraryDir.trimmed();
+                    if (!trimmedDir.isEmpty()) {
+                        linkArgs << QStringLiteral("/LIBPATH:") + trimmedDir;
+                    }
+                }
+                for (const std::string& libraryNameStd : library.libraries) {
+                    const QString libraryName = toQt(detail::normalizedLinkLibraryName(libraryNameStd));
+                    linkArgs << (libraryName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)
+                        ? libraryName
+                        : libraryName + QStringLiteral(".lib"));
                 }
             }
-            for (const std::string& libraryNameStd : library.libraries) {
-                const QString libraryName = toQt(detail::normalizedLinkLibraryName(libraryNameStd));
-                linkArgs << (libraryName.endsWith(QStringLiteral(".lib"), Qt::CaseInsensitive)
-                    ? libraryName
-                    : libraryName + QStringLiteral(".lib"));
-            }
+            linkArgs << QStringLiteral("/OUT:") + outputFileName;
+            arguments << QStringLiteral("/link") << linkArgs;
         }
-        linkArgs << QStringLiteral("/OUT:") + outputFileName;
-        arguments << QStringLiteral("/link") << linkArgs;
     } else {
-        QStringList linkLibraries;
-        arguments << QStringLiteral("-O2")
-                  << QStringLiteral("-shared")
-                  << QStringLiteral("-fPIC")
+        arguments << QStringLiteral("-O2");
+        if (!objectOutput) {
+            arguments << QStringLiteral("-shared");
+        }
+        arguments << QStringLiteral("-fPIC")
+                  << QStringLiteral("-fvisibility=hidden")
+                  << QStringLiteral("-fvisibility-inlines-hidden")
                   << QStringLiteral("-std=c++20");
         for (const QString& includeDir : includeDirs) {
             if (!includeDir.trimmed().isEmpty()) {
                 arguments << QStringLiteral("-I") + includeDir.trimmed();
             }
         }
+        QStringList linkLibraries;
         for (const Library& library : environment.libraries) {
             for (const QString& includeDir : configuredDirectories(library.includeDir)) {
                 arguments << QStringLiteral("-I") + includeDir.trimmed();
             }
-            for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
-                const QString trimmedDir = libraryDir.trimmed();
-                if (!trimmedDir.isEmpty()) {
-                    arguments << QStringLiteral("-L") + trimmedDir;
-                    arguments << QStringLiteral("-Wl,-rpath,") + trimmedDir;
+            if (!objectOutput) {
+                for (const QString& libraryDir : configuredDirectories(library.libraryDir)) {
+                    const QString trimmedDir = libraryDir.trimmed();
+                    if (!trimmedDir.isEmpty()) {
+                        arguments << QStringLiteral("-L") + trimmedDir;
+                        arguments << QStringLiteral("-Wl,-rpath,") + trimmedDir;
+                    }
+                }
+                for (const std::string& libraryNameStd : library.libraries) {
+                    linkLibraries << QStringLiteral("-l")
+                        + toQt(detail::normalizedLinkLibraryName(libraryNameStd));
                 }
             }
-            for (const std::string& libraryNameStd : library.libraries) {
-                linkLibraries << QStringLiteral("-l")
-                    + toQt(detail::normalizedLinkLibraryName(libraryNameStd));
-            }
         }
-        // Resolve references from the translation unit before one-pass linkers
-        // inspect its configured libraries; preserve their relative ordering.
-        arguments << sourceFileName << linkLibraries;
+        arguments << sourceFileName;
+        if (objectOutput) {
+            arguments << QStringLiteral("-c");
+        } else {
+            for (const std::string& object : request.objectFiles) {
+                arguments << toQt(object);
+            }
+            // Resolve references from the translation unit before one-pass linkers
+            // inspect its configured libraries; preserve their relative ordering.
+            arguments << linkLibraries;
+        }
         arguments << QStringLiteral("-o") << outputFileName;
     }
 
@@ -520,7 +560,9 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
 #ifdef Q_OS_WIN
     if (environment.isClangCl()) {
         QStringList withSystemPaths;
-        withSystemPaths << QStringLiteral("-fuse-ld=lld");
+        if (!objectOutput) {
+            withSystemPaths << QStringLiteral("-fuse-ld=lld");
+        }
         for (const std::string& dir : environment.systemIncludeDirs) {
             withSystemPaths << QStringLiteral("-imsvc") << toQt(dir);
         }
@@ -531,14 +573,16 @@ std::optional<CompilePlan> prepareCompile(const BuildEnvironment& environment,
         for (const QString& argument : withSystemPaths) {
             plan.arguments.push_back(toStd(argument));
         }
-        for (const std::string& dir : environment.systemLibDirs) {
-            plan.arguments.push_back(toStd(QStringLiteral("/LIBPATH:") + toQt(dir)));
+        if (!objectOutput) {
+            for (const std::string& dir : environment.systemLibDirs) {
+                plan.arguments.push_back(toStd(QStringLiteral("/LIBPATH:") + toQt(dir)));
+            }
         }
     } else if (environment.isMsvc()) {
         const QString vcVarsBatch = findMsvcVcVarsBatch(toQt(environment.compilerPath));
         if (!vcVarsBatch.isEmpty()) {
             const QString batchPath = QDir(toQt(request.scratchDir)).filePath(
-                QStringLiteral("compile_%1.cmd").arg(artifactBaseName));
+                QStringLiteral("compile_%1_%2.cmd").arg(artifactBaseName, token));
             QString batchError;
             if (!writeMsvcCompileBatch(batchPath, vcVarsBatch, toQt(environment.compilerPath), arguments, &batchError)) {
                 return fail(toStd(batchError));

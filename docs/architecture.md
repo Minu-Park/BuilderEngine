@@ -21,7 +21,7 @@ that the build enforces today.
 | `BuilderEngine::Contracts` | Header-only interface: text, edit, result, diagnostic and build contracts | None | Yes |
 | `builder_engine_document` | Object library: document, undo, editing commands (editing dialect), UTF mapping, tokenizer, completion assistance | None | Inside `BuilderEngine::Engine` |
 | `builder_engine_script` | Object library: script document format, `@interactive` parameters, catalog/dialect, wrapper codegen, build planning, compiler-log mapping, clangd analysis adapters | None | Inside `BuilderEngine::Engine` |
-| `builder_engine_runtime` | Object library: generated-library loader and invocation, `@init`/`@release` lifecycle, parameters, typed outputs/failures (`builder/script/runtime.hpp`, `builder/script/output_destination.hpp`, `builder/script/abi.hpp`, generated `builder/version.hpp`) | None | Inside `BuilderEngine::Runtime` |
+| `builder_engine_runtime` | Object library: generated-library loader and invocation, `@init`/`@release` lifecycle, parameters, host interface and log callback (`builder/script/runtime.hpp`, `builder/script/abi.hpp`, generated `builder/version.hpp`) | None | Inside `BuilderEngine::Runtime` |
 | `builder_engine_platform` | Object library: processes, clangd session and language service, toolchain (library registry, Windows toolchain, build) (private headers) | Qt Core, private | Inside `BuilderEngine::Engine` |
 | `BuilderEngine::Runtime` | Static library `libBuilderEngineRuntime.a` | None | Yes |
 | `BuilderEngine::Engine` | Static library `libBuilderEngine.a`; links `BuilderEngine::Runtime` PUBLIC (the runtime objects exist only in the Runtime archive) | Qt Core as a link-only dependency | Yes |
@@ -187,111 +187,95 @@ the editor presents its results.
 
 ## Script layer
 
-`builder/script/language.hpp` and `builder/script/build.hpp` declare the
-Playground processing-script contract; `builder_engine_script` (sources
-under `src/engine/script/`) implements it with no Qt at all, under the `ALL`
-dependency policy. It uses only the public toolchain API
-(`detectBuildEnvironment`, `prepareCompile`, `environmentFingerprint`):
-hosts pass `ToolchainDefaults`, extra include directories and the
-`LibraryRegistry` explicitly — no PG build-time defines and no singleton
-registry. `configurationId` is `environmentFingerprint` salted with the full
-build identity (`builder::kBuildIdentity`). The fingerprint preserves the
-compiler's configured library order because header and link search precedence
-can change the artifact. Any BuilderEngine change
-rebuilds cached scripts; load-time compatibility is separate (see
-[Script runtime](#script-runtime)).
+`builder/script/language.hpp`, `builder/script/host_profile.hpp` and
+`builder/script/build.hpp` declare the Playground processing-script contract;
+`builder_engine_script` (sources under `src/engine/script/`) implements it with
+no Qt at all, under the `ALL` dependency policy. It uses only the public
+toolchain API (`detectBuildEnvironment`, `prepareCompile`, `compile`,
+`environmentFingerprint`): hosts pass `ToolchainDefaults`, a `LibraryRegistry`
+and a `HostProfile` explicitly — no PG build-time defines and no singleton
+registry.
 
-The C++ library the wrapper puts in front of a script (`Image`, `Range`,
-`PointCloud`, `Frame`, `show`, `checkpoint`, script logging and the exported
-entry points) is written as headers in `src/engine/script/wrapper/`.
-`cmake/EmbedWrapperHeaders.cmake` turns them into string constants at build
-time, so a generated script still needs no installed header.
-`wrapper_codegen.cpp` appends them in a fixed order and writes only the parts
-that depend on the script: user lines, parameters, `process_frame` and the
-lifecycle body. Standalone lifecycle markers and interactive parameter declarations
-share lexical line-state handling: a marker inside a C++ block comment or raw
-string is ordinary source text, not a lifecycle separator. Include hoisting
-uses the same lexical state. When a literal include opens a comment spanning
-following rows, only the header directive is relocated and the comment remains
-in the script body. Continuation rows inside block comments, spliced line comments or raw
-strings retain their original indentation and source-map columns. The test target `BuilderEngineWrapperHeaders` compiles the
-headers directly, so an error names the header line. To add a header, list it
-in `BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
+A host describes everything it contributes to its scripts with one
+`builder::script::HostProfile`: `interfaceId` (the agreement between the
+host's part of a library and the loader), `includeDirs` (host headers),
+`prelude` (namespace-scope C++ placed before the script's includes),
+`sources` (C++ files compiled into every library), `invocationType` and
+`inputDeclaration` (per-call input and function table access),
+`hiddenNamePrefixes`, `emphasizedCalls`, `scriptTemplate`, `completions` and
+`reference`. An empty profile builds scripts with the language alone;
+BuilderEngine itself defines no script data model.
 
-The view structs that cross the C ABI are defined once, in
-`builder/script/runtime_views.inc`. `runtime.hpp` includes it in
-`builder::script`; the wrapper embeds the same text in
-`namespace DynamicFilterAbi` and uses it through `DynamicFilter*View`
-aliases. The separate namespace keeps a script that includes the real
-`runtime.hpp` valid, and completion hides those names.
+`detectScriptEnvironment(tools, defaults, registry, host)` detects the
+build environment and appends `host.includeDirs` to
+`build.extraIncludeDirs`. It computes `hostContentId`, an FNV-1a hash over
+the sorted relative paths and contents of all files below `includeDirs`, the
+names and contents of `host.sources`, `prelude`, `invocationType`,
+`inputDeclaration` and `interfaceId`, each length-prefixed. An unreadable
+include directory or source, or a non-printable interface id, becomes a
+toolchain validation error rather than a silent different build.
+`configurationId(environment)` is `environmentFingerprint` salted with the
+full build identity (`builder::kBuildIdentity`) and `hostContentId`, so a
+changed host header, source, prelude, invocation text or interface id
+changes the cache key; any BuilderEngine change rebuilds cached scripts.
+
+The C++ library text the wrapper puts in front of a script is written as
+headers in `src/engine/script/wrapper/`. `cmake/EmbedWrapperHeaders.cmake`
+turns them into string constants at build time, so a generated script needs
+no installed header. `wrapper_codegen.cpp` appends them in a fixed order:
+standard headers, `<coroutine>` when there is a lifecycle, the host prelude,
+hoisted script includes, log callback, checkpoint, log stream and stream
+aliases, the lifecycle task when needed, the script, then the exported entry
+points. The host prelude comes before the script's includes so a script macro
+cannot change the host's headers. `generateUnifiedSource(script, parameters,
+host)` records the source map by script line; the test target
+`BuilderEngineWrapperHeaders` compiles the remaining wrapper headers
+directly, so an error names the header line. To add a header, list it in
+`BUILDER_ENGINE_WRAPPER_HEADERS` and declare it in `wrapper_codegen.hpp`.
+
+Generated libraries export exactly `builder_engine_version`,
+`builder_engine_build_identity`, `builder_script_interface` (the profile's
+`interfaceId`), `set_script_log_callback`, `set_script_host`,
+`initialize_script`, `release_script` and
+`process_script(const void*, std::uint64_t, const double*, std::int32_t)`
+returning a status; no exception crosses an entry point. `set_script_host`
+calls `InvocationType::attach(functions, context)` when the profile names an
+invocation type and is a no-op otherwise; the runtime calls it for loading and
+again with two null pointers after `@release`, before closing the library. Each `process_script` call creates
+an `InvocationType` inside the `try` block, so a constructor or destructor
+exception fails and is logged; the object is destroyed on the same thread
+before return. The process body is a lambda taking `inputDeclaration` and
+receiving `invocation.input()`; with a lifecycle the coroutine reaches the
+current invocation through a file-local pointer, and the declared input name
+is not visible in the prelude, `@init` or `@release`. Without a lifecycle the
+entry points ignore `@init`/`@release` and one lambda executes the script.
 
 The wrapper lifts literal user includes to file scope. In the leading
 include-only prologue, it moves balanced conditional groups as complete
 units, including nested branches and continued conditions. Blank lines
 and line comments can appear in these groups, even with a literal `/*` in a
-line comment. Real block comments are outside this include-only recognition. The compiler,
-not the generator, evaluates the guards. Compiler diagnostics in these
-groups map back to the original script lines. Keep conditional includes
-in this prologue, separate from executable script code or macro definitions.
+line comment. Real block comments are outside this include-only recognition.
+The compiler, not the generator, evaluates the guards. Compiler diagnostics
+in these groups map back to the original script lines. Keep conditional
+includes in this prologue, separate from executable script code or macro
+definitions.
 
-Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
-open script documents, the selection, file persistence and build state,
-independent of any editor. It is a Qt-free port of the Playground
-`ScriptDocumentStore` (see `docs/provenance.md`), with one structural change:
-each document's text is a native `engine::Document` instead of a copied
-QString, so the editor, the host API and agents edit the same text and share
-one undo history. Workspace create and replace normalize CRLF pairs and lone CR to LF
-so native edits share the editor’s visible positions; identical normalized
-text does not create an undo step or a new revision. Import alone does not
-rewrite a source file or change the existing file-loader semantics (which drop
-lone CR); explicit workspace saves write the canonical text.
-`replaceText` applies one native undo step over the smallest
-changed range (UTF-8 boundaries preserved); editors report direct native
-edits through `documentEdited`, which compares native revisions in O(1) when
-nothing changed. Store revisions advance on every text change, save and
-build-state transition, and the change handler runs once after each completed
-change, never mid-change. `modified` compares the live text with the kept
-save baseline (lengths first, then bytes), so undoing back to the saved text
-clears it. Saves are atomic: symlinks are followed to the real target, a
-temporary file in the target's directory is written (on POSIX with an existing
-target's permission bits, applied before the content) and then renamed over
-the target, never replacing a link itself; a failed save leaves the target
-untouched with no temporary file behind. Import refuses a file that is not
-valid UTF-8 or cannot be read to its end, because editing and saving it would
-damage the script. Every document carries the
-workspace dialect (`dialect().editing` unless the host supplies one).
+Standalone lifecycle markers and interactive parameter declarations share
+lexical line-state handling: a marker inside a C++ block comment or raw
+string is ordinary source text, not a lifecycle separator. Include hoisting
+uses the same lexical state. When a literal include opens a comment spanning
+following rows, only the header directive is relocated and the comment remains
+in the script body. Continuation rows inside block comments, spliced line
+comments or raw strings retain their original indentation and source-map
+columns.
 
-Script build: `buildScript` plans, writes and compiles one script on the
-calling worker thread and returns exactly one `BuildResult` carrying the
-request id and document version and `configurationId(environment)`.
-`Succeeded` requires exit 0 with an existing artifact (its path is then the
-only `artifactPathUtf8`); compiler errors or a crash are `Failed` (after a
-crash or a failure without output, the first line of `logUtf8` gives the
-signal, exception code or exit code),
-cancellation and timeout map to `Cancelled` and `TimedOut`. A request
-already cancelled at admission returns without touching its scratch directory.
-The generated source is written through a handle that child processes do not
-inherit, so a tool started at the same moment, such as clangd, cannot keep the
-file open and block the compiler on Windows.
-Environment validation, planning or compiler-start failures are
-`ToolchainUnavailable` with the reason in `logUtf8`. Mapped compiler
-diagnostics become `contracts::Diagnostic` byte ranges over the request
-source: the range starts at the reported line/column and covers the
-identifier there (or one character), a column-less location covers the
-whole line, locations outside the script are dropped, severity Note maps
-to Information, and `source` is `"compiler"`. `logUtf8` holds the mapped
-console lines bounded by `maxLogBytes` (`logTruncated` when cut).
-
-Parameter-line errors (a deliberate change from Playground): the generated
-`@interactive` parameter declarations sit before the user lines' `#line`
-directive. Playground let the compiler report them with physical line
-numbers, which overlap the remapped script range, so their errors landed on
-a wrong script line or were dropped. BuilderEngine emits `#line <script
-line>` before each such declaration and restores physical numbering after
-the block, so these errors map to the parameter's variable name. clangd is
-unaffected because LSP positions and the source map use physical lines. The
-golden comparison removes exactly these directives, checking each number,
-before comparing with the Playground output.
+Parameter-line errors: the generated `@interactive` parameter declarations
+sit before the user lines' `#line` directive. BuilderEngine emits
+`#line <script line>` before each such declaration and restores physical
+numbering after the block, so these errors map to the parameter's variable
+name. clangd is unaffected because LSP positions and the source map use
+physical lines. The golden comparison removes exactly these directives,
+checking each number, before comparing.
 
 Only a declaration whose default is a numeric literal (decimal, hex, binary
 or octal, with digit separators and suffixes; true/false/1/0 for bool)
@@ -302,396 +286,226 @@ with no slider. For `int`, the literal must also fit in `int` after
 truncation. The bounds of an `int` or `float` parameter are clamped to the
 range of that type, so the generated `static_cast` can never go out of range.
 The generated variable has the declared type, so overload resolution, `auto`
-and `sizeof` in the script match the written declaration.
-The default has the value the compiler gives the written declaration: a
-literal is rounded to the type its suffix names, then truncated for an `int`
-declaration or rounded to `float` for a `float` declaration. A default this cannot reproduce, such as a negated unsigned
-literal in a `double`, stays ordinary code.
-Generated defaults round-trip exactly: the emitted text is the smallest
-`%g` precision from 6 to 17 that parses back to the same
-double. Editor precision counts fractional places after expanding a decimal
-exponent; `2e-4` and `0.0002` therefore give the same four-place display and
-step. Explicit range endpoints may require more places, with the existing
-two-place minimum for non-integer numeric parameters. With `@init`, the
-declarations are emitted before the preamble (everything before `@init`), so
-preamble code can use the parameters.
+and `sizeof` in the script match the written declaration. The default has
+the value the compiler gives the written declaration: a literal is rounded to
+the type its suffix names, then truncated for an `int` declaration or rounded
+to a `float` declaration. A default this cannot reproduce, such as a negated
+unsigned literal in a `double`, stays ordinary code. Generated defaults
+round-trip exactly (the smallest `%g` precision from 6 to 17 that parses back
+to the same double); editor precision counts fractional places after
+expanding a decimal exponent, with the existing two-place minimum for
+non-integer numeric parameters and exact explicit range endpoints. With
+`@init`, declarations are emitted before the preamble so preamble code can use
+the parameters.
 
 An `@interactive` line with code before its `// @interactive` comment that
-does not become a parameter is reported instead of silently staying
-ordinary code: `findParameterIssues` (sharing the one classification with
-`parseParameters`, so a line is never both) names the reason — unsupported
-type or qualifier, a non-ASCII variable name, a non-literal default, an
-`int` value out of range, a missing `;`, or an unrecognized declaration —
-and `buildScript` turns each issue into a `Warning` diagnostic with source
-`"script"` over the whole script line plus one mapped-style log line, on
-succeeding and failing builds alike, bounded by `maxLogBytes` and without
-changing the build status. A line that is only a comment, lies inside a
-block comment, or carries the marker inside a string literal is not an
-issue, and a declaration inside a block comment or raw string is not a
-parameter. Both are tracked across lines.
+does not become a parameter is reported instead of silently staying ordinary
+code: `findParameterIssues` (sharing one classification with `parseParameters`)
+names the reason — unsupported type or qualifier, a non-ASCII variable name, a
+non-literal default, an `int` value out of range, a missing `;`, or an
+unrecognized declaration — and `buildScript` turns each issue into a `Warning`
+diagnostic with source `"script"` over the whole script line plus one
+mapped-style log line, on succeeding and failing builds alike, bounded by
+`maxLogBytes` without changing the build status.
+
+Script workspace: `builder/script/workspace.hpp` (`ScriptWorkspace`) owns the
+open script documents, the selection, file persistence and build state,
+independent of any editor. It is a Qt-free port of the Playground
+`ScriptDocumentStore` (see `docs/provenance.md`); each document's text is a
+native `engine::Document` so editor, host API and agents edit the same text
+and share one undo history. Workspace create/replace normalize CRLF and lone
+CR to LF; identical normalized text does not create an undo step or revision.
+Saves are atomic (temp file in the target directory then rename, preserving
+the target's permission bits), symlinks are followed to their real target, and
+import refuses non-UTF-8 or unreadable files. Every document carries the
+workspace dialect (`dialect(profile).editing` or an explicit host dialect),
+and store revisions advance on every text change, save and build-state
+transition.
+
+Script build: `buildScript` plans, writes and compiles one script on the
+calling worker thread and returns exactly one `BuildResult` carrying the
+request id, document version and `configurationId(environment)`. `Succeeded`
+requires exit 0 with an existing artifact (its path is then the only
+`artifactPathUtf8`); compiler errors or a crash are `Failed` (after a crash
+or a failure without output, the first line of `logUtf8` gives the signal,
+exception code or exit code); cancellation and timeout map to `Cancelled` and
+`TimedOut`. A request already cancelled at admission returns without touching
+its scratch directory. Environment validation, planning or compiler-start
+failures are `ToolchainUnavailable` with the reason in `logUtf8`. Mapped
+compiler diagnostics become `contracts::Diagnostic` byte ranges over the
+request source: the range starts at the reported line/column and covers the
+identifier there (or one character), a column-less location covers the whole
+line, locations outside the script are dropped, severity Note maps to
+Information, and `source` is `"compiler"`. `logUtf8` holds the mapped console
+lines bounded by `maxLogBytes` (`logTruncated` when cut).
+
+Additional host sources: `buildScript` compiles `host.sources` as object
+files into `<reuseDir>/<configuration id in hex>/` when the request names a
+reuse directory, or into the scratch directory when `reuseDir` is empty.
+Compilation uses the same language standard and flags as the script; on GCC
+and Clang drivers it passes `-fvisibility=hidden -fvisibility-inlines-hidden`
+so only the marked generated entry points are exported and inline function
+statics in the host's headers stay private to the library (Windows exports
+only the marked functions). Object output uses a unique temporary name in
+the same directory and is renamed into place; an existing final object is
+reused without compiling again, and concurrent builds of the same
+configuration both succeed. Cancellation, timeout and `maxLogBytes` apply to
+host compiles as well. A host source that fails to compile, an error inside
+the host prelude, or an error inside a host header fails the build with the
+compiler log and one clear line that the host's part of the script library
+did not compile, and produces no script diagnostic. An error inside a host
+header that a script line caused, for example a template used with a wrong
+type, is a script failure: the compiler names that line, and its message keeps
+the mapped byte range. The visibility flags are part of the environment
+fingerprint and therefore of `configurationId`.
 
 The code was ported from Playground `src/Script/Compile` and
 `src/Script/Language` at `42edb7220c7c` (see `docs/provenance.md`); columns
-are UTF-8 bytes where PG used UTF-16 QString columns. Equivalence is proven
-by goldens recorded from the original PG code:
+are UTF-8 bytes where PG used UTF-16 QString columns. The parser, log mapper
+and goldens remain byte-for-byte checked; the generated wrapper text goldens
+now record BuilderEngine's current language wrapper and host profile hooks:
 
 - `tests/script/fixtures/` holds the script/log fixtures.
 - `tests/script/golden/` holds the recorded outputs. How they were recorded
   and how to update them is in `tests/script/golden/README.md`.
-- `BuilderEngineScriptTests` compares the implementation byte-for-byte with every
-  golden and compiles the generated source into a shared library in a
-  Unicode scratch directory, checking the exported version and
-  build-identity symbols. The
-  generated source carries no built-in library helper families: users
-  register any library themselves and convert to the native types.
+- `BuilderEngineScriptTests` compares the implementation byte-for-byte with
+  every golden and compiles the generated source into a shared library in a
+  Unicode scratch directory, checking the exported version, build-identity
+  and interface-id symbols.
+- `tests/script/host/` is the small host profile used by the script,
+  runtime and installed-consumer tests and the editor example: one header,
+  one additional source file and a C function table with `publish`/`fail`.
 
 ## Script runtime
 
-`builder/script/runtime.hpp` (`builder::script::Runtime`) owns one
-generated script library and runs it in-process: transactional library
-load, the `@init`/`@release` lifecycle, `@interactive` parameters, and
-typed outputs (`RuntimeFrame`: image, image resources, organized range,
-point cloud) with typed failures (`ProcessFailureCode`). It is Qt-free
-and transport-agnostic: any host calls it with borrowed input views and
-output callbacks. Isolation is host policy and stays out of the engine
-(owner decision on Minu-Park/Playground#1053, P3a): the worker process,
-frame transport and budgets (`ScriptLiveWorker`, `ScriptFrameNode`,
-`ScriptFramePlaneProtocol`, `ScriptImageTest*` in Playground) remain
-host code and will later link this Runtime (P3b). The runtime never
-links or includes the document, script-language/build, platform (Qt
-Core) or editor code; `BuilderEngine::Runtime` links only
-`BuilderEngine::Contracts`, Threads and `${CMAKE_DL_LIBS}`, and
-`BuilderEngine::Engine` exposes it by linking the Runtime target
-PUBLIC (its objects exist once, in the Runtime archive). The legacy exported
-symbol names live in `builder/script/abi.hpp`, the optional geometry metadata
-export names and callback types in `builder/script/frame_metadata.hpp`, and the
-version/build identity values in the generated `builder/version.hpp`, so this header
-includes no build/language/toolchain declaration and the Runtime target
-links no script codegen or build objects.
+`builder/script/runtime.hpp` (`builder::script::Runtime`) owns one generated
+script library and runs it in-process: transactional library load, the
+`@init`/`@release` lifecycle, `@interactive` parameters, the log callback and
+the host function table. It is Qt-free and transport-agnostic:
 
-Ownership and failure semantics (unchanged from Playground):
+```cpp
+struct HostInterface {
+    std::string id;                  // must equal the id that the library reports
+    const void* functions = nullptr; // both valid until the library is closed
+    void* context = nullptr;
+};
 
-- `loadLibrary` is transactional: the candidate library is mapped,
-  its process symbol resolved, and its exported version
-  (`builder_engine_version`) and build identity
-  (`builder_engine_build_identity`) checked with
+enum class ProcessStatus : std::uint8_t { Completed, Failed };
+
+bool loadLibrary(const std::string& path, const std::vector<std::string>& dependencyDirectories,
+                 const std::vector<RuntimeParameterSpec>& specs, const HostInterface& host,
+                 std::string* error = nullptr);
+ProcessStatus process(const void* input, std::uint64_t inputBytes);
+```
+
+The runtime passes the input bytes and the host's function table through and
+knows the meaning of neither; whether a script published anything or whether
+the host accepted it is known only to the host. Isolation stays host policy
+(owner decision on Minu-Park/Playground#1053, P3a): the worker process and
+transport remain host code and link this Runtime. The runtime never links or
+includes the document, script-language/build, platform (Qt Core) or editor
+code; `BuilderEngine::Runtime` links only `BuilderEngine::Contracts`, Threads
+and `${CMAKE_DL_LIBS}`, and `BuilderEngine::Engine` exposes it by linking the
+Runtime target PUBLIC (its objects exist once, in the Runtime archive). The
+exported symbol names live in `builder/script/abi.hpp` and the version/build
+identity values in the generated `builder/version.hpp`, so the runtime header
+includes no build/language/toolchain declaration.
+
+Ownership and failure semantics:
+
+- `loadLibrary` is transactional: the candidate library is mapped, its
+  symbols resolved, and its exported version (`builder_engine_version`) and
+  build identity (`builder_engine_build_identity`) checked with
   `builder::script::isCompatible` against the Runtime's compiled-in
-  `builder::kVersion` / `builder::kBuildIdentity` before the previous
-  library is released. A failed load — missing file, missing symbol,
-  missing export, malformed version, or an incompatible
-  version/identity — leaves the previous library, parameters and
-  lifecycle untouched and reports the reason in `error` (UTF-8),
-  naming both the library's and the runtime's version and identity
-  for an incompatibility. On success, parameter values carry over by
-  name from the previous specs; new names start at their defaults.
+  `builder::kVersion` / `builder::kBuildIdentity`. It also requires
+  `process_script`, `builder_script_interface` matching `host.id`, and the
+  log/host/lifecycle setup exports. A mismatch reports both the library's and
+  the host's interface ids. A failed load — missing file, missing symbol,
+  missing export, malformed version, incompatible version/identity or
+  interface id — leaves the previous library, parameters and lifecycle
+  untouched and reports the reason in `error` (UTF-8). On success, parameter
+  values carry over by name from the previous specs only when they fit the
+  new range; otherwise the new definition's default is used. The log callback
+  is installed first, then `set_script_host` is called with
+  `host.functions` and `host.context`; the lifecycle is initialized later by
+  `initialize()`. After `@release` returns and before the library is closed
+  (replacement by another load or runtime destruction), `set_script_host` is
+  called again with two null pointers, so destructors of static objects that
+  run later do not use the host.
+- `initialize()` runs `@init` once with the defaults written in the script,
+  unaffected by slider values; a failure status or exception logs through the
+  log callback, returns false, and `isLoaded()` stays false until a later
+  successful load/initialize.
+- `process` snapshots the parameter values and calls `process_script` with the
+  caller's bytes and size. `Completed` means the generated entry point
+  returned its success status; `Failed` means a failure status, an exception
+  escaping the native call (logged), or an uninitialized/rereleased runtime.
+- `release()` runs `@release` once without unloading; repeat calls are
+  no-ops. The destructor releases the lifecycle, detaches the log callback and
+  unloads the library.
 
 Version compatibility contract: the version is the release version
-(the CMake `project(BuilderEngine VERSION ...)`, released as the
-matching `vX.Y.Z` git tag) and the build identity is that version plus
-the configure-time source commit (`1.0.0+g<12-hex>`, `-dirty` for a
-dirty tree) or the plain version outside a git checkout. Before 1.0.0
-a runtime accepts only a library whose build identity matches its own
-exactly. From 1.0.0 onward, within one major the generated-wrapper /
-Runtime interface may change only additively: exported symbols, the
-field order and types of the shared view structs, the callback table
-and failure semantics. A new minor may add optional exports that older
-libraries lack and the Runtime must tolerate their absence; patch
-releases change neither side. An image list crosses the interface as an
-array, so `RuntimeImageResourceView` keeps its size: `significantBits`
-fills its former tail padding, the export
-`script_images_carry_significant_bits` announces it, and the Runtime
-reads it as 0 (unknown) from a library without that export. Any
-breaking change bumps the major, and such a library is then rejected
-by older-major runtimes. This contract governs loading an
-already-built library only:
-`configurationId` always salts with the full build identity, so the
-generator rebuilds after any BuilderEngine change.
-
-Affine range geometry data contract (version 1): the separate public header
-`builder/script/range_geometry.hpp` defines `RuntimeRangeGeometryViewV1`
-(56 bytes), without widening `RuntimeRangeView` or `RuntimeFrameView`.
-It preserves the coordinate mode and native unit (including Unspecified),
-origin and two signed basis vectors using six binary64 values. For affine
-geometry the native point is `(xOffset,yOffset) + column*(xScale,yColumnStep)
-+ row*(xRowStep,yScale)`; `nativeRangeGridXY` evaluates uniform or affine
-bases without unit conversion. `nativeRangeGridBasis` exposes the two
-signed vectors, `nativeRangeGridPitch` returns their Euclidean lengths,
-and `nativeRangeGridDisplacement` evaluates a relative displacement
-without subtracting large absolute coordinates. PixelGrid and ExplicitXY
-do not supply a calibrated basis. The geometry record is a value copy
-(no referenced samples); copying it preserves the native unit and all
-coefficients. This record relates to one range resource; its Z
-calibration and sample storage remain separate. The existing Float32
-point-cloud output cannot represent all binary64 native coordinates and
-must not be treated as an exact substitute for this record. Legacy
-consumers must not receive it as a uniform grid or interpret an unknown
-unit as millimeters.
-
-The geometry-aware route uses the optional generated-library exports in
-`builder/script/frame_metadata.hpp`: `process_frame_with_metadata_v1` keeps
-the positional input arguments of `process_frame_with_sources_v1` and takes
-`RuntimeFrameMetadataInputViewV1` as its final argument (originals,
-Range geometry and raster coverage, each nullable), and
-`set_script_frame_metadata_output_callback_v1` installs one output callback
-with the legacy destination, frame and lease plus an optional
-`RuntimeFrameMetadataOutputViewV1` after the frame. The metadata callback is
-called instead of the legacy callback, never in addition, so one publication
-is still one event. `process_frame_with_sources_v1` and `process_frame` keep
-their exact signatures and forward to the metadata implementation. The input
-companion retains `RuntimeOriginalInputViewV1` and an optional
-`RuntimeRangeGeometryResourceViewV1` for the existing selected Range; the
-resource ID bytes identify exactly that Range, excluding a terminator. The
-companion is not another event or storage allocation, and does not add
-original-source output. The borrowed identity and views last only for the
-invocation or output callback. Geometry and image coverage are independent.
-A frame can carry either, both, or neither.
-
-The geometry-aware route retains the selected `RuntimeRangeView`'s exact
-native `xyCoordinateMode` and `lengthUnit`, including code 3 for AffinePhysical
-and Unspecified respectively. The matching companion has the same selected
-resource ID, mode, unit, scales and offsets; it supplies the additional cross
-terms without changing Z calibration or its unit. A Range carrying either new
-code requires a matching geometry companion and a consumer of the metadata
-route. The existing `process_frame`, `process_frame_with_sources_v1` and
-legacy frame output callback continue to carry only legacy mode/unit codes
-0..2. The Runtime refuses the new codes before user code when the companion is
-missing, mismatched or unusable, or when the loaded library lacks the metadata
-exports; a legacy-domain Range with geometry on an old library still uses the
-existing entry points unchanged. Nothing falls back by relabeling affine data
-as a uniform grid or unspecified units as millimeters. `dx()`, `dy()` and
-`toPointCloud()` do not interpret affine mode without the matching geometry
-companion, and do not convert Unspecified as though it were mm. The shared
-pure rule `runtimeRangeGeometryMatchesSelectedRange` in `range_geometry.inc`
-is used by the wrapper and Runtime for the finite, mode-shape and tuple checks.
-
-The wrapper value model shares the same native geometry math as the public
-header. Its separate value constructor attaches a geometry descriptor to one
-Range without synthesizing X/Y sample arrays. The companion uses the selected
-Range's native unit, which also governs Z; attaching it does not reinterpret
-that existing Z unit. The pure value factory associates only equal
-mode/unit/scales/offsets and the mode's normal finite basis or paired X/Y
-shape, using the shared usability rule. It does not replace the selected
-Range's metadata or invent a fallback geometry. The invocation scope stores
-the input companion by value and `get()` attaches it to the selected Range;
-`geometry()` copies the record, `preciseNativeXY()` and
-`nativeXYDisplacement()` read the attached basis without narrowing, and `dx()`
-and `dy()` use column/row vector lengths when the companion is present,
-preserving their existing diagonal behavior otherwise. Copy, clone and frame
-snapshot preserve the record with the component samples and masks. A derived
-Float32 point cloud retains the existing millimeter output for known units,
-but an Unspecified companion produces native bare coordinates and an
-Unspecified unit. Every Range output path (`show(Frame)`, `show(Range)` and
-their named/window forms) supplies a companion with the exact output Range
-view resource ID when the Range has geometry. If the published Range needs a
-companion (mode 3 or unit 3) and only the legacy output callback is installed,
-the wrapper fails that publication rather than relabeling or dropping the
-geometry.
-
-The neutral C++ `RuntimeRange` owned payload retains an optional
-`RuntimeRangeGeometryViewV1` by value. `RuntimeLengthUnit::Unspecified` (3)
-is available in that owned model; the fixed C views and legacy callback route
-retain the 0..2 domain above. A present geometry value belongs to
-`RuntimeRange::resourceId` and matches the native mode, unit, X/Y scales and
-offsets already stored on that resource. The existing Z calibration and array
-owners are not replaced. Output validation accepts mode/unit code 3 only with
-a matching usable companion, and retains the companion with
-`retainRuntimeRangeGeometry` so `RuntimeRange::geometry` reaches the owned
-consumer. `RuntimeFrame` and its `RuntimeOutput` value preserve the optional
-record when copied or moved, without creating X/Y arrays. Both output view
-sink paths receive the same validated companion through an optional borrowed
-`RuntimeFrameMetadataOutputViewV1` pointer after the frame view; it is null
-when the frame has none, and a sink must read `metadata->rangeGeometry` when
-`view.range` uses mode 3 or unit 3 and return false for metadata it cannot
-represent.
-
-`builder/script/range_geometry_data.hpp` supplies ordinary C++ value assembly
-for the selected Range: `retainRuntimeRangeGeometry` copies the matching
-borrowed companion's calibration into the existing owned value, while
-`viewRuntimeRangeGeometry` forms a temporary companion whose identity is
-borrowed from that same owned Range. Both preserve the existing native tuple,
-Z calibration, samples and masks; the temporary view does not outlive its
-owned identity. Legacy values without geometry remain unchanged. These
-helpers use the shared usability rule and do not change the fixed C ABI.
-
-Raster coverage data contract (version 1): the separate public header
-`builder/script/raster_coverage.hpp` declares an optional companion for
-existing selected image resources, without changing their fixed C views.
-Each report identifies both the exact selected image and the existing
-authoritative source or independently derived resource by their UTF-8 ID
-bytes (lengths exclude a terminator). An optional ordered source part index
-distinguishes an actual part zero from an absent part association.
-No report means no coverage assertion. An explicit Complete report and
-an explicit empty ReportedRegions description (all Unknown) are distinct.
-Complete requires an empty region list (borrowed regionCount zero and an
-empty owned regions vector); a Complete report containing region entries
-is invalid. A region list contains at most 256 nonempty, disjoint rectangles
-within the selected image. Cells outside all reported regions are Unknown.
-Each region uses logical pixel coordinates and the explicit Unknown,
-Measured or Unavailable state; Measured does not assert numerical validity.
-The selected image's existing grid, sample storage and calibration remain
-authoritative. The host supplies the source engine's typed facts; BE
-does not decode a separate coverage record or infer coverage from samples.
-
-The fixed-layout borrowed region, resource report and input table views
-are respectively 40, 48 and 16 bytes on the supported 64-bit ABI. They
-borrow existing IDs and report values only; no extra sample array or
-output event. An owning C++ `RuntimeRasterCoverageValue` retains the
-IDs, optional part and report values by copy. Borrowed views must not
-outlive their owner. `RuntimeInput::rasterCoverage` supplies the input reports.
-The wrapper exposes each report through `Frame::rasterCoverage(index)`.
-Keep the frame alive and its image collection unchanged while using the returned pointer. A missing report
-returns null. A report with `complete == false` and no regions explicitly
-describes an all-Unknown grid.
-
-Use `Frame::setRasterCoverage(index, report)` to declare coverage for an
-existing output image. The output image itself is authoritative and has
-no source part association. Showing an input frame does not implicitly
-declare output coverage. Assigning another image through `frame.image(index)`
-invalidates the previous report for that slot even if the dimensions match.
-Reading the image or editing its pixels in place keeps the report. Declare
-coverage again after replacing an image. The Runtime validates report identities and
-geometry before delivery. An owned `RuntimeFrame::rasterCoverage` snapshot
-retains the reports after the callback returns.
-
-The separate `builder/script/frame_metadata.hpp` composes the existing
-three metadata authorities for ordinary selected input frame data: original
-source table, selected Range geometry, and selected image coverage reports.
-Each pointer is independently optional; the existing owned geometry and
-coverage values keep their identities and ownership. It defines the
-implemented optional exports `process_frame_with_metadata_v1` and
-`set_script_frame_metadata_output_callback_v1`: the input view carries
-originals, selected Range geometry and image coverage. The output view
-carries selected Range geometry and explicitly declared output image
-coverage. Original sources remain input-only. These
-additive borrowed data shapes are 24 and 16 bytes respectively on the
-supported 64-bit ABI, without widening any previously declared fixed view.
-`FrameViewSink` receives the optional `RuntimeFrameMetadataOutputViewV1*`
-after the frame view on both synchronous and asynchronous paths, after the
-same validation as the owned copy; the pointer is null when the frame has no
-metadata and borrowed until the sink returns.
-
-Optional original-source input (version 1): a separate
-`process_frame_with_sources_v1` export accepts the unchanged legacy input
-plus `RuntimeOriginalInputViewV1`. Runtime uses the metadata export when
-present, otherwise `process_frame_with_sources_v1` when present, otherwise the
-existing `process_frame` export with the original argument list. The existing
-`RuntimeInput`, `RuntimeFrameView` and the 80-byte `RuntimeImageResourceView`
-retain their layout; `RuntimeInput` adds an optional selected Range geometry
-field alongside the selected Range view. A host supplies ordered
-read-only part byte spans and an opaque source-engine layout record; BE
-neither defines nor translates source format identities. Each source also carries
-its actual source-engine capture attributes as a borrowed named scalar list
-(real, signed integer, boolean or text; unit and exact qualified name preserved).
-`OriginalComponent::attributeCount()` / `attribute(index/name)` expose the
-list; typed accessors return an empty optional when missing or of another type,
-not a fabricated zero or false. Qualified names are host-provided, with no
-inferred part or selector association. `getOriginalComponents()`
-provides invocation-scoped views, empty outside the invocation or on an
-older runtime. This is input-only: typed `show()` and output callbacks
-retain their existing contract. The final integrated product 1.0 contract
-includes this optional input extension in its pinned BuilderEngine source
-snapshot. It is identified by the exact source commit and full build
-identity; the existing standalone `v1.0.0` tag is immutable and does not
-contain this export. This source integration does not establish a new
-standalone release or alter the released-build compatibility policy:
-a subsequent standalone tagged release containing the new optional export
-requires an approved additive minor version.
-
-  `initialize()` runs `@init` once with the defaults written in the
-  script, unaffected by slider values; a failure status or exception logs
-  through the log callback, returns false, and `isLoaded()` stays
-  false until a later successful load/initialize.
-- `process` is one output transaction: borrowed input views
-  (`RuntimeInput`: image, range, optional selected-Range geometry, point
-  cloud, up to 1024 image resources) must stay valid for the call. It
-  returns true only when the invocation completed and emitted at least one
-  valid output. A native failure status reports `failed=true` with
-  `ProcessFailureCode::RuntimeFailed`; a rejected synchronous output
-  (malformed payload, invalid destination, refused view sink, refused
-  sample storage, or exception in the synchronous owned-frame consumer)
-  reports `OutputRefused`; an invalid input view or Range geometry fails
-  before the native call with `failed=true`, code `None`, and a logged
-  reason. Synchronous outputs already delivered through the callbacks belong
-  to the failed invocation and must be discarded by the consumer: a failed
-  invocation publishes nothing. After an output is refused, later
-  synchronous outputs in that invocation are not delivered to either
-  callback path; any associated leases are still returned.
-- Outputs are validated against the destination rules (UTF-16-unit
-  name bound 128, 65536-byte wire bound, trimmed names, reserved
-  `Original` tab name) and one set of shape rules, shared by the view
-  sink and the owned copy and checked before anything is copied; one
-  malformed component rejects the whole frame, and
-  inside a synchronous invocation every other output with it. Range output
-  validation accepts mode/unit code 3 only with a matching usable companion;
-  a legacy-domain Range keeps its optional companion through the metadata
-  callback, and a rejected output invalidates the invocation as before.
-- `release()` runs `@release` once without unloading; repeat calls
-  are no-ops. The destructor releases the lifecycle, detaches the
-  library callbacks and unloads the library.
+(the CMake `project(BuilderEngine VERSION ...)`, released as the matching
+`vX.Y.Z` git tag) and the build identity is that version plus the
+configure-time source commit (`1.0.0+g<12-hex>`, `-dirty` for a dirty tree) or
+the plain version outside a git checkout. Before 1.0.0 a runtime accepts only
+a library whose build identity matches its own exactly. From 1.0.0 onward,
+within one major the generated-wrapper / Runtime interface may change only
+additively: exported symbols, the host function table contract and process
+status semantics. A new minor may add optional behavior that older libraries
+lack and the Runtime must tolerate its absence; patch releases change
+neither side. Any breaking change bumps the major, and such a library is then
+rejected by older-major runtimes. This contract governs loading an
+already-built library only: `configurationId` always salts with the full
+build identity, so the generator rebuilds after any BuilderEngine change.
 
 Threading and callbacks: one execution mutex serializes `loadLibrary`,
-`initialize`, `release` and `process` per Runtime, and the parameter
-values are snapshotted at the start of each `process` call, so
-`setParameter`/`getParameter` (bounds- and index-checked, invalid
-indices read 0 and writes are ignored) are safe to call from any
-thread, including from inside an output callback during `process`.
-Synchronous outputs arrive on the `process` caller's thread through
-`frameOutput` (owned frames) or, when `frameViewOutput` is set, through the
-view sink as borrowed `RuntimeFrameView`s plus an optional borrowed
-`RuntimeFrameMetadataOutputViewV1*` that stay valid only until the sink
-returns — the sink performs the single copy (or references recognized storage);
-a refused sink rejects the output. Outputs emitted outside a `process` call on
-the same Runtime (from `@init` or script threads) are independent, even if
-another Runtime is processing on the calling thread. They go to the output
-view sink when one is set (again a single copy, no owned intermediate, with the
-same optional metadata pointer), otherwise as owned `RuntimeOutput`s to the
-output consumer. Log callbacks receive UTF-8
-text and may arrive from script threads; hosts marshal to their UI
-thread. The generated script's `cout`/`cerr` keep one buffer per thread
-behind a recursive mutex (never `thread_local`, so hot reload still
-unloads the library): `endl`, `std::flush` and the stream's `flush()` method drain only the calling
-thread's buffer,
-so one line from one thread is one message, and the end-of-invocation
-flush drains every thread's buffer as its own message — text a joined
-worker wrote without `endl` is delivered there, other threads' entries
-are dropped, and the calling thread's entry (with its format flags,
-such as `std::hex`) persists. The callback pair behind the log streams,
-`checkpoint` and exception reporting is read and written together under
-a mutex, and the host callback runs after the text is taken out under
-the lock. Optional factories change storage, never semantics: the image
-snapshot factory copies callback images (releasing any image lease
-immediately), the sample storage factory supplies one-copy shared
-blocks for range/point-cloud arrays and a refused block rejects that
-output with no fallback. Without a snapshot factory an image lease
-keeps the generated library mapped until the consumer drops the last
-reference to the image storage.
+`initialize`, `release` and `process` per Runtime, and parameter values are
+snapshotted at the start of each `process` call, so `setParameter`/`getParameter`
+(bounds- and index-checked, invalid indices read 0 and writes are ignored)
+are safe from any thread. Log callbacks receive UTF-8 text and may arrive from
+script threads; hosts marshal to their UI thread, and a throwing host log
+callback is contained. The generated script's `cout`/`cerr` keep one buffer
+per thread behind a recursive mutex (never `thread_local`, so hot reload
+still unloads the library): `endl`, `std::flush` and the stream's `flush()`
+method drain only the calling thread's buffer, so one line from one thread is
+one message, and the end-of-invocation flush drains every thread's buffer as
+its own message — text a joined worker wrote without `endl` is delivered
+there, other threads' entries are dropped, and the calling thread's entry
+(with its format flags, such as `std::hex`) persists. `checkpoint` and
+exception reporting use the same callback pair, read and written together
+under a mutex, with the host callback running after the text is taken out
+under the lock.
 
 The private loader (`src/engine/runtime/library_loader.cpp`, a port of
 Playground `DynamicLibraryLoader` without Qt) reserves each canonical
-library path and native mapping exclusively process-wide (including path aliases
-that the OS resolves to the same mapping). A duplicate load fails with an
-"already active" error, and a failed load releases its own reservation. Native
-open and close are serialized with occupancy updates so a recycled handle cannot
-collide with a previous mapping's reservation. The loader
-prepends existing dependency directories to `PATH` under a lock on
+library path and native mapping exclusively process-wide (including path
+aliases that the OS resolves to the same mapping). A duplicate load fails
+with an "already active" error, and a failed load releases its own
+reservation. Native open and close are serialized with occupancy updates so
+a recycled handle cannot collide with a previous mapping's reservation. The
+loader prepends existing dependency directories to `PATH` under a lock on
 every platform, and on Windows registers them persistently with
-`AddDllDirectory` (with `SetDefaultDllDirectories` configured once).
-The `PATH` change is process-wide and stays after the library is unloaded.
+`AddDllDirectory` (with `SetDefaultDllDirectories` configured once). The
+`PATH` change is process-wide and stays after the library is unloaded.
 Library loading does not need it: Windows resolves dependencies through the
 registered directories, and `dlopen` does not read `PATH`. It is there for
 script libraries that start helper programs or call `SearchPath`. A host that
-must keep its own environment runs scripts in a separate process.
-Mapping is `dlopen`/`dlsym`/`dlclose` (`RTLD_LAZY|RTLD_LOCAL`) on
-POSIX and plain `LoadLibraryW` (the process search order, as QLibrary)
-plus `GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path
-conversion in both directions (never the ANSI code page). See `docs/provenance.md` for the recorded
-deviations (error texts are the OS loader's, not QLibrary's).
+must keep its own environment runs scripts in a separate process. Mapping is
+`dlopen`/`dlsym`/`dlclose` (`RTLD_LAZY|RTLD_LOCAL`) on POSIX and plain
+`LoadLibraryW` (the process search order, as QLibrary) plus
+`GetProcAddress`/`FreeLibrary` on Windows, with UTF-8 to wide path conversion
+in both directions (never the ANSI code page). See `docs/provenance.md` for
+the recorded deviations (error texts are the OS loader's, not QLibrary's).
 
-`BuilderEngineRuntimeTests` builds real generated libraries through `buildScript`
-and hand-written fixtures through the same toolchain path, then
-exercises the cases above plus a direct `isCompatible` table (the
->= 1 branches are unreachable through a real load while the runtime
-itself is 0.x); toolchain-dependent cases skip with a printed reason,
+`BuilderEngineRuntimeTests` builds real generated libraries through
+`buildScript` and hand-written fixtures through the same toolchain path, then
+exercises the cases above plus a direct `isCompatible` table (the >= 1
+branches are unreachable through a real load while the runtime itself is
+0.x), host input bytes and function-table attach/publish/fail, hidden
+visibility of inline statics, interface mismatch keeping the previous
+library, lifecycle/log/parameters/cancellation-free processing, and
+Concurrent load/unload; toolchain-dependent cases skip with a printed reason,
 pure value/validation cases always run.
 
 ## BuilderEditor
@@ -701,6 +515,14 @@ presentation of the Engine. It holds no text, undo or language authority of
 its own. The default build is HEADLESS: it resolves neither Qt Quick nor the
 PlaygroundUI SDK. `-DBUILDER_ENGINE_BUILD_EDITOR=ON` adds the editor, and
 its tests also need the PlaygroundUI SDK on `CMAKE_PREFIX_PATH`.
+
+The host installs its `builder::script::HostProfile` with
+`ScriptEditorModel::setHostProfile` before the first document is created
+(the first untitled document is created lazily on first access). The model
+uses the profile's template names for new documents and forwards the profile
+to `CodeDocumentBridge`, which uses the profile's dialect,
+hidden-name prefixes, completion catalog and help text for its completion,
+tokenization and hover presentation.
 
 The code surface is a QML `TextEdit` that projects one native
 `engine::Document` (the Spike A design accepted on #1053):
@@ -757,7 +579,7 @@ static `Playground.UI` plugin and theme authority.
 | `BuilderEngineLanguagePresentationTests` | Real-clangd diagnostics (UTF-16 ranges after Korean/emoji, wave underline, error line and gutter color), semantic tokens, stale-revision dropping, invalidation clearing, hover/completion request signals, visible-only decorations, live palette recolor, severity underline colors over unchanged syntax colors, member-access and directive keys, clangd-crash restart recovery (resync without an edit, old-service results dropped, attempt limit, no retry when clangd is missing, destruction during a pending restart), and off-GUI-thread teardown with in-flight requests |
 | `BuilderEngineAssistPresentationTests` | Completion popup (catalog/language filtering, navigation, Tab common-prefix growth then commit, Enter commit with caret inside `()` and a signature request, `'@'` marker commit as one undo, directive commit plus Tab expansion inside `()`, fuzzy typed-prefix deletion, stale/unfocused results not shown, hidden with Enter back in the editor once nothing matches, mouse click commit, Backtab hide-then-outdent, shared surface/radius/font parity with tight tooltip height, popup clamping inside a short editor, and symbol priority over a long eliding template annotation), signature overlay (label matching, bold active parameter, comma boundary, `)` hides), hover tooltips (error and warning diagnostics, built-in `'@'`/call help, clangd hover, 2 s keyboard lockout), completion palette roles, and teardown with an open popup/pending request. Real clangd where the client is involved; a missing clangd fails |
 | `BuilderEngineBridgeAttachedTests` | Host-owned documents in the bridge: slot APIs ignored while attached, `coreEdited` exactly once per change (typing, commands, undo/redo, completion commit, pending expansion, directive move, external edit) and never for projection-only work, `currentDocumentChanged` on attach/detach/switch, per-document selection and diagnostics, build diagnostics merged with language diagnostics and cleared by a text change or a stale revision, `revealLine` clamping, host-edit sync only on revision change, and the language client following attach switches |
-| `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, and parameter clamping. Build slots skip without a detected compiler |
+| `BuilderEngineScriptEditorModelTests` | The script editor model over the bridge: initial untitled document, new/select/remove (final document refused), typing and undo reaching the workspace, per-document selection restore, host `replaceText` re-projection, removal attaching the neighbor before destroying the old document, save status, `documentsChanged` only on list changes, open/save with temp files, `saveAsRequested` for untitled documents, the bounded console (one insertion per build result, no reset), click-to-source reveal, parameter clamping, and host-profile templates plus bridge completion/help/dialect presentation. Build slots skip without a detected compiler |
 | `BuilderEngineBuildClientTests` | Real-toolchain builds through `BuildClient` and the model: success marks the document built and fills parameters, failure yields line-numbered console lines and compiler diagnostics on the bridge with `canBuild` restored, an edit during the build makes the result stale (no build-state change, no diagnostics), saving unchanged source while building still applies the result, cancel reports `Cancelled`, mid-build destruction returns promptly and delivers nothing afterwards, and `start` is refused while building or without an environment |
 | `BuilderEngineScriptEditorViewTests` | The `ScriptEditorView` composition loaded offscreen: model/bridge binding and typing reaching the workspace, toolbar states (build enablement, load-toggle glyph/tooltip, limits and load requests), the document combo (`*` marker, activation switching, delete enablement), page tabs in the integrated header row with the right-aligned execution toolbar (no overlap at the 380 DIP minimum width, half-pill flush on the full-width header rule), the surface frame radius token with the outer `SPACE_CONTENT` inset and the flush inner border clearing the rounded corners (rendered corner pixels on both pages and with the console open, also at double scale in the Hidpi entry), the status bar (caret Ln/Col, save status, clangd state through the bridge's `languageState`), save/open `errorOccurred` reporting, the console as a separate rounded card below the editor frame under the outer splitter (collapsed zero-gap full-height editor card, first-build reveal at about 132 px, transparent header inheriting the card surface with title/Clear/Close, theme-role row colors in the caption mono face with wrapped long lines, page-switch preservation, Clear and Close behavior, double-click reveal returning to Code Editor and focusing the editor), the parameters grid (bool CheckBox toggle intent, numeric field and slider synchronization, clamping, decimal steps) over a real build, live theme changes for the view frame and the parameter slider, and the fixed scrollbar gutters (the code editor's constant `rightPadding` and the console rows' constant text width before and after overflow, both vertical scrollbars hidden when their content fits and shown when it overflows, and the editor frame's and console card's outer corners staying on the sentinel backdrop with both scrollbars visible and scrolled to the bottom, also at double scale in the Hidpi entry). Build slots skip without a detected compiler |
 | `BuilderEngineScriptEditorViewTestsHidpi` | The same binary's frame-corner slots under `QT_SCALE_FACTOR=2` (set before `QApplication` through the ctest ENVIRONMENT): the editor frame's and console card's outer corner pixels stay on the sentinel backdrop at the doubled pixel size, including with both fixed-gutter scrollbars visible and scrolled to the bottom |

@@ -4,9 +4,8 @@ int shared = 10; // @interactive
 @init
     int initLocal = shared;
 @endinit
-auto img = get().image();
 ++shared;
-show(img);
+(void)initLocal;
 @release
     // cleanup comment
 @endrelease

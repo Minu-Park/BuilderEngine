@@ -1,2 +1,2 @@
-auto img = get().image();
+int value = 1;
 @endinit

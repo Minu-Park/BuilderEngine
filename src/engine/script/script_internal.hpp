@@ -120,6 +120,38 @@ inline std::vector<std::string> splitKeepEmpty(std::string_view text, char sep) 
     return parts;
 }
 
+// Strict UTF-8 validity: rejects overlong forms, surrogates, NUL and values
+// above U+10FFFF. Text files and script documents must be valid before use.
+inline bool isValidUtf8(std::string_view text) noexcept {
+    std::size_t pos = 0;
+    while (pos < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[pos]);
+        if (lead < 0x80U) {
+            if (lead == 0U) return false;
+            ++pos;
+            continue;
+        }
+        std::size_t length = 0;
+        std::uint32_t cp = 0;
+        if ((lead & 0xE0U) == 0xC0U) { length = 2; cp = lead & 0x1FU; if (cp < 2U) return false; }
+        else if ((lead & 0xF0U) == 0xE0U) { length = 3; cp = lead & 0x0FU; }
+        else if ((lead & 0xF8U) == 0xF0U) { length = 4; cp = lead & 0x07U; if (cp > 4U) return false; }
+        else return false;
+        if (pos + length > text.size()) return false;
+        for (std::size_t i = 1; i < length; ++i) {
+            const auto next = static_cast<unsigned char>(text[pos + i]);
+            if ((next & 0xC0U) != 0x80U) return false;
+            cp = (cp << 6U) | (next & 0x3FU);
+        }
+        if (length == 3 && cp < 0x800U) return false;
+        if (length == 4 && (cp < 0x10000U || cp > 0x10FFFFU)) return false;
+        if (cp >= 0xD800U && cp <= 0xDFFFU) return false;
+        if (cp == 0U) return false;
+        pos += length;
+    }
+    return true;
+}
+
 inline int countNewlines(std::string_view text) noexcept {
     int count = 0;
     for (const char c : text) {

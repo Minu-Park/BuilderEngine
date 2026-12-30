@@ -12,12 +12,12 @@ inline QString generateDocument(int lines) {
     int i = 0;
     while (out.size() < lines) {
         const QString n = QString::number(i);
-        out << QStringLiteral("// Stage %1: process the frame region and accumulate statistics").arg(n);
-        out << QStringLiteral("for (int y%1 = 0; y%1 < frame.height(); ++y%1) {").arg(n);
-        out << QStringLiteral("    const float* row%1 = frame.row<float>(y%1);").arg(n);
+        out << QStringLiteral("// Stage %1: process the input region and accumulate statistics").arg(n);
+        out << QStringLiteral("for (int y%1 = 0; y%1 < input.height(); ++y%1) {").arg(n);
+        out << QStringLiteral("    const float* row%1 = input.row<float>(y%1);").arg(n);
         out << QStringLiteral("    if (row%1[0] > 0.5f) {").arg(n);
         out << QStringLiteral("        double value%1 = std::clamp(static_cast<double>(row%1[1]) * 1.25 + counter, 0.0, 255.0); "
-                              "show(\"stage %1\", value%1); /* long line that wraps in a narrow editor viewport */").arg(n);
+                              "emit(\"stage %1\", value%1); /* long line that wraps in a narrow editor viewport */").arg(n);
         out << QStringLiteral("        counter += %1;").arg(i % 7);
         out << QStringLiteral("    }");
         out << QStringLiteral("}");

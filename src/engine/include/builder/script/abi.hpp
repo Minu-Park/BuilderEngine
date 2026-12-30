@@ -10,10 +10,11 @@
 
 namespace builder::script {
 
-// Exported per-frame entry point name in generated libraries.
-inline constexpr const char* kProcessSymbolName = "process_frame";
-// Optional separate ABI entry point; absence means the existing typed input contract only.
-inline constexpr const char* kProcessWithSourcesSymbolName = "process_frame_with_sources_v1";
+// Exported per-invocation entry point name in generated libraries.
+inline constexpr const char* kProcessSymbolName = "process_script";
+
+// Exported host interface identity (`const char* ()`).
+inline constexpr const char* kInterfaceSymbolName = "builder_script_interface";
 
 // Exported semantic-version entry point (`const char* ()`, "MAJOR.MINOR.PATCH").
 inline constexpr const char* kVersionSymbolName = "builder_engine_version";
@@ -22,9 +23,10 @@ inline constexpr const char* kVersionSymbolName = "builder_engine_version";
 // e.g. "0.1.0+g<12-hex>" or the plain version outside a git checkout.
 inline constexpr const char* kBuildIdentitySymbolName = "builder_engine_build_identity";
 
-// Optional export (`std::int32_t ()`). A library that has it writes
-// `RuntimeImageResourceView::significantBits` of its output images. The runtime
-// reads the field of any other library as 0.
-inline constexpr const char* kImageSignificantBitsSymbolName = "script_images_carry_significant_bits";
+// Exported callback setup entry points.
+inline constexpr const char* kLogCallbackSymbolName = "set_script_log_callback";
+inline constexpr const char* kHostSymbolName = "set_script_host";
+inline constexpr const char* kInitializeSymbolName = "initialize_script";
+inline constexpr const char* kReleaseSymbolName = "release_script";
 
 } // namespace builder::script

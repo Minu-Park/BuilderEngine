@@ -36,7 +36,6 @@ EXPECTED_TESTS = {
     "BuilderEngineScriptTests",
     "BuilderEngineToolchainTests",
     "BuilderEngineLanguageTests",
-    "BuilderEngineRangeGeometryTests",
     "BuilderEngineRuntimeTests",
     "BuilderEngineScriptLanguageTests",
     "BuilderEngineProcessTests",

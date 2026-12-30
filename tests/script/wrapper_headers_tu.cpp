@@ -6,21 +6,8 @@
 #include <coroutine>
 
 #include "script/wrapper/log_callback.hpp"
-namespace DynamicFilterAbi {
-#include "builder/script/runtime_views.inc"
-#include "builder/script/range_geometry.inc"
-#include "builder/script/range_geometry_abi.inc"
-#include "builder/script/raster_coverage_abi.inc"
-#include "builder/script/frame_metadata.inc"
-}
-#include "script/wrapper/frame_views.hpp"
 #include "script/wrapper/checkpoint.hpp"
 #include "script/wrapper/log_stream.hpp"
-#include "script/wrapper/borrow.hpp"
-#include "script/wrapper/image.hpp"
-#include "script/wrapper/geometry.hpp"
-#include "script/wrapper/raster_coverage.hpp"
-#include "script/wrapper/frame.hpp"
 #include "script/wrapper/lifecycle_task.hpp"
 
 DynamicFilterScriptTask runDynamicFilterScript() { co_return; }

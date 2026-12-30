@@ -1,5 +1,3 @@
 // Minimal script
-auto img = get().image();
-if (img.isValid()) {
-    show(img);
-}
+int value = 1;
+(void)value;

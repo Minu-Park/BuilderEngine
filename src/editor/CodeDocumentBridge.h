@@ -4,6 +4,7 @@
 #include "builder/contracts/diagnostic.hpp"
 #include "builder/engine/completion.hpp"
 #include "builder/engine/document.hpp"
+#include "builder/script/host_profile.hpp"
 #include "builder/script/language.hpp"
 
 #include <QObject>
@@ -109,6 +110,11 @@ public:
 
     CodePalette* palette() const { return palette_.data(); }
     void setPalette(CodePalette* palette);
+
+    // Host profile used by the completion catalog, built-in help and dialect.
+    // Call before presenting documents or after to update the presentation.
+    void setHostProfile(builder::script::HostProfile profile);
+    const builder::script::HostProfile& hostProfile() const { return hostProfile_; }
 
     // Language-service attachment (host-owned C++ API; null detaches). The
     // bridge notifies the client after each edit; the QML view keeps working
@@ -341,6 +347,7 @@ private:
     bool ownsPalette_ = false;
     QPointer<LanguageClient> languageClient_;
     CodeHighlighter* highlighter_ = nullptr;
+    builder::script::HostProfile hostProfile_;
     std::shared_ptr<const builder::engine::EditingDialect> dialect_;
     builder::engine::Workspace workspace_;
     std::vector<Slot> slots_;

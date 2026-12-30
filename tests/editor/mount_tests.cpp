@@ -153,8 +153,8 @@ const char* kHeavySource =
     "auto packedHeavy = std::make_tuple(std::make_index_sequence<8000>{});\n"
     "auto firstHeavy = std::get<0>(packedHeavy);\n"
     "(void)firstHeavy;\n"
-    "auto img = get().image();\n"
-    "if (img.isValid()) {\n    show(img);\n}\n";
+    "int value = 1;\n"
+    "(void)value;\n";
 
 struct BuildWatcher {
     bool done = false;

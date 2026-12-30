@@ -2,37 +2,29 @@ extension=pgscript
 dottedExtension=.pgscript
 fileFilter=Playground Script (*.pgscript)
 defaultTemplate<<<
-// Native Image Script Template
-// Input: get().image()
-// Output: show(Image)
+// Script Template
 
 @init
-    // Optional one-time setup after the script DLL is loaded.
+    // Optional one-time setup after the script library is loaded.
 @endinit
 
-auto img = get().image();
-
-show(img);
+// Per-invocation code runs here.
 
 @release
-    // Optional cleanup before the script DLL is unloaded.
+    // Optional cleanup before the script library is unloaded.
 @endrelease
 >>>
 newScriptTemplate<<<
-// Native Image Script
-// Input: get().image()
-// Output: show(Image)
+// Script
 
 @init
-    // Optional one-time setup after the script DLL is loaded.
+    // Optional one-time setup after the script library is loaded.
 @endinit
 
-auto img = get().image();
-
-show(img);
+// Per-invocation code runs here.
 
 @release
-    // Optional cleanup before the script DLL is unloaded.
+    // Optional cleanup before the script library is unloaded.
 @endrelease
 >>>
 ensureDefaultExtension		

@@ -340,7 +340,7 @@ private slots:
             + QStringLiteral("int broken = undefined_name;\n")
             + QStringLiteral("int good = 1;\n")
             + QStringLiteral("double doubled = std::clamp(good, 0, 2);\n")
-            + QStringLiteral("show(good);\n");
+            + QStringLiteral("std::clamp(good, 0, 2);\n");
         bridge->loadText(source);
         QCoreApplication::processEvents();
 
@@ -418,9 +418,9 @@ private slots:
         QVERIFY(!wrongThread.load());
         QVERIFY(hover.value(QStringLiteral("text")).toString().contains(QStringLiteral("broken")));
 
-        const size_t showParenByte = sourceUtf8.find("show(") + 5;
+        const size_t clampParenByte = sourceUtf8.find("clamp(") + 6;
         QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
-        client->requestCompletion(showParenByte, "", true);
+        client->requestCompletion(clampParenByte, "", true);
         QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, 20000);
         const QVariantMap completion = completionSpy.first().first().toMap();
         QCOMPARE(completion.value(QStringLiteral("status")).toInt(), 0);
@@ -437,11 +437,11 @@ private slots:
         QVERIFY(listsGood);
 
         QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
-        client->requestSignatureHelp(showParenByte);
+        client->requestSignatureHelp(clampParenByte);
         QTRY_VERIFY_WITH_TIMEOUT(signatureSpy.count() >= 1, 20000);
         const QVariantMap signature = signatureSpy.first().first().toMap();
         QCOMPARE(signature.value(QStringLiteral("status")).toInt(), 0);
-        QVERIFY(signature.value(QStringLiteral("label")).toString().contains(QStringLiteral("show")));
+        QVERIFY(signature.value(QStringLiteral("label")).toString().contains(QStringLiteral("clamp")));
 
         // Destroying the view destroys the client; the service is destroyed
         // on its worker thread (checked structurally in the teardown slot).
@@ -567,7 +567,7 @@ private slots:
         QTemporaryDir scratch;
         QVERIFY(scratch.isValid());
         CodeDocumentBridge bridge;
-        const std::string source = "int broken = 1;\nshow(broken);\n";
+        const std::string source = "int broken = 1;\nint other = broken + 1;\n";
         bridge.loadText(QString::fromStdString(source));
         auto* client = new LanguageClient(&bridge, makeOptions(scratch.path()), &bridge);
         QSignalSpy hoverSpy(client, SIGNAL(hoverReady(QVariantMap)));
@@ -600,7 +600,7 @@ private slots:
             + QStringLiteral("int broken = undefined_name;\n")
             + QStringLiteral("int good = 1;\n")
             + QStringLiteral("double doubled = std::clamp(good, 0, 2);\n")
-            + QStringLiteral("show(good);\n");
+            + QStringLiteral("std::clamp(good, 0, 2);\n");
         bridge->loadText(source);
         QCoreApplication::processEvents();
         const int undefinedPos = source.indexOf(QStringLiteral("undefined_name"));
@@ -623,7 +623,7 @@ private slots:
 
         // While down, a completion request completes once as Unavailable.
         QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
-        client->requestCompletion(sourceUtf8.find("show(") + 5, "", true);
+        client->requestCompletion(sourceUtf8.find("clamp(") + 6, "", true);
         QTRY_VERIFY_WITH_TIMEOUT(completionSpy.count() >= 1, 20000);
         QCOMPARE(completionSpy.first().first().toMap().value(QStringLiteral("status")).toInt(), 4);
 
@@ -860,7 +860,7 @@ private slots:
         QTemporaryDir scratch;
         QVERIFY(scratch.isValid());
         auto* bridge = new CodeDocumentBridge();
-        bridge->loadText(QStringLiteral("int broken = undefined_name;\nshow(1);\n"));
+        bridge->loadText(QStringLiteral("int broken = undefined_name;\nint other = 1;\n"));
         auto* client = new LanguageClient(bridge, makeOptions(scratch.path()));
         bridge->setLanguageClient(client);
         const int stoppedBefore = LanguageClient::stoppedServiceCount();
