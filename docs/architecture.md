@@ -968,8 +968,10 @@ are reported through the view's `errorOccurred(title, message)` signal for the
 host to present; dialogs themselves stay with the host (`requestOpen`,
 `saveAsRequested`). Opening a file already in this editor selects the existing
 buffer, including its unsaved edits, rather than creating another independently
-savable copy. The lower-level workspace import still creates a fresh document
-when a caller explicitly requests one.
+savable copy. Saving to a path already associated with another editor buffer
+returns an error before writing or changing either buffer; a normal Save of
+the file's own buffer remains valid. The lower-level workspace import still
+creates a fresh document when a caller explicitly requests one.
 
 ### Host mounting (QQuickWidget)
 
