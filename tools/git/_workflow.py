@@ -53,7 +53,7 @@ class IndependentApprovalMissing(Refused):
 def command(*args: str, input_text: str | None = None) -> str:
     try:
         result = subprocess.run(args, cwd=ROOT, input=input_text, capture_output=True,
-                                text=True, timeout=120, check=False,
+                                text=True, errors="surrogateescape", timeout=120, check=False,
                                 env={**os.environ, 'GIT_OPTIONAL_LOCKS': '0',
                                      'GIT_NO_REPLACE_OBJECTS': '1'})
     except (OSError, subprocess.TimeoutExpired) as exc:

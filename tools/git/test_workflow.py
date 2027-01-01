@@ -224,6 +224,17 @@ class Fake:
         raise AssertionError((method, path, args, fields))
 
 
+class CommandTest(unittest.TestCase):
+    def test_output_that_is_not_utf8_keeps_its_bytes(self):
+        output = flow.command(sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'caf\\xe9')")
+        self.assertEqual(os.fsencode(output), b"caf\xe9")
+
+    def test_failure_with_a_message_that_is_not_utf8_is_refused(self):
+        with self.assertRaisesRegex(flow.Refused, "failed: caf"):
+            flow.command(sys.executable, "-c",
+                         "import sys; sys.stderr.buffer.write(b'caf\\xe9'); sys.exit(1)")
+
+
 class ToolTest(unittest.TestCase):
     def setUp(self):
         self.fake = Fake()
