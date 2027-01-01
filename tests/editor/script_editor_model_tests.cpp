@@ -476,7 +476,14 @@ private slots:
         QCOMPARE(verified.readAll(), QByteArray("newest\n"));
     }
 
+    void saveAsCannotDuplicateOpenScript_data() {
+        QTest::addColumn<bool>("removeFile");
+        QTest::newRow("existing-file") << false;
+        QTest::newRow("removed-file") << true;
+    }
+
     void saveAsCannotDuplicateOpenScript() {
+        QFETCH(bool, removeFile);
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");
         QTemporaryDir dir;
@@ -493,6 +500,10 @@ private slots:
         v.model->select(0); // Still-untitled document.
         const auto untitled = v.model->workspace().currentId();
         QVERIFY(v.model->workspace().replaceText(untitled, "new document\n").isOk());
+        if (removeFile) {
+            QVERIFY(QFile::remove(path));
+            QVERIFY(!QFile::exists(path));
+        }
         const auto rejected = v.model->saveCurrent(dir.filePath(QStringLiteral("./existing")));
         QVERIFY(!rejected.value(QStringLiteral("ok")).toBool());
         QVERIFY(!rejected.value(QStringLiteral("message")).toString().isEmpty());
@@ -500,16 +511,32 @@ private slots:
         QVERIFY(v.model->workspace().currentId() == untitled);
         QCOMPARE(v.model->saveStatus(), QStringLiteral("Modified"));
         QVERIFY(v.model->workspace().describe(untitled).value().filePath.empty());
+        QCOMPARE(v.bridge->coreText(), QStringLiteral("new document\n"));
+        QCOMPARE(QString::fromUtf8(v.model->workspace().describe(existing).value().filePath), path);
         QFile unchanged(path);
-        QVERIFY(unchanged.open(QIODevice::ReadOnly));
-        QCOMPARE(unchanged.readAll(), QByteArray("original\n"));
-        unchanged.close();
-        QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        if (removeFile) {
+            QVERIFY(!QFile::exists(path));
+            // A different missing filename is still a valid Save As target.
+            const QString unused = dir.filePath(QStringLiteral("unused.pgscript"));
+            QVERIFY(v.model->saveCurrent(unused).value(QStringLiteral("ok")).toBool());
+            QVERIFY(QFile::exists(unused));
+            QVERIFY(!QFile::exists(path));
+            v.model->select(1);
+        } else {
+            QVERIFY(unchanged.open(QIODevice::ReadOnly));
+            QCOMPARE(unchanged.readAll(), QByteArray("original\n"));
+            unchanged.close();
+            QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        }
         QVERIFY(v.model->workspace().currentId() == existing);
         QCOMPARE(v.bridge->coreText(), QStringLiteral("unsaved existing\n"));
         QVERIFY(v.model->saveCurrent().value(QStringLiteral("ok")).toBool());
         QVERIFY(unchanged.open(QIODevice::ReadOnly));
         QCOMPARE(unchanged.readAll(), QByteArray("unsaved existing\n"));
+        unchanged.close();
+        QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        QVERIFY(v.model->workspace().currentId() == existing);
+        QCOMPARE(v.model->documents().size(), 2);
     }
 
     void saveAsRequestedForUntitled() {
