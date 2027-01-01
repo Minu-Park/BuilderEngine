@@ -476,6 +476,42 @@ private slots:
         QCOMPARE(verified.readAll(), QByteArray("newest\n"));
     }
 
+    void saveAsCannotDuplicateOpenScript() {
+        ModelView v;
+        QVERIFY2(v.load(), "Builder.Editor view failed to load");
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("existing.pgscript"));
+        {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("original\n"), qint64(9));
+        }
+        QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        const auto existing = v.model->workspace().currentId();
+        QVERIFY(v.model->workspace().replaceText(existing, "unsaved existing\n").isOk());
+        v.model->select(0); // Still-untitled document.
+        const auto untitled = v.model->workspace().currentId();
+        QVERIFY(v.model->workspace().replaceText(untitled, "new document\n").isOk());
+        const auto rejected = v.model->saveCurrent(dir.filePath(QStringLiteral("./existing")));
+        QVERIFY(!rejected.value(QStringLiteral("ok")).toBool());
+        QVERIFY(!rejected.value(QStringLiteral("message")).toString().isEmpty());
+        QCOMPARE(v.model->documents().size(), 2);
+        QVERIFY(v.model->workspace().currentId() == untitled);
+        QCOMPARE(v.model->saveStatus(), QStringLiteral("Modified"));
+        QVERIFY(v.model->workspace().describe(untitled).value().filePath.empty());
+        QFile unchanged(path);
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        QCOMPARE(unchanged.readAll(), QByteArray("original\n"));
+        unchanged.close();
+        QVERIFY(v.model->openFile(path).value(QStringLiteral("ok")).toBool());
+        QVERIFY(v.model->workspace().currentId() == existing);
+        QCOMPARE(v.bridge->coreText(), QStringLiteral("unsaved existing\n"));
+        QVERIFY(v.model->saveCurrent().value(QStringLiteral("ok")).toBool());
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        QCOMPARE(unchanged.readAll(), QByteArray("unsaved existing\n"));
+    }
+
     void saveAsRequestedForUntitled() {
         ModelView v;
         QVERIFY2(v.load(), "Builder.Editor view failed to load");

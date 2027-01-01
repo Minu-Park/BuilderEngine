@@ -27,6 +27,14 @@ std::optional<builder::contracts::EnvironmentId> buildConfiguration(
     return builder::script::configurationId(*environment);
 }
 
+// A removed target can still belong to an open buffer. Canonical paths match
+// aliases of existing files; otherwise compare the cleaned absolute spelling.
+QString fileIdentity(const QString& path) {
+    QFileInfo info(path);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? QDir::cleanPath(info.absoluteFilePath()) : canonical;
+}
+
 QString titleFor(const builder::script::DocumentState& state, int index) {
     if (!state.filePath.empty()) {
         return QString::fromUtf8(builder::script::document::displayBaseName(state.filePath));
@@ -306,6 +314,17 @@ QVariantMap ScriptEditorModel::saveCurrent(const QString& path) {
         target = filePath;
     } else {
         target = builder::script::document::ensureDefaultExtension(path.toStdString());
+    }
+    // The interactive editor owns one live buffer per file. Save As must not
+    // bind another buffer to that file or overwrite it behind unsaved edits.
+    const QString targetIdentity = fileIdentity(QString::fromUtf8(target));
+    for (const auto& state : workspace_.documents()) {
+        if (state.id != current && !state.filePath.empty()
+            && fileIdentity(QString::fromUtf8(state.filePath)) == targetIdentity) {
+            return {{QStringLiteral("ok"), false},
+                    {QStringLiteral("message"),
+                     QStringLiteral("This script is already open in another document.")}};
+        }
     }
     const auto savingBuild = pending_ && pending_->documentId == current
         ? std::optional{pending_->id} : std::nullopt;
