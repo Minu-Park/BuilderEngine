@@ -71,10 +71,26 @@ bool useHostObject(const fs::path& object) {
     return true;
 }
 
+bool endsWith(const std::string& text, const std::string_view suffix) {
+    return text.size() >= suffix.size()
+        && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Whether a host source compile writes files with this name: the stored
+// object, and what a cancelled, timed-out or failed compile leaves behind (the
+// object before its rename, the compiler's own temporary file, and the batch
+// file that starts cl.exe).
+bool isHostCompileFile(const std::string& name) {
+    return name.compare(0, kHostObjectPrefix.size(), kHostObjectPrefix) == 0
+        || endsWith(name, ".o") || endsWith(name, ".obj")
+        || endsWith(name, ".o.tmp") || endsWith(name, ".obj.tmp")
+        || (name.compare(0, 8, "compile_") == 0 && endsWith(name, ".cmd"));
+}
+
 // Removes the host objects of configurations that no build used for a month,
 // for example of an earlier version of the host. Touches only directories
-// with the name of a configuration that hold nothing but host objects, and
-// leaves whatever another process still holds.
+// with the name of a configuration that hold nothing but files of host source
+// compiles, and leaves whatever another process still holds.
 void removeUnusedHostObjects(const fs::path& reuseDir, const std::string& currentConfiguration) {
     const auto oldest = fs::file_time_type::clock::now() - kUnusedHostObjectAge;
     std::error_code ec;
@@ -92,10 +108,10 @@ void removeUnusedHostObjects(const fs::path& reuseDir, const std::string& curren
         std::error_code objectEc;
         for (fs::directory_iterator object(it->path(), objectEc); !objectEc && object != end; object.increment(objectEc)) {
             const std::string objectName = object->path().filename().u8string();
-            const bool isObject = object->is_regular_file(entryEc) && !entryEc
-                && objectName.compare(0, kHostObjectPrefix.size(), kHostObjectPrefix) == 0;
-            const auto used = isObject ? object->last_write_time(entryEc) : fs::file_time_type::max();
-            if (!isObject || entryEc || used >= oldest) {
+            const bool isCompileFile = object->is_regular_file(entryEc) && !entryEc
+                && isHostCompileFile(objectName);
+            const auto used = isCompileFile ? object->last_write_time(entryEc) : fs::file_time_type::max();
+            if (!isCompileFile || entryEc || used >= oldest) {
                 isUnused = false;
                 break;
             }
