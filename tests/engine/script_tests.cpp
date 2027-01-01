@@ -2371,7 +2371,7 @@ void hostSourceFailuresAndVisibility() {
         CHECK(!restoreEc);
 
         // An object that a lost computer left empty is compiled again. That build also removes what no build used for
-        // a month, and nothing that is not a host object.
+        // a month, with what interrupted compiles left there, and nothing that is not a file of a host compile.
         writeFile(object, "");
         const auto addObject = [&](const char* directory, const char* name, const bool old) {
             fs::create_directories(reuse / directory);
@@ -2383,6 +2383,12 @@ void hostSourceFailuresAndVisibility() {
         addObject("abc2", "host_1_recent.o", false);
         addObject("abc3", "host_0_old.o", true);
         addObject("abc3", "notes.txt", true);
+        addObject("abc4", "script_host_1-0a1b2c3d.o.tmp", true); // Every compile of this configuration was interrupted.
+        addObject("abc5", "host_0_old.o", true);
+        addObject("abc5", "script_host_1.obj", true);
+        addObject("abc5", "compile_script_host_1.cmd", true);
+        addObject("abc6", "host_0_old.o", true);
+        addObject("abc6", "script_host_1-0a1b2c3d.o.tmp", false); // A compile may still be running.
         addObject("documents", "host_0_old.o", true);
         contracts::BuildResult repaired;
         buildRequest(*goodEnv, root / "scratch-repaired", "in.publish(1.0);\n", reuse, &repaired);
@@ -2394,6 +2400,9 @@ void hostSourceFailuresAndVisibility() {
         CHECK(!fs::exists(reuse / "abc1"));
         CHECK(fs::exists(reuse / "abc2" / "host_0_old.o") && fs::exists(reuse / "abc2" / "host_1_recent.o"));
         CHECK(fs::exists(reuse / "abc3" / "host_0_old.o") && fs::exists(reuse / "abc3" / "notes.txt"));
+        CHECK(!fs::exists(reuse / "abc4"));
+        CHECK(!fs::exists(reuse / "abc5"));
+        CHECK(fs::exists(reuse / "abc6" / "host_0_old.o"));
         CHECK(fs::exists(reuse / "documents" / "host_0_old.o"));
 
         // A script error still keeps its script byte range.
