@@ -200,7 +200,7 @@ void diagnosticsCompletionAndVersions() {
     CHECK(waitUntil([&] { return !pidAlive(pid); }, 2000));
     CHECK(session->request("shutdown", "", [](const LspResponse&) {}) == 0);
     session.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 void serverCrashFailsPendingExactlyOnce() {
@@ -227,7 +227,7 @@ void serverCrashFailsPendingExactlyOnce() {
     CHECK(!session->isRunning());
     CHECK(session->request("x", "", [](const LspResponse&) {}) == 0);
     session->close();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 } // namespace

@@ -6,9 +6,9 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <random>
 #include <system_error>
 
@@ -445,7 +445,7 @@ WorkspaceResult<DocumentState> ScriptWorkspace::save(std::string_view id, const 
                                       "The script file could not be saved: " + reason);
     };
     errno = 0;
-    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    std::FILE* const out = detail::openForWriting(temporary);
     if (!out) {
         const int errorNumber = errno;
         return failSave(errorNumber != 0 ? std::strerror(errorNumber)
@@ -456,20 +456,18 @@ WorkspaceResult<DocumentState> ScriptWorkspace::save(std::string_view id, const 
         std::error_code permissionsEc;
         fs::permissions(temporary, targetPermissions, fs::perm_options::replace, permissionsEc);
         if (permissionsEc) {
-            out.close();
+            std::fclose(out);
             return failSave(permissionsEc.message());
         }
     }
 #endif
-    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    out.flush();
-    if (!out) {
+    errno = 0;
+    if (std::fwrite(bytes.data(), 1, bytes.size(), out) != bytes.size() || std::fflush(out) != 0) {
         const int errorNumber = errno;
-        out.close();
+        std::fclose(out);
         return failSave(errorNumber != 0 ? std::strerror(errorNumber) : "write failed");
     }
-    out.close();
-    if (!out) {
+    if (std::fclose(out) != 0) {
         return failSave("could not finish writing the temporary file");
     }
     ec.clear();
