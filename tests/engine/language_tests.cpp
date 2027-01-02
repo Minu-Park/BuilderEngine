@@ -266,7 +266,7 @@ void startFailureChecks() {
         explicitTools.languageServer = onPath;
         CHECK(findLanguageServer(explicitTools) == onPath);
     }
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 void identityChecks() {
@@ -418,7 +418,7 @@ void identityChecks() {
     }
 
     fixture.service.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 std::vector<std::string> splitLines(const std::string& text) {
@@ -581,7 +581,7 @@ void sourceMapChecks() {
     CHECK(refreshedHover.text.find("helper") != std::string::npos);
 
     fixture.service.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 void completionFilterAndCrashChecks() {
@@ -622,7 +622,7 @@ void completionFilterAndCrashChecks() {
     if (pids.empty()) {
         CHECK(false);
         fixture.service.reset();
-        fs::remove_all(root);
+        CHECK(removeTempDir(root));
         return;
     }
     const long long pid = pids.front();
@@ -656,7 +656,7 @@ void completionFilterAndCrashChecks() {
     }
 
     fixture.service.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 // Smallest fake LSP server (python3): answers `initialize`, then behaves by
@@ -704,6 +704,12 @@ const char* fakeLspScript() {
            "    caps = {'positionEncoding': 'utf-8', 'experimental': {'blob': 'x' * 4000000}}\n"
            "elif mode in ('tokens-utf16', 'wrapped-utf16'):\n"
            "    caps = {'positionEncoding': 'utf-16', 'semanticTokensProvider': {'legend': {'tokenTypes': LEGEND, 'tokenModifiers': []}}}\n"
+           "elif mode == 'silent-first-start' and not os.path.exists('started.txt'):\n"
+           "    # The first server of this directory reads but never answers.\n"
+           "    open('started.txt', 'w').close()\n"
+           "    while read_msg(sys.stdin.buffer) is not None:\n"
+           "        pass\n"
+           "    sys.exit(0)\n"
            "TOKEN_DATA = [2, 9999, 5, 0, 0, 1, 16, 5, 5, 0, 9996, 0, 3, 0, 0]\n"
            "while True:\n"
            "    msg = read_msg(sys.stdin.buffer)\n"
@@ -763,7 +769,7 @@ void startFailureNeverReadyChecks() {
     const bool fakeWritten = writeFakeLsp(script);
     CHECK(fakeWritten);
     if (!fakeWritten) {
-        fs::remove_all(root);
+        CHECK(removeTempDir(root));
         return;
     }
     writeFile(root / "fake-mode.txt", "die-after-init");
@@ -821,7 +827,54 @@ void startFailureNeverReadyChecks() {
             service.reset();
         }
     }
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
+#endif
+}
+
+// A clangd that does not answer `initialize` in time is replaced by a second
+// one, and the host sees only the Ready of that one.
+void silentFirstServerIsReplaced() {
+#if defined(_WIN32)
+    std::cout << "silentFirstServerIsReplaced: skipped on Windows (fake LSP needs a python3 script)\n";
+    return;
+#else
+    if (std::system("command -v python3 >/dev/null 2>&1") != 0) {
+        std::cout << "silentFirstServerIsReplaced: skipped (python3 not found)\n";
+        return;
+    }
+    const fs::path root = unicodeTempDir("langsilentfirst");
+    const fs::path script = root / "fake-lsp.py";
+    const bool fakeWritten = writeFakeLsp(script);
+    CHECK(fakeWritten);
+    if (!fakeWritten) {
+        CHECK(removeTempDir(root));
+        return;
+    }
+    writeFile(root / "fake-mode.txt", "silent-first-start");
+    DiagInbox inbox;
+    LanguageService::Options options;
+    options.tools.languageServer = utf8Path(script);
+    options.environment = makeEnvironment();
+    options.scratchDir = utf8Path(root);
+    options.analysisFileName = "analysis.cpp";
+    options.onStateChanged = [&inbox](LanguageServiceState state, const std::string& detail) {
+        inbox.addState(state, detail);
+    };
+    std::string error;
+    auto service = LanguageService::start(std::move(options), &error);
+    CHECK(fs::exists(root / "started.txt")); // the silent server did run
+    CHECK(service != nullptr);
+    CHECK(error.empty());
+    if (service) {
+        CHECK(service->state() == LanguageServiceState::Ready);
+        service.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(inbox.mutex);
+        CHECK(inbox.states.size() == 1);
+        if (!inbox.states.empty()) CHECK(inbox.states.front().state == LanguageServiceState::Ready);
+    }
+    CHECK(removeTempDir(root));
 #endif
 }
 
@@ -877,7 +930,7 @@ void mixedLineEndingChecks() {
         }
     }
     fixture.service.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 std::size_t lineStartOf(const std::string& text, std::size_t line) {
@@ -914,7 +967,7 @@ void fakeMappingChecks() {
     const bool fakeWritten = writeFakeLsp(script);
     CHECK(fakeWritten);
     if (!fakeWritten) {
-        fs::remove_all(root);
+        CHECK(removeTempDir(root));
         return;
     }
     const std::string source =
@@ -1050,7 +1103,7 @@ void fakeMappingChecks() {
             service.reset();
         }
     }
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 #endif
 }
 
@@ -1071,7 +1124,7 @@ void destroyWithPendingChecks() {
     CHECK(!pids.empty());
     if (pids.empty()) {
         fixture.service.reset();
-        fs::remove_all(root);
+        CHECK(removeTempDir(root));
         return;
     }
     CHECK(freezeProcess(fixture.service ? pids.front() : 0));
@@ -1091,7 +1144,7 @@ void destroyWithPendingChecks() {
         if (box->last) CHECK(box->last->status == ResultStatus::Unavailable);
     }
     CHECK(waitUntil([&] { return clangdPids().empty(); }, 5000));
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 // A host may destroy the service from one of its callbacks. The pending
@@ -1127,7 +1180,7 @@ void destroyInCallbackChecks() {
     CHECK(pending->callCount() == 2);
     CHECK(outer->callCount() == 1);
     CHECK(waitUntil([&] { return clangdPids().empty(); }, 5000));
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 } // namespace
@@ -1138,6 +1191,7 @@ int main() {
     sourceMapChecks();
     completionFilterAndCrashChecks();
     startFailureNeverReadyChecks();
+    silentFirstServerIsReplaced();
     mixedLineEndingChecks();
     fakeMappingChecks();
     destroyWithPendingChecks();

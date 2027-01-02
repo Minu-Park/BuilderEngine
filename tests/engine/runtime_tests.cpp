@@ -492,7 +492,7 @@ std::optional<std::string> buildGenerated(const char* tag, const std::string& sc
     const std::string validation = env.build.validationError();
     if (!validation.empty()) {
         std::fprintf(stderr, "skip generated %s: %s\n", tag, validation.c_str());
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return std::nullopt;
     }
     ScriptBuildRequest request;
@@ -505,14 +505,14 @@ std::optional<std::string> buildGenerated(const char* tag, const std::string& sc
     const contracts::BuildResult result = buildScript(env, request);
     if (result.status == contracts::BuildStatus::ToolchainUnavailable) {
         std::fprintf(stderr, "skip generated %s: %s\n", tag, result.logUtf8.c_str());
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return std::nullopt;
     }
     if (result.status != contracts::BuildStatus::Succeeded) {
         std::fprintf(stderr, "generated %s build failed status=%d log:\n%s\n", tag,
                      static_cast<int>(result.status), result.logUtf8.c_str());
         CHECK(result.status == contracts::BuildStatus::Succeeded);
-        fs::remove_all(dir);
+        CHECK(removeTempDir(dir));
         return std::nullopt;
     }
     CHECK(!result.artifactPathUtf8.empty());

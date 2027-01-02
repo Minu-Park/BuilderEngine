@@ -113,7 +113,7 @@ void scriptDiagnosticsAndHoverMapThroughCodegen() {
     CHECK(onUse && onUse->status == ResultStatus::Ok && onUse->text.find("gain") != std::string::npos);
 
     service.reset();
-    fs::remove_all(root);
+    CHECK(removeTempDir(root));
 }
 
 } // namespace
