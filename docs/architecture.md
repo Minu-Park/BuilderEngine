@@ -145,7 +145,8 @@ supersedes the previous (completed as `Superseded`, its LSP request
 cancelled).
 
 Threading: all methods are thread-safe and non-blocking (`start()` aside,
-which blocks on the `initialize` response). The `DocumentBuilder` runs on
+which blocks on the `initialize` response, replacing a clangd that does not
+answer within 15 s by a second one, once). The `DocumentBuilder` runs on
 the caller's thread inside `setDocument`/`refreshDocument`. Every other
 callback (request results, `onDiagnostics`, `onStateChanged`,
 `onAnalysisInvalidated`) runs exactly once on the service's internal
@@ -632,11 +633,12 @@ after reaching Ready. The state stays `Failed` with a detail announcing
 the scheduled restart, then goes through `Starting` to `Ready`; at most
 3 consecutive attempts run, after about 1 s, 2 s and 4 s, and the counter
 resets once a service has stayed Ready for 60 s. A start that never
-reached Ready (clangd missing, `initialize` failure or timeout) stays
-`Failed` without retries; inside a restart sequence such a failure
-consumes one attempt. Each attempt uses a fresh Core and worker built
-from a fresh copy of the base options; the old generation is retired
-exactly like destruction (non-blocking, GUI thread never waits).
+reached Ready (clangd missing, `initialize` failure, or a timeout of both
+clangd processes that `start()` tries) stays `Failed` without retries;
+inside a restart sequence such a failure consumes one attempt. Each attempt
+uses a fresh Core and worker built from a fresh copy of the base options;
+the old generation is retired exactly like destruction (non-blocking, GUI
+thread never waits).
 Deliveries carry their source Core and are dropped when it is no longer
 current, service revisions stay monotonic across restarts, and on the
 new Ready the current document is resynchronized even if it did not

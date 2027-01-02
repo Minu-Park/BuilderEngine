@@ -133,8 +133,9 @@ public:
     };
 
     // Writes compile_flags.txt, starts clangd and runs initialize. Blocks up
-    // to the initialize response; call it on a worker thread. Returns nullptr
-    // with `error` when clangd is missing or does not start.
+    // to the initialize response; call it on a worker thread. A clangd that
+    // does not answer within 15 s is replaced by a second one, once. Returns
+    // nullptr with `error` when clangd is missing or does not start.
     static std::unique_ptr<LanguageService> start(Options options, std::string* error = nullptr);
     // Shuts clangd down; pending callbacks run (Unavailable) before it returns.
     // May run inside a callback of this service: the remaining callbacks then
@@ -165,6 +166,7 @@ public:
 private:
     struct Impl;
     explicit LanguageService(std::unique_ptr<Impl> impl);
+    static std::unique_ptr<LanguageService> startOnce(Options options, std::string* error, bool* timedOut);
     std::unique_ptr<Impl> impl_;
 };
 

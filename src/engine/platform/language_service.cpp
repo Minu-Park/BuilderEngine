@@ -1194,6 +1194,19 @@ LanguageService::LanguageService(std::unique_ptr<Impl> impl) : impl_(std::move(i
 LanguageService::~LanguageService() = default;
 
 std::unique_ptr<LanguageService> LanguageService::start(Options options, std::string* error) {
+    std::string reason;
+    bool timedOut = false;
+    std::unique_ptr<LanguageService> service = startOnce(options, &reason, &timedOut);
+    // The first clangd of a busy computer can miss the limit while its files
+    // are still read from disk. Any other failure would only repeat.
+    if (!service && timedOut) service = startOnce(std::move(options), &reason, &timedOut);
+    if (!service && error) *error = std::move(reason);
+    return service;
+}
+
+std::unique_ptr<LanguageService> LanguageService::startOnce(Options options, std::string* error,
+                                                            bool* timedOut) {
+    *timedOut = false;
     const auto fail = [error](std::string message) -> std::unique_ptr<LanguageService> {
         if (error) *error = std::move(message);
         return nullptr;
@@ -1331,6 +1344,7 @@ std::unique_ptr<LanguageService> LanguageService::start(Options options, std::st
     }
     if (!initDone) {
         cleanupFailedStart(state, session);
+        *timedOut = true;
         return fail("clangd initialize timed out");
     }
     (void)initDone;

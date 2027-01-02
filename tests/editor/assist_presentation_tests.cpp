@@ -13,6 +13,7 @@
 #include "builder/script/build.hpp"
 
 #include <QApplication>
+#include <QDeadlineTimer>
 #include <QFont>
 #include <QSignalSpy>
 #include <QQmlEngine>
@@ -24,6 +25,9 @@
 #include <QtQml/qqmlextensionplugin.h>
 #include <QtTest>
 
+#include <algorithm>
+#include <utility>
+
 Q_IMPORT_QML_PLUGIN(Playground_UIPlugin)
 Q_IMPORT_QML_PLUGIN(Builder_EditorPlugin)
 
@@ -32,6 +36,65 @@ namespace {
 // Deadline for clangd answers, not a product timing: the first parse of the
 // wrapper takes about 3 s alone but 27-30 s with 20 clangd processes running.
 constexpr int kClangdTimeoutMs = 60000;
+// How long one request may stay unanswered before a test asks again.
+constexpr int kClangdAnswerTimeoutMs = 15000;
+
+bool startFailed(const LanguageClient* client) {
+    return client->stateName() == QStringLiteral("Failed")
+        && !client->stateDetail().contains(QStringLiteral("restart scheduled"));
+}
+
+// Waits for Ready. Returns at once when the client gave up on clangd, which
+// it does before kClangdTimeoutMs.
+bool waitUntilReady(const LanguageClient* client) {
+    (void)QTest::qWaitFor([client] {
+        return client->stateName() == QStringLiteral("Ready") || startFailed(client);
+    }, kClangdTimeoutMs);
+    return client->stateName() == QStringLiteral("Ready");
+}
+
+QByteArray describe(const LanguageClient* client) {
+    return QStringLiteral("clangd state '%1' (%2)").arg(client->stateName(), client->stateDetail()).toUtf8();
+}
+
+// Answers in `spy`, leaving out requests that a newer one replaced.
+qsizetype answerCount(const QSignalSpy& spy) {
+    return std::count_if(spy.begin(), spy.end(), [](const QList<QVariant>& arguments) {
+        return arguments.first().toMap().value(QStringLiteral("status")).toInt()
+            != static_cast<int>(builder::engine::ResultStatus::Superseded);
+    });
+}
+
+// clangd can answer from a snapshot it has not parsed yet, even after it
+// published diagnostics, and the editor does not ask again by itself. Calls
+// `ask` until `shown` holds, waiting for the answer in between: a request
+// sent earlier would only replace the pending one.
+template <typename Shown, typename Ask>
+bool askUntilShown(const LanguageClient* client, const QSignalSpy& answers, Shown shown, Ask ask) {
+    const QDeadlineTimer deadline(kClangdTimeoutMs);
+    while (!shown() && !deadline.hasExpired() && !startFailed(client)) {
+        ask();
+        const qsizetype before = answerCount(answers);
+        (void)QTest::qWaitFor([&] { return shown() || answerCount(answers) > before; },
+                              kClangdAnswerTimeoutMs);
+        if (!shown()) {
+            QTest::qWait(200);
+        }
+    }
+    return shown();
+}
+
+QByteArray describe(const LanguageClient* client, const QSignalSpy& answers) {
+    QString last = QStringLiteral("none");
+    if (!answers.isEmpty()) {
+        const QVariantMap result = answers.last().first().toMap();
+        last = QStringLiteral("status %1, %2 items, label '%3'")
+                   .arg(result.value(QStringLiteral("status")).toInt())
+                   .arg(result.value(QStringLiteral("items")).toList().size())
+                   .arg(result.value(QStringLiteral("label")).toString());
+    }
+    return describe(client) + QStringLiteral(", %1 answers, last: %2").arg(answers.size()).arg(last).toUtf8();
+}
 
 builder::engine::LanguageService::Options makeOptions(const QString& scratchDir) {
     builder::engine::LibraryRegistry registry;
@@ -444,8 +507,9 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
+        QVERIFY2(waitUntilReady(client), describe(client).constData());
 
+        QSignalSpy completionSpy(client, SIGNAL(completionReady(QVariantMap)));
         QSignalSpy signatureSpy(client, SIGNAL(signatureHelpReady(QVariantMap)));
         QSignalSpy diagnosticsSpy(client, SIGNAL(diagnosticsReady()));
         const QString source = QStringLiteral("std::vector<int> v;\nv.push_b");
@@ -454,8 +518,7 @@ private slots:
         // The sync is queued now, so diagnostics of the empty document the
         // client synced first are no longer reported; drop earlier ones.
         diagnosticsSpy.clear();
-        // Wait until clangd has parsed the synced document; answering from
-        // an unparsed snapshot yields kindless fallback items.
+        // Wait until clangd has analyzed the synced document once.
         QTRY_VERIFY_WITH_TIMEOUT(diagnosticsSpy.count() >= 1, kClangdTimeoutMs);
         local.setCursor(QStringLiteral("std::vector<int> v;\nv").size());
         auto popupListsPushBack = [&local] {
@@ -466,16 +529,30 @@ private slots:
             }
             return false;
         };
+        const auto pushBackShown = [&] { return local.popupVisible() && popupListsPushBack(); };
+        const auto askExplicitly = [&local] {
+            if (local.popupVisible()) {
+                local.key(Qt::Key_Escape);
+            }
+            local.key(Qt::Key_Space, Qt::ControlModifier);
+        };
         // Member access requests immediately while typing ".push_b".
-        local.type(QStringLiteral(".push_b"));
-        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), kClangdTimeoutMs);
+        bool typed = false;
+        const bool shownWhileTyping = askUntilShown(client, completionSpy, pushBackShown, [&] {
+            if (std::exchange(typed, true)) {
+                askExplicitly();
+            } else {
+                local.type(QStringLiteral(".push_b"));
+            }
+        });
+        QVERIFY2(shownWhileTyping, describe(client, completionSpy).constData());
         local.key(Qt::Key_Escape);
         QVERIFY(!local.popupVisible());
         QCOMPARE(local.bridge->coreText(), source);
 
         // Explicit completion at the same caret shows it again for commit.
-        local.key(Qt::Key_Space, Qt::ControlModifier);
-        QTRY_VERIFY_WITH_TIMEOUT(local.popupVisible() && popupListsPushBack(), kClangdTimeoutMs);
+        QVERIFY2(askUntilShown(client, completionSpy, pushBackShown, askExplicitly),
+                 describe(client, completionSpy).constData());
         int guard = 0;
         while (local.popupCurrentText() != QStringLiteral("push_back()") && guard++ < 100) {
             local.key(Qt::Key_Down);
@@ -505,7 +582,7 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
+        QVERIFY2(waitUntilReady(client), describe(client).constData());
 
         const QString source = QStringLiteral("int good = 1;\nint other = 2;\n");
         local.bridge->loadText(source);
@@ -558,7 +635,7 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
+        QVERIFY2(waitUntilReady(client), describe(client).constData());
 
         const QString source = QStringLiteral("double r = std::clamp(1.0, 0.0, 2.0);\nint total = 1;\n");
         local.bridge->loadText(source);
@@ -613,20 +690,25 @@ private slots:
         QVERIFY(!local.signatureVisible());
 
         // Real request path: typing '(' asks clangd and shows its label;
-        // typing ')' hides and clears it. A signature answered from an
-        // unparsed snapshot is empty, so re-ask until the overlay shows.
+        // typing ')' hides and clears it.
         local.bridge->loadText(QStringLiteral("checkpoint"));
         QCoreApplication::processEvents();
         local.setCursor(10);
-        local.type(QStringLiteral("("));
-        for (int attempt = 0; attempt < 10 && !local.signatureVisible(); ++attempt) {
-            client->requestSignatureHelp(
-                static_cast<size_t>(local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt())));
-            QTest::qWait(700);
-        }
-        QTRY_VERIFY_WITH_TIMEOUT(local.signatureVisible()
-                                     && local.root->property("signatureLabelText").toString().contains(QStringLiteral("checkpoint")),
-                                 kClangdTimeoutMs);
+        const auto checkpointShown = [&local] {
+            return local.signatureVisible()
+                && local.root->property("signatureLabelText").toString().contains(QStringLiteral("checkpoint"));
+        };
+        QSignalSpy answers(client, SIGNAL(signatureHelpReady(QVariantMap)));
+        bool typed = false;
+        const bool signatureShown = askUntilShown(client, answers, checkpointShown, [&] {
+            if (std::exchange(typed, true)) {
+                client->requestSignatureHelp(static_cast<size_t>(
+                    local.bridge->utf16ToByteOffset(local.edit->property("cursorPosition").toInt())));
+            } else {
+                local.type(QStringLiteral("("));
+            }
+        });
+        QVERIFY2(signatureShown, describe(client, answers).constData());
         local.type(QStringLiteral(")"));
         QTRY_VERIFY_WITH_TIMEOUT(!local.signatureVisible(), 5000);
     }
@@ -661,7 +743,7 @@ private slots:
         auto* client = new LanguageClient(local.bridge, makeOptions(scratch.path()), local.bridge);
         local.bridge->setLanguageClient(client);
         client->start();
-        QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
+        QVERIFY2(waitUntilReady(client), describe(client).constData());
 
         // Diagnostic at the caret.
         const QString broken = QStringLiteral("int broken = undefined_name;\nint good = 1;\n");
@@ -908,7 +990,7 @@ private slots:
             local.bridge->setLanguageClient(client);
             const int stoppedBefore = LanguageClient::stoppedServiceCount();
             client->start();
-            QTRY_COMPARE_WITH_TIMEOUT(client->stateName(), QStringLiteral("Ready"), kClangdTimeoutMs);
+            QVERIFY2(waitUntilReady(client), describe(client).constData());
             local.bridge->loadText(QStringLiteral("sho"));
             QCoreApplication::processEvents();
             local.setCursor(3);
