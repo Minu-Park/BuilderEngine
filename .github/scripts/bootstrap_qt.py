@@ -13,7 +13,8 @@ import platform
 import shutil
 import subprocess
 import tempfile
-import urllib.request
+
+from pinned_download import download
 
 QT_VERSION = "6.12.0"
 QT_BUILD = "6.12.0-0-202609280346"
@@ -124,15 +125,13 @@ def install_qt(root: Path, *, system: str | None = None, opener=None, runner=Non
     if all((root / entry).is_file() for entry in required):
         return root
 
-    fetch = urllib.request.urlopen if opener is None else opener
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="qt-dl-", dir=root) as temp:
         downloads = Path(temp)
         for url, filename, subdir, expected_sha256 in entries:
             local = downloads / filename
             print(f"Downloading pinned Qt {QT_VERSION} archive: {filename}", flush=True)
-            with fetch(url, timeout=120) as response, local.open("wb") as output:
-                shutil.copyfileobj(response, output, 1024 * 1024)
+            download(url, local, opener=opener)
             digest = sha256_file(local)
             if digest != expected_sha256:
                 raise SystemExit(f"Qt archive SHA-256 mismatch for {filename}: {digest}")

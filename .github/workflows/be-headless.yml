@@ -47,11 +47,13 @@ jobs:
       - name: Provide the real clang and clangd toolchain (Linux)
         if: runner.os == 'Linux'
         run: |
+          # A dropped connection must not fail the whole lane.
+          echo 'Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/80-retries
           sudo apt-get update -qq
           # libgl-dev satisfies WrapOpenGL when BuilderEnginePolicyRejectsGuiLink
           # resolves Qt6::Gui to verify that Engine rejects GUI linkage.
           sudo apt-get install -y --no-install-recommends gnupg procps libgl-dev
-          curl -fsSL -o /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
+          curl -fsSL --retry 3 --retry-all-errors -o /tmp/llvm-snapshot.gpg.key https://apt.llvm.org/llvm-snapshot.gpg.key
           test -s /tmp/llvm-snapshot.gpg.key
           # The published key is ASCII-armored; apt keyrings referenced by
           # signed-by must be binary, so dearmor before installing.

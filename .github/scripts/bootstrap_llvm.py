@@ -19,7 +19,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import urllib.request
+
+from pinned_download import download
 
 VERSION = "22.1.7"
 ARCHIVE = f"clang+llvm-{VERSION}-x86_64-pc-windows-msvc.tar.xz"
@@ -93,8 +94,7 @@ def main() -> None:
             work = Path(temporary)
             archive = work / ARCHIVE
             print(f"Downloading pinned LLVM {VERSION} ({URL})", flush=True)
-            with urllib.request.urlopen(URL, timeout=120) as source, archive.open("wb") as target:
-                shutil.copyfileobj(source, target, length=1024 * 1024)
+            download(URL, archive)
             extract_tools(archive, work / "bin", SHA256)
             binaries.mkdir(parents=True, exist_ok=True)
             for name in TOOLS:

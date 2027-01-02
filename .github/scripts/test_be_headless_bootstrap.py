@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import bootstrap_llvm as llvm
 import bootstrap_qt as qt
+import pinned_download
 
 HERE = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("check_headless", HERE / "check-headless.py")
@@ -92,6 +93,36 @@ class BootstrapQtTests(unittest.TestCase):
         self.assertIn("-mmt=4", calls[0][0])
         self.assertEqual(calls[1][0][:3], ["cmake", "-E", "tar"])
         self.assertEqual(calls[2][0][:3], ["cmake", "-E", "tar"])
+
+
+class PinnedDownloadTests(unittest.TestCase):
+    def run_download(self, outcomes):
+        """Serve ``outcomes`` in order; return the written bytes and the waits."""
+        remaining = list(outcomes)
+        waits = []
+
+        def opener(url, timeout):
+            outcome = remaining.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "archive"
+            pinned_download.download("https://example.invalid/a", target, opener=opener, sleep=waits.append)
+            self.assertEqual(remaining, [])
+            return target.read_bytes(), waits
+
+    def test_transient_failures_are_tried_again(self):
+        short = FakeResponse(b"half of an arch")
+        short.length = 5
+        content, waits = self.run_download([TimeoutError("handshake timed out"), short, FakeResponse(b"archive")])
+        self.assertEqual(content, b"archive")
+        self.assertEqual(len(waits), 2)
+
+    def test_last_failure_is_reported(self):
+        with self.assertRaisesRegex(OSError, "third"):
+            self.run_download([OSError("first"), OSError("second"), OSError("third")])
 
 
 class BootstrapLlvmTests(unittest.TestCase):
